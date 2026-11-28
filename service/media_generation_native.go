@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -187,7 +189,11 @@ func resolveMediaNativeAsset(ctx context.Context, db *gorm.DB, route MediaNative
 		MIME   string `json:"content_type"`
 		Bytes  int64  `json:"bytes"`
 	}
-	if common.Unmarshal(raw, &native) != nil || native.Object != "file" || native.ID == "" || len(native.ID) > 256 || native.MIME != a.MIMEType || native.Bytes != a.Bytes || (!validMediaNativeAssetURL(native.URL) || !strings.HasPrefix(strings.TrimPrefix(native.URL, "https://assets.token6688.com/sha256/"), a.SHA256)) {
+	if common.Unmarshal(raw, &native) != nil || native.Object != "file" || native.ID == "" || len(native.ID) > 256 || native.MIME != a.MIMEType || native.Bytes != a.Bytes {
+		return "", errors.New("invalid asset upload receipt")
+	}
+	_, assetDigest, validURL := mediaNativeAssetIdentity(native.URL, native.MIME)
+	if !validURL || assetDigest != a.SHA256 {
 		return "", errors.New("invalid asset upload receipt")
 	}
 	updated := db.WithContext(ctx).Model(&model.MediaGenerationUpload{}).Where("id = ? AND state = ?", digest, "sending").Updates(map[string]any{"state": "ready", "url": native.URL, "provider_file_id": native.ID, "updated_at": time.Now().Unix()})
@@ -252,6 +258,30 @@ func mediaNativeExtension(m string) string {
 func validMediaNativeAssetURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && len(raw) <= 2048 && u.Scheme == "https" && u.Host == "assets.token6688.com" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.RawPath == "" && strings.HasPrefix(u.Path, "/sha256/") && !strings.Contains(u.Path, "..") && !strings.ContainsAny(raw, "\\\r\n\t ")
+}
+
+func mediaNativeAssetIdentity(raw, mimeType string) (filename, digest string, valid bool) {
+	if !validMediaNativeAssetURL(raw) {
+		return "", "", false
+	}
+	u, _ := url.Parse(raw)
+	filename = path.Base(u.Path)
+	extension := mediaNativeExtension(mimeType)
+	if extension == "" || !strings.HasSuffix(filename, extension) {
+		return "", "", false
+	}
+	segments := strings.Split(strings.TrimPrefix(u.Path, "/sha256/"), "/")
+	stem := strings.TrimSuffix(filename, extension)
+	switch {
+	case len(segments) == 1 && len(stem) == 64:
+		digest = stem
+	case len(segments) == 2 && len(segments[0]) == 2 && len(stem) == 62:
+		digest = segments[0] + stem
+	default:
+		return "", "", false
+	}
+	decoded, err := hex.DecodeString(digest)
+	return filename, digest, err == nil && len(decoded) == sha256.Size
 }
 
 func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaNativeRoute, modelID string, parameters map[string]any, definition model.ModelConfiguration, bindings map[string][]model.MediaGenerationAsset, intent ycapi.MediaRuntimeIntent, expression string, batchClient bool) (map[string]any, map[string]ycapi.MediaAssetMetadata, error) {
@@ -353,6 +383,10 @@ func VerifyMediaNativeDryRun(ctx context.Context, route MediaNativeRoute, native
 	if err != nil {
 		return "", err
 	}
+	return verifyMediaNativeDryRunResult(native, metadata, result)
+}
+
+func verifyMediaNativeDryRunResult(native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, result map[string]any) (string, error) {
 	called, known := result["would_call_vendor"].(bool)
 	if !known || called || result["object"] != "model_runtime.dry_run" || result["pinned_lane"] != native.LaneID || result["modality"] != native.Modality {
 		return "", errors.New("native dry-run unavailable")
@@ -360,6 +394,22 @@ func VerifyMediaNativeDryRun(ctx context.Context, route MediaNativeRoute, native
 	wire, ok := result["wire"].(map[string]any)
 	if !ok || wire["method"] != "POST" || wire["channel_id"] != native.LaneID {
 		return "", errors.New("native route changed")
+	}
+	contentType, typeOK := wire["content_type"].(string)
+	if wire["content_type"] != nil && !typeOK {
+		return "", errors.New("native request invalid")
+	}
+	if contentType != "" {
+		mediaType, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			return "", errors.New("native request invalid")
+		}
+		if mediaType == "multipart/form-data" {
+			return verifyMediaNativeImageMultipart(native, metadata, result, wire, params)
+		}
+		if mediaType != "application/json" {
+			return "", errors.New("native request format unavailable")
+		}
 	}
 	var body any
 	if text, ok := wire["body"].(string); ok {
@@ -408,4 +458,135 @@ func VerifyMediaNativeDryRun(ctx context.Context, route MediaNativeRoute, native
 	// Only a digest is retained. The private dry-run may include the supplier's
 	// own vendor credential header and must never enter public task/quote DTOs.
 	return MediaGenerationDigest([]any{wire["method"], wire["channel_id"], body}), nil
+}
+
+// The free runtime returns a UTF-8 multipart preview, not the original file
+// bytes. Verify its complete source-part structure without claiming a file
+// digest or proving the reference preparation skipped by this free endpoint.
+func verifyMediaNativeImageMultipart(native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, result, wire map[string]any, contentParams map[string]string) (string, error) {
+	invalid := errors.New("native reference mapping changed")
+	body, ok := wire["body"].(string)
+	boundary := contentParams["boundary"]
+	images, imagesOK := native.Params["images"].([]string)
+	if !ok || len(body) == 0 || len(body) > 2<<20 || len(contentParams) != 1 || boundary == "" || len(boundary) > 70 ||
+		native.Modality != "image" || native.Operation != "edit" || !imagesOK || len(images) == 0 || len(images) > 128 || len(native.Attachments) != len(images) ||
+		!strings.HasPrefix(body, "--"+boundary+"\r\n") || !strings.HasSuffix(strings.TrimSuffix(body, "\r\n"), "--"+boundary+"--") || strings.Count(body, "\r\n--"+boundary+"--") != 1 {
+		return "", invalid
+	}
+	reference, ok := result["reference_check"].(map[string]any)
+	if !ok || reference["sent_by_caller"] != true || reference["present_in_vendor_body"] != true || result["reference_prep_skipped"] != true {
+		return "", invalid
+	}
+	contract, ok := ycapi.LookupMediaContract("ycapi-" + native.ModelID)
+	if !ok || contract.Kind != "image" {
+		return "", invalid
+	}
+	fields, err := ycapi.AssetFields(contract)
+	if err != nil {
+		return "", invalid
+	}
+	for _, field := range fields {
+		if field.Name != "images" && native.Params[field.Name] != nil {
+			return "", invalid // Other source roles need their own mapped-body proof.
+		}
+	}
+	requiredFields := map[string]bool{"model": true, "response_format": true}
+	for name := range native.Params {
+		switch name {
+		case "images", "mode": // File parts and the runtime wrapper select these.
+			continue
+		case "count":
+			name = "n"
+		}
+		if _, supported := mediaNativeMultipartField(native, name); !supported {
+			return "", invalid
+		}
+		requiredFields[name] = true
+	}
+	filenames := make([]string, len(images))
+	for i, ref := range images {
+		asset, exists := metadata[ref]
+		filename, _, validURL := mediaNativeAssetIdentity(ref, asset.MIMEType)
+		if ref != native.Attachments[i] || !exists || !validURL || !strings.HasPrefix(asset.MIMEType, "image/") || asset.Kind != "image" || asset.Bytes <= 0 || asset.Width <= 0 || asset.Height <= 0 {
+			return "", invalid
+		}
+		filenames[i] = filename
+	}
+	reader := multipart.NewReader(strings.NewReader(body), boundary)
+	seenFields := map[string]bool{}
+	fileCount, partCount := 0, 0
+	for {
+		part, err := reader.NextRawPart()
+		if err == io.EOF {
+			break
+		}
+		partCount++
+		if err != nil || partCount > len(images)+len(native.Params)+3 {
+			return "", invalid
+		}
+		disposition, values, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		if err != nil || disposition != "form-data" || len(part.Header.Values("Content-Disposition")) != 1 {
+			return "", invalid
+		}
+		name, filename := values["name"], values["filename"]
+		if filename != "" {
+			if len(values) != 2 || len(part.Header) != 2 || len(part.Header.Values("Content-Type")) != 1 || name != "image[]" || fileCount >= len(images) || filename != filenames[fileCount] || part.Header.Get("Content-Type") != metadata[images[fileCount]].MIMEType {
+				return "", invalid
+			}
+			size, err := io.Copy(io.Discard, io.LimitReader(part, (2<<20)+1))
+			if err != nil || size == 0 || size > 2<<20 {
+				return "", invalid
+			}
+			fileCount++
+			continue
+		}
+		if len(values) != 1 || len(part.Header) != 1 || name == "" || seenFields[name] {
+			return "", invalid
+		}
+		value, err := io.ReadAll(io.LimitReader(part, (64<<10)+1))
+		if err != nil || len(value) > 64<<10 {
+			return "", invalid
+		}
+		expected, exists := mediaNativeMultipartField(native, name)
+		if !exists || string(value) != expected {
+			return "", invalid
+		}
+		seenFields[name] = true
+	}
+	if fileCount != len(images) {
+		return "", invalid
+	}
+	for name := range requiredFields {
+		if !seenFields[name] {
+			return "", invalid
+		}
+	}
+	return MediaGenerationDigest([]any{wire["method"], wire["channel_id"], wire["content_type"], body}), nil
+}
+
+func mediaNativeMultipartField(native ycapi.MediaRuntimeRequest, name string) (string, bool) {
+	if name == "model" {
+		return native.ModelID, true
+	}
+	if name == "response_format" {
+		if value, exists := native.Params[name]; exists {
+			if text, ok := value.(string); !ok || text != "b64_json" {
+				return "", false
+			}
+		}
+		return "b64_json", true
+	}
+	if name == "n" {
+		name = "count"
+	}
+	value, exists := native.Params[name]
+	if !exists {
+		return "", false
+	}
+	switch value.(type) {
+	case string, bool, int, int64, float64:
+		return fmt.Sprint(value), true
+	default:
+		return "", false
+	}
 }

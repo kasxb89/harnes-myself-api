@@ -132,10 +132,16 @@ function mediaV2(ctx, requireTaskIdentity = false) {
       typeof request.client_request_id !== "string" || !request.client_request_id || !object(frozen.usageFacts) ||
       typeof frozen.retailCny !== "string" || !/^\d+(?:\.\d+)?$/.test(frozen.retailCny))
     throw new Error("Invalid Host media generation context");
-  if (Object.keys(request).some((key) => !["model_id", "modality", "operation", "params", "lane_id", "client_request_id"].includes(key)))
+  if (Object.keys(request).some((key) => !["model_id", "modality", "operation", "params", "attachments", "lane_id", "client_request_id"].includes(key)))
     throw new Error("Invalid Host native request envelope");
   if (contract.kind === "image" ? !["generate", "edit"].includes(request.operation) : request.operation !== undefined)
     throw new Error("Invalid Host media operation");
+  const editImages = contract.kind === "image" && request.operation === "edit" && Array.isArray(request.params.images) && request.params.images.length > 0;
+  if (editImages || request.attachments !== undefined) {
+    if (!editImages || !Array.isArray(request.attachments) || request.attachments.length !== request.params.images.length ||
+        request.attachments.some((ref, index) => typeof ref !== "string" || !ref || ref !== request.params.images[index]))
+      throw new Error("Invalid Host image attachments");
+  }
   if (requireTaskIdentity && (typeof ctx.publicTaskId !== "string" || !ctx.publicTaskId || request.client_request_id !== ctx.publicTaskId))
     throw new Error("Host media task identity mismatch");
   const quantity = contract.kind === "video" ? "seconds" : "image_count";

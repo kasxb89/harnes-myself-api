@@ -66,6 +66,7 @@ type MediaRuntimeRequest struct {
 	Modality        string         `json:"modality"`
 	Operation       string         `json:"operation,omitempty"`
 	Params          map[string]any `json:"params"`
+	Attachments     []string       `json:"attachments,omitempty"`
 	LaneID          string         `json:"lane_id"`
 	ClientRequestID string         `json:"client_request_id"`
 }
@@ -255,14 +256,20 @@ func BuildMediaRuntimeRequest(modelID string, normalizedParams map[string]any, l
 		return invalid, mediaInvalid("intent", "transform intent must match the declared native transformation")
 	}
 	operation := ""
+	var attachments []string
 	if contract.Kind == "image" {
 		operation = "generate"
 		if total > 0 {
 			operation = "edit"
+			// The runtime edit envelope consumes its ordered source images
+			// through attachments; keep the model's original role as well.
+			if images, ok := params["images"].([]string); ok && len(images) > 0 {
+				attachments = slices.Clone(images)
+			}
 		}
 	}
 	return MediaRuntimeRequest{ModelID: contract.NativeID, Modality: contract.Kind, Operation: operation,
-		Params: params, LaneID: laneID, ClientRequestID: publicTaskID}, nil
+		Params: params, Attachments: attachments, LaneID: laneID, ClientRequestID: publicTaskID}, nil
 }
 
 func mediaMIMEFromFormat(format string) string {

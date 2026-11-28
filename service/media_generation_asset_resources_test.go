@@ -34,6 +34,221 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func TestMediaNativeAssetIdentityBindsExactUploadDigest(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	for _, suffix := range []string{digest + ".png", digest[:2] + "/" + digest[2:] + ".png"} {
+		filename, actual, valid := mediaNativeAssetIdentity("https://assets.token6688.com/sha256/"+suffix, "image/png")
+		require.True(t, valid)
+		assert.Equal(t, digest, actual, "both immutable layouts bind the complete original upload SHA")
+		assert.Equal(t, filepath.Base(suffix), filename)
+	}
+	for _, ref := range []string{
+		"https://assets.token6688.com/sha256/" + digest + ".jpg",
+		"https://assets.token6688.com/sha256/" + digest + "extra.png",
+		"https://assets.token6688.com/sha256/aa/nested/" + digest[2:] + ".png",
+		"https://assets.token6688.com/sha256/" + strings.Repeat("z", 64) + ".png",
+		"https://assets.token6688.com/sha256/" + digest + ".png?changed=true",
+		"https://other.invalid/sha256/" + digest + ".png",
+	} {
+		_, _, valid := mediaNativeAssetIdentity(ref, "image/png")
+		assert.False(t, valid, "changed digest layout, MIME extension or pinned host cannot be accepted")
+	}
+}
+
+func TestVerifyMediaNativeDryRunResultChecksMultipartPreview(t *testing.T) {
+	const boundary = "synthetic-dry-run-boundary"
+	firstName, secondName := strings.Repeat("b", 62)+".png", strings.Repeat("d", 62)+".png"
+	refs := []string{"https://assets.token6688.com/sha256/aa/" + firstName, "https://assets.token6688.com/sha256/cc/" + secondName}
+	filePart := func(name string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"" + name + "\"\r\nContent-Type: image/png\r\n\r\nPNG\ufffdsynthetic-preview\r\n"
+	}
+	fieldPart := func(name, value string) string {
+		return "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n"
+	}
+	const prompt = "Synthetic multipart qualification"
+	fields := fieldPart("model", "muse-image") + fieldPart("n", "1") + fieldPart("output_format", "jpeg") +
+		fieldPart("prompt", prompt) + fieldPart("resolution", "2K") + fieldPart("response_format", "b64_json") + fieldPart("size", "1:1")
+	closing := "--" + boundary + "--\r\n"
+	body := filePart(firstName) + filePart(secondName) + fields + closing
+	type fixture struct {
+		native   ycapi.MediaRuntimeRequest
+		metadata map[string]ycapi.MediaAssetMetadata
+		result   map[string]any
+	}
+	makeFixture := func() fixture {
+		image := ycapi.MediaAssetMetadata{Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png"}
+		return fixture{
+			native: ycapi.MediaRuntimeRequest{ModelID: "muse-image", Modality: "image", Operation: "edit", LaneID: "fixture:lane", ClientRequestID: "task_synthetic_dry_run",
+				Params: map[string]any{"mode": "multi-reference", "count": float64(1), "images": append([]string{}, refs...), "output_format": "jpeg", "prompt": prompt, "resolution": "2K", "size": "1:1"}, Attachments: append([]string{}, refs...)},
+			metadata: map[string]ycapi.MediaAssetMetadata{refs[0]: image, refs[1]: image},
+			result: map[string]any{"object": "model_runtime.dry_run", "modality": "image", "would_call_vendor": false, "pinned_lane": "fixture:lane",
+				"reference_check": map[string]any{"sent_by_caller": true, "present_in_vendor_body": true}, "reference_prep_skipped": true,
+				"wire": map[string]any{"method": "POST", "channel_id": "fixture:lane", "content_type": "multipart/form-data; boundary=" + boundary, "body": body}},
+		}
+	}
+	wire := func(f *fixture) map[string]any { return f.result["wire"].(map[string]any) }
+	replaceBody := func(f *fixture, old, replacement string) {
+		wire(f)["body"] = strings.Replace(wire(f)["body"].(string), old, replacement, 1)
+	}
+	valid := makeFixture()
+	before, err := common.Marshal([]any{valid.native, valid.metadata, valid.result})
+	require.NoError(t, err)
+	digest, err := verifyMediaNativeDryRunResult(valid.native, valid.metadata, valid.result)
+	require.NoError(t, err, "a complete lossy UTF-8 preview proves structure, not original image bytes")
+	decoded, err := hex.DecodeString(digest)
+	require.NoError(t, err)
+	assert.Len(t, decoded, sha256.Size)
+	secondDigest, err := verifyMediaNativeDryRunResult(valid.native, valid.metadata, valid.result)
+	require.NoError(t, err)
+	assert.Equal(t, digest, secondDigest)
+	after, err := common.Marshal([]any{valid.native, valid.metadata, valid.result})
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "qualification must leave all frozen inputs intact")
+
+	t.Run("contiguous immutable asset paths remain supported", func(t *testing.T) {
+		f := makeFixture()
+		for i, prefix := range []string{"aa", "cc"} {
+			oldName := []string{firstName, secondName}[i]
+			newName := prefix + oldName
+			newRef := "https://assets.token6688.com/sha256/" + newName
+			f.metadata[newRef] = f.metadata[refs[i]]
+			delete(f.metadata, refs[i])
+			f.native.Params["images"].([]string)[i], f.native.Attachments[i] = newRef, newRef
+			replaceBody(&f, "filename=\""+oldName+"\"", "filename=\""+newName+"\"")
+		}
+		_, err := verifyMediaNativeDryRunResult(f.native, f.metadata, f.result)
+		require.NoError(t, err)
+	})
+	for _, tc := range []struct {
+		name    string
+		changes []func(*fixture)
+	}{
+		{"source aliases", []func(*fixture){
+			func(f *fixture) { f.native.Attachments = nil },
+			func(f *fixture) {
+				f.native.Attachments[0], f.native.Attachments[1] = f.native.Attachments[1], f.native.Attachments[0]
+			},
+		}},
+		{"file order and count", []func(*fixture){
+			func(f *fixture) { wire(f)["body"] = filePart(secondName) + filePart(firstName) + fields + closing },
+			func(f *fixture) { replaceBody(f, filePart(secondName), "") },
+			func(f *fixture) { replaceBody(f, fields, filePart(secondName)+fields) },
+		}},
+		{"file declarations", []func(*fixture){
+			func(f *fixture) { replaceBody(f, firstName+"\"", "wrong.png\"") },
+			func(f *fixture) { replaceBody(f, "filename=\""+firstName, "filename=\"../"+firstName) },
+			func(f *fixture) { replaceBody(f, "Content-Type: image/png", "Content-Type: image/jpeg") },
+			func(f *fixture) { replaceBody(f, "name=\"image[]\"", "name=\"images\"") },
+		}},
+		{"trusted metadata and immutable paths", []func(*fixture){
+			func(f *fixture) { delete(f.metadata, refs[1]) },
+			func(f *fixture) { meta := f.metadata[refs[0]]; meta.Kind = "video"; f.metadata[refs[0]] = meta },
+			func(f *fixture) {
+				changed := "https://assets.token6688.com/sha256/aa/nested/" + firstName
+				f.metadata[changed] = f.metadata[refs[0]]
+				f.native.Params["images"].([]string)[0], f.native.Attachments[0] = changed, changed
+			},
+		}},
+		{"multipart framing", []func(*fixture){
+			func(f *fixture) { wire(f)["body"] = strings.TrimSuffix(body, closing) },
+			func(f *fixture) { replaceBody(f, "Content-Disposition: form-data;", "Content-Disposition: broken;") },
+			func(f *fixture) { wire(f)["content_type"] = "multipart/form-data; boundary=other-boundary" },
+		}},
+		{"free qualification and route assertions", []func(*fixture){
+			func(f *fixture) { f.result["would_call_vendor"] = true },
+			func(f *fixture) { f.result["reference_check"].(map[string]any)["present_in_vendor_body"] = false },
+			func(f *fixture) { f.result["reference_check"].(map[string]any)["sent_by_caller"] = false },
+			func(f *fixture) { f.result["reference_prep_skipped"] = false },
+			func(f *fixture) { wire(f)["channel_id"] = "different:lane" },
+			func(f *fixture) { wire(f)["method"] = "GET" },
+		}},
+		{"unproved other asset roles", []func(*fixture){
+			func(f *fixture) {
+				f.native.ModelID = "mj_imagine"
+				f.native.Params["sref"] = refs[0]
+				replaceBody(f, fieldPart("model", "muse-image"), fieldPart("model", "mj_imagine"))
+			},
+		}},
+		{"image operation and response media", []func(*fixture){
+			func(f *fixture) { f.native.Operation = "generate" },
+			func(f *fixture) { f.native.Modality, f.result["modality"] = "video", "video" },
+			func(f *fixture) { f.result["modality"] = "video" },
+		}},
+		{"required and optional scalar preservation", []func(*fixture){
+			func(f *fixture) {
+				replaceBody(f, fieldPart("model", "muse-image"), fieldPart("model", "different-model"))
+			},
+			func(f *fixture) { replaceBody(f, fieldPart("n", "1"), fieldPart("n", "2")) },
+			func(f *fixture) {
+				replaceBody(f, fieldPart("prompt", prompt), fieldPart("prompt", "Changed synthetic prompt"))
+			},
+			func(f *fixture) {
+				replaceBody(f, fieldPart("output_format", "jpeg"), fieldPart("output_format", "png"))
+			},
+			func(f *fixture) { replaceBody(f, fieldPart("n", "1"), "") },
+			func(f *fixture) { replaceBody(f, fieldPart("resolution", "2K"), "") },
+			func(f *fixture) { replaceBody(f, fieldPart("size", "1:1"), "") },
+			func(f *fixture) { replaceBody(f, fieldPart("output_format", "jpeg"), "") },
+			func(f *fixture) { replaceBody(f, fieldPart("response_format", "b64_json"), "") },
+			func(f *fixture) { f.native.Params["quality"] = "high" },
+			func(f *fixture) { f.native.Params["response_format"] = "url" },
+			func(f *fixture) { replaceBody(f, closing, fieldPart("unknown_control", "true")+closing) },
+			func(f *fixture) { replaceBody(f, closing, fieldPart("prompt", prompt)+closing) },
+		}},
+		{"bounded preview and strict headers", []func(*fixture){
+			func(f *fixture) { replaceBody(f, "PNG\ufffdsynthetic-preview", strings.Repeat("x", (2<<20)+1)) },
+			func(f *fixture) {
+				longPrompt := strings.Repeat("x", (64<<10)+1)
+				f.native.Params["prompt"] = longPrompt
+				replaceBody(f, fieldPart("prompt", prompt), fieldPart("prompt", longPrompt))
+			},
+			func(f *fixture) {
+				replaceBody(f, "Content-Type: image/png\r\n", "Content-Type: image/png\r\nContent-Transfer-Encoding: quoted-printable\r\n")
+			},
+		}},
+		{"unsupported wire formats", []func(*fixture){
+			func(f *fixture) { wire(f)["content_type"] = "application/octet-stream" },
+			func(f *fixture) { wire(f)["content_type"] = "multipart/form-data" },
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for index, change := range tc.changes {
+				f := makeFixture()
+				change(&f)
+				digest, err := verifyMediaNativeDryRunResult(f.native, f.metadata, f.result)
+				require.Error(t, err, "mutation %d must fail closed", index)
+				assert.Empty(t, digest)
+			}
+		})
+	}
+}
+
+func TestVerifyMediaNativeDryRunResultPreservesJSONReferenceChecks(t *testing.T) {
+	ref := "https://assets.token6688.com/sha256/aa/" + strings.Repeat("b", 62) + ".png"
+	native := ycapi.MediaRuntimeRequest{ModelID: "muse-image", Modality: "image", Operation: "edit", LaneID: "fixture:lane",
+		Params: map[string]any{"images": []string{ref, ref}}, Attachments: []string{ref, ref}}
+	metadata := map[string]ycapi.MediaAssetMetadata{ref: {Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png"}}
+	for _, contentType := range []string{"", "application/json"} {
+		t.Run("content type "+contentType, func(t *testing.T) {
+			body := map[string]any{"images": []string{ref, ref}}
+			wire := map[string]any{"method": "POST", "channel_id": native.LaneID, "body": body}
+			if contentType != "" {
+				wire["content_type"] = contentType
+				encoded, err := common.Marshal(body)
+				require.NoError(t, err)
+				wire["body"] = string(encoded)
+			}
+			result := map[string]any{"object": "model_runtime.dry_run", "modality": "image", "would_call_vendor": false, "pinned_lane": native.LaneID, "wire": wire}
+			digest, err := verifyMediaNativeDryRunResult(native, metadata, result)
+			require.NoError(t, err)
+			assert.Equal(t, MediaGenerationDigest([]any{"POST", native.LaneID, body}), digest, "existing JSON evidence keeps its original digest contract")
+			wire["body"] = map[string]any{"images": []string{ref}}
+			_, err = verifyMediaNativeDryRunResult(native, metadata, result)
+			require.Error(t, err, "repeated source occurrences cannot be silently dropped")
+		})
+	}
+}
+
 func TestMediaGenerationConfiguredCatalogKeepsNativeContracts(t *testing.T) {
 	imageContract, ok := ycapi.LookupMediaContract("ycapi-doubao-seedream-5-5")
 	require.True(t, ok)

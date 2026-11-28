@@ -282,6 +282,142 @@ func TestYCAPIMediaV2PrivateEnvelopeAndUsageBinding(t *testing.T) {
 	require.ErrorContains(t, err, "usage facts")
 }
 
+func TestYCAPIMediaV2ImageEditAttachmentsPreserveVerifiedImageOrder(t *testing.T) {
+	plugin := newYCAPIMediaV2Plugin(t)
+	images := []string{"https://media.invalid/first%2Fsource.png?sig=one&part=1", "https://media.invalid/second.png?sig=two%2Bthree"}
+	image := ycapi.MediaAssetMetadata{Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png"}
+	assets := map[string]ycapi.MediaAssetMetadata{images[0]: image, images[1]: image}
+	// Muse's multi-reference mode permits two inputs and maps to operation=edit;
+	// its separately declared image-edit mode still permits only one input.
+	input := map[string]any{"prompt": "Combine 图片1 and 图片2", "mode": "multi-reference", "images": images}
+	inputBefore := codebloomObject(t, input)
+	normalized, err := ycapi.ValidateMediaContractParams("muse-image", input, assets)
+	require.NoError(t, err)
+	normalizedBefore := codebloomObject(t, normalized)
+	native, err := ycapi.BuildMediaRuntimeRequest("muse-image", normalized, "muse-image@fixture:lane", "task_gateway_v2", ycapi.MediaIntentReference)
+	require.NoError(t, err)
+	assert.Equal(t, "edit", native.Operation)
+	assert.Equal(t, images, native.Attachments)
+	assert.Equal(t, images, native.Params["images"])
+
+	ctx := ycapiV2FixtureContext()
+	ctx["model"], ctx["upstreamModel"] = "ycapi-muse-image", "muse-image"
+	private := ctx["mediaGenerationV2"].(map[string]any)
+	private["nativeRequest"] = native
+	private["usageFacts"] = map[string]any{"image_count": 1, "input_video_seconds": 0, "input_audio_seconds": 0, "input_image_count": 2,
+		"generate_audio": false, "draft": false, "intent": "reference", "spec": "media-v2", "resolution": "2K", "quality": "", "mode": "multi-reference", "aspect_ratio": "1:1"}
+	nativeBefore := codebloomObject(t, native)
+	wire := codebloomHook(t, plugin, "buildSubmitRequest", ctx)
+	assert.Equal(t, nativeBefore, wire["body"], "the typed native envelope must reach invoke without dropping or rewriting either image carrier")
+	assert.Equal(t, []any{images[0], images[1]}, codebloomObject(t, wire["body"])["attachments"])
+	assert.Equal(t, inputBefore, codebloomObject(t, input))
+	assert.Equal(t, normalizedBefore, codebloomObject(t, normalized))
+	assert.Equal(t, nativeBefore, codebloomObject(t, native))
+
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"missing", func(request map[string]any) { delete(request, "attachments") }},
+		{"reordered", func(request map[string]any) { request["attachments"] = []string{images[1], images[0]} }},
+		{"dropped", func(request map[string]any) { request["attachments"] = images[:1] }},
+		{"added", func(request map[string]any) {
+			request["attachments"] = []string{images[0], images[1], "https://media.invalid/extra.png"}
+		}},
+		{"scalar", func(request map[string]any) { request["attachments"] = images[0] }},
+		{"generate", func(request map[string]any) { request["operation"] = "generate" }},
+	} {
+		t.Run(tc.name+" attachments rejected", func(t *testing.T) {
+			changed := codebloomObject(t, ctx)
+			request := changed["mediaGenerationV2"].(map[string]any)["nativeRequest"].(map[string]any)
+			tc.change(request)
+			_, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", changed)
+			require.ErrorContains(t, err, "attachments")
+		})
+	}
+
+	t.Run("source material bounds remain authoritative", func(t *testing.T) {
+		_, err := ycapi.ValidateMediaContractParams("muse-image", input, map[string]ycapi.MediaAssetMetadata{images[0]: image})
+		require.ErrorContains(t, err, "verified source asset metadata")
+		oversized := image
+		oversized.Bytes = 10*1024*1024 + 1
+		_, err = ycapi.ValidateMediaContractParams("muse-image", input, map[string]ycapi.MediaAssetMetadata{images[0]: image, images[1]: oversized})
+		require.ErrorContains(t, err, "byte size")
+		_, err = ycapi.ValidateMediaContractParams("muse-image", map[string]any{"prompt": "Edit", "mode": "image-edit", "images": images}, assets)
+		require.ErrorContains(t, err, "source image count")
+		excessImages := make([]string, 10)
+		excessAssets := map[string]ycapi.MediaAssetMetadata{}
+		for i := range excessImages {
+			excessImages[i] = fmt.Sprintf("https://media.invalid/source-%d.png", i)
+			excessAssets[excessImages[i]] = image
+		}
+		_, err = ycapi.ValidateMediaContractParams("muse-image", map[string]any{"prompt": "Combine", "mode": "multi-reference", "images": excessImages}, excessAssets)
+		require.ErrorContains(t, err, "too many source assets")
+	})
+}
+
+func TestYCAPIMediaV2AttachmentsDoNotChangeOtherNativeEnvelopes(t *testing.T) {
+	plugin := newYCAPIMediaV2Plugin(t)
+	image := ycapi.MediaAssetMetadata{Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png"}
+	assets := map[string]ycapi.MediaAssetMetadata{"https://media.invalid/first.png": image, "https://media.invalid/last.png": image}
+	for _, tc := range []struct {
+		name, model string
+		params      map[string]any
+		intent      ycapi.MediaRuntimeIntent
+	}{
+		{"text image", "gpt-image-2-c", map[string]any{"prompt": "A calm landscape"}, ycapi.MediaIntentText},
+		{"ordered video frames", "viduq3", map[string]any{"prompt": "Move gently", "mode": "first-last", "images": []string{"https://media.invalid/first.png", "https://media.invalid/last.png"}}, ycapi.MediaIntentFrames},
+		{"scalar processing URL", "aliyun-image-superres", map[string]any{"url": "https://media.invalid/first.png"}, ycapi.MediaIntentTransform},
+		{"character and style roles", "mj_imagine", map[string]any{"prompt": "A landscape", "version": "6.1", "cref": "https://media.invalid/first.png", "sref": "https://media.invalid/last.png"}, ycapi.MediaIntentReference},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputBefore := codebloomObject(t, tc.params)
+			normalized, err := ycapi.ValidateMediaContractParams(tc.model, tc.params, assets)
+			require.NoError(t, err)
+			native, err := ycapi.BuildMediaRuntimeRequest(tc.model, normalized, "fixture:lane", "task_gateway_v2", tc.intent)
+			require.NoError(t, err)
+			assert.Empty(t, native.Attachments, "only the images role of an image edit becomes attachments")
+			encoded, err := common.Marshal(native)
+			require.NoError(t, err)
+			// Mirror the pre-attachments envelope to prove omitempty preserves its
+			// serialized bytes, including omission of operation for video.
+			legacy, err := common.Marshal(struct {
+				ModelID         string         `json:"model_id"`
+				Modality        string         `json:"modality"`
+				Operation       string         `json:"operation,omitempty"`
+				Params          map[string]any `json:"params"`
+				LaneID          string         `json:"lane_id"`
+				ClientRequestID string         `json:"client_request_id"`
+			}{native.ModelID, native.Modality, native.Operation, native.Params, native.LaneID, native.ClientRequestID})
+			require.NoError(t, err)
+			assert.Equal(t, legacy, encoded)
+			assert.NotContains(t, codebloomObject(t, native), "attachments")
+			assert.Equal(t, inputBefore, codebloomObject(t, tc.params))
+			for _, role := range []string{"url", "cref", "sref"} {
+				if value, present := tc.params[role]; present {
+					assert.Equal(t, value, native.Params[role], "special scalar roles must not be renamed or flattened")
+				}
+			}
+			if native.Modality == "video" {
+				assert.NotContains(t, codebloomObject(t, native), "operation")
+				ctx := ycapiV2FixtureContext()
+				ctx["model"], ctx["upstreamModel"] = "ycapi-viduq3", "viduq3"
+				private := ctx["mediaGenerationV2"].(map[string]any)
+				private["kind"], private["nativeRequest"] = "video", native
+				private["usageFacts"] = map[string]any{"seconds": 5, "input_video_seconds": 0, "input_audio_seconds": 0, "input_image_count": 2,
+					"generate_audio": false, "draft": false, "intent": "frames", "spec": "media-v2", "resolution": "", "quality": "", "mode": "first-last", "aspect_ratio": ""}
+				wire := codebloomHook(t, plugin, "buildSubmitRequest", ctx)
+				assert.Equal(t, codebloomObject(t, native), wire["body"])
+				request := codebloomObject(t, native)
+				request["attachments"] = []string{"https://media.invalid/first.png"}
+				private["nativeRequest"] = request
+				_, err = plugin.Engine.Call(t.Context(), "buildSubmitRequest", ctx)
+				require.ErrorContains(t, err, "attachments")
+			}
+		})
+	}
+}
+
 func TestYCAPIMediaV2RejectsRequestBodyContextForgery(t *testing.T) {
 	plugin := newYCAPIMediaV2Plugin(t)
 	ctx := ycapiV2FixtureContext()
