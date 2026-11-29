@@ -1,10 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -1551,4 +1555,190 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
+}
+
+// This exercises the private observer directly: no service, DB or provider IO.
+func TestReviewedTextCostObserverPreservesBytesAndUncertainty(t *testing.T) {
+	at, _ := time.Parse(time.RFC3339, "2026-11-30T01:00:00Z")
+	p := billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "reviewed_official_flash", ChannelID: 12, ChannelConfigSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64), EffectiveFrom: at.Unix() - 1, EffectiveUntil: at.Unix() + 86400, InputCNYPerMillion: "1", CacheCNYPerMillion: "0.02", OutputCNYPerMillion: "4", PeakMultiplier: "2", CalendarSHA256: billingexpr.TextCostCalendarSHA256(), CNYPerUSD: "7.3", QuotaPerUSD: "500000", RetailExpressionSHA: billingexpr.ExprHashString(billingexpr.ReviewedFlashRetailExpression), RoundingPolicy: "expression_only_strict_margin"}
+	snapshot, err := billingexpr.FreezeTextCostPolicy(&p, at.Unix())
+	require.NoError(t, err)
+	raw := `{"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}}`
+	for _, tc := range []struct {
+		name, body string
+		stream     bool
+		want       string
+		abort      bool
+	}{
+		{"json", raw, false, "REVIEWED_USAGE_COST_BOUND", false},
+		{"cache missing is upper bound", `{"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102}}`, false, "REVIEWED_USAGE_COST_BOUND", false},
+		{"chunked SSE", "data: " + raw + "\n\ndata: [DONE]\n\n", true, "REVIEWED_USAGE_COST_BOUND", false},
+		{"large SSE content then usage", "data: {\"content\":\"" + strings.Repeat("x", reviewedUsageWindow+1) + "\"}\n\ndata: " + raw + "\n\ndata: [DONE]\n\n", true, "REVIEWED_USAGE_COST_BOUND", false},
+		{"quoted fake usage", `{"choices":[{"message":{"content":"\"usage\":{\"prompt_tokens\":100}"}}]}`, false, "UNKNOWN", false},
+		{"nested fake usage", `{"choices":[{"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102}}]}`, false, "UNKNOWN", false},
+		{"conflicting miss", strings.Replace(raw, `"prompt_cache_miss_tokens":10`, `"prompt_cache_miss_tokens":11`, 1), false, "UNKNOWN", false},
+		{"conflicting frames", "data: " + raw + "\n\ndata: " + strings.Replace(raw, `"prompt_cache_hit_tokens":90`, `"prompt_cache_hit_tokens":89`, 1) + "\n\ndata: [DONE]\n\n", true, "UNKNOWN", false},
+		{"usage after DONE", "data: [DONE]\n\ndata: " + raw + "\n\n", true, "UNKNOWN", false},
+		{"unexpected EOF", "data: " + raw + "\n\n", true, "UNKNOWN", false},
+		{"nonstream over bound", `{"text":"` + strings.Repeat("x", reviewedUsageWindow) + `","usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102}}`, false, "UNKNOWN", false},
+		{"abort", raw, false, "UNKNOWN", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{TextCostSnapshot: snapshot}
+			reader := &reviewedCostChunkReader{body: []byte(tc.body), step: 3, abort: tc.abort}
+			response := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(reader)}
+			if tc.stream {
+				response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
+			} else {
+				response.Header.Set("Content-Type", "application/json")
+			}
+			ObserveReviewedTextCostResponse(info, response)
+			got, readErr := io.ReadAll(response.Body)
+			if tc.abort {
+				require.ErrorIs(t, readErr, io.ErrUnexpectedEOF)
+			} else {
+				require.NoError(t, readErr)
+			}
+			require.True(t, bytes.Equal([]byte(tc.body), got), "observer returns original bytes and read errors")
+			require.NoError(t, response.Body.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			admin := auditReviewedTextMargin(c, info, &dto.Usage{PromptTokens: 100, CompletionTokens: 2, TotalTokens: 102, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 90}}, 99)
+			require.Equal(t, tc.want, admin["status"])
+
+			if tc.name == "cache missing is upper bound" {
+				require.Equal(t, true, admin["cost_is_upper_bound"])
+			}
+			if tc.want != "UNKNOWN" && tc.name != "cache missing is upper bound" {
+				mismatch := auditReviewedTextMargin(c, info, &dto.Usage{PromptTokens: 100, CompletionTokens: 2, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 89}}, 99)
+				require.Equal(t, "UNKNOWN", mismatch["status"], "raw/DTO cache disagreement cannot be a proof")
+			}
+			if tc.want != "UNKNOWN" {
+				missing := auditReviewedTextMargin(c, info, nil, 99)
+				require.Equal(t, "UNKNOWN", missing["status"])
+			}
+		})
+	}
+	info := &relaycommon.RelayInfo{}
+	body := io.NopCloser(strings.NewReader(raw))
+	response := &http.Response{StatusCode: 200, Body: body}
+	ObserveReviewedTextCostResponse(info, response)
+	require.Equal(t, body, response.Body)
+	require.Nil(t, info.TextCostObservation)
+}
+
+type reviewedCostChunkReader struct {
+	body  []byte
+	step  int
+	abort bool
+}
+
+func (r *reviewedCostChunkReader) Read(p []byte) (int, error) {
+	if len(r.body) == 0 {
+		if r.abort {
+			return 0, io.ErrUnexpectedEOF
+		}
+		return 0, io.EOF
+	}
+	n := min(len(p), r.step, len(r.body))
+	copy(p, r.body[:n])
+	r.body = r.body[n:]
+	return n, nil
+}
+
+func TestReviewedTextCostNativeFinalUsageAndAuditOnly(t *testing.T) {
+	at, _ := time.Parse(time.RFC3339, "2026-11-30T01:00:00Z")
+	p := billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "reviewed_official_flash", ChannelID: 12, ChannelConfigSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64), EffectiveFrom: at.Unix() - 1, EffectiveUntil: at.Unix() + 86400, InputCNYPerMillion: "1", CacheCNYPerMillion: "0.02", OutputCNYPerMillion: "4", PeakMultiplier: "2", CalendarSHA256: billingexpr.TextCostCalendarSHA256(), CNYPerUSD: "7.3", QuotaPerUSD: "500000", RetailExpressionSHA: billingexpr.ExprHashString(billingexpr.ReviewedFlashRetailExpression), RoundingPolicy: "expression_only_strict_margin"}
+	snapshot, err := billingexpr.FreezeTextCostPolicy(&p, at.Unix())
+	require.NoError(t, err)
+	snapshot.Protocol = "anthropic"
+	final := `{"type":"message_delta","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":90,"cache_creation_input_tokens":0}}`
+	start := `event: message_start
+ data: {"type":"message_start","message":{"usage":{"input_tokens":99999,"cache_read_input_tokens":123,"output_tokens":0}}}
+
+`
+	start = strings.ReplaceAll(start, "\n data:", "\ndata:")
+	for _, tc := range []struct {
+		name, wire, want string
+		quota            int
+	}{
+		{"only final counts", start + "data: " + final + "\n\ndata: {\"type\":\"message_stop\"}\n\n", "REVIEWED_USAGE_COST_BOUND", 99},
+		{"missing stop", "data: " + final + "\n\n", "UNKNOWN", 99},
+		{"cache creation unknown", "data: " + strings.Replace(final, `"cache_creation_input_tokens":0`, `"cache_creation_input_tokens":1`, 1) + "\n\ndata: {\"type\":\"message_stop\"}\n\n", "UNKNOWN", 99},
+		{"missing cache unknown", "data: " + strings.Replace(final, `,"cache_read_input_tokens":90`, "", 1) + "\n\ndata: {\"type\":\"message_stop\"}\n\n", "UNKNOWN", 99},
+		{"duplicate root usage", "data: " + strings.Replace(final, `"usage":`, `"usage":{},"usage":`, 1) + "\n\ndata: {\"type\":\"message_stop\"}\n\n", "UNKNOWN", 99},
+		{"not a hidden price floor", "data: " + final + "\n\ndata: {\"type\":\"message_stop\"}\n\n", "INVARIANT_NOT_PROVEN", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{TextCostSnapshot: snapshot}
+			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(&reviewedCostChunkReader{body: []byte(tc.wire), step: 1})}
+			ObserveReviewedTextCostResponse(info, response)
+			raw, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.Equal(t, tc.wire, string(raw))
+			require.NoError(t, response.Body.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			u := &dto.Usage{PromptTokens: 10, CompletionTokens: 2, UsageSemantic: "anthropic", PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 90}}
+			admin := auditReviewedTextMargin(c, info, u, tc.quota)
+			require.Equal(t, tc.want, admin["status"])
+			// The audit has no quota return value and cannot replace expression billing.
+			if tc.name == "only final counts" {
+				require.Equal(t, false, admin["cost_is_upper_bound"])
+				require.Equal(t, false, admin["actual_supplier_invoice"])
+			}
+		})
+	}
+	old := &relaycommon.RelayInfo{}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	require.Nil(t, auditReviewedTextMargin(c, old, nil, 17))
+}
+
+func TestReviewedTextCostResponsesAndFIMBoundaries(t *testing.T) {
+	at, _ := time.Parse(time.RFC3339, "2026-11-30T01:00:00Z")
+	p := billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "reviewed_official_flash", ChannelID: 12, ChannelConfigSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64), EffectiveFrom: at.Unix() - 1, EffectiveUntil: at.Unix() + 86400, InputCNYPerMillion: "1", CacheCNYPerMillion: "0.02", OutputCNYPerMillion: "4", PeakMultiplier: "2", CalendarSHA256: billingexpr.TextCostCalendarSHA256(), CNYPerUSD: "7.3", QuotaPerUSD: "500000", RetailExpressionSHA: billingexpr.ExprHashString(billingexpr.ReviewedFlashRetailExpression), RoundingPolicy: "expression_only_strict_margin"}
+	snapshot, err := billingexpr.FreezeTextCostPolicy(&p, at.Unix())
+	require.NoError(t, err)
+	response := `{"status":"completed","usage":{"input_tokens":100,"output_tokens":2,"total_tokens":102,"input_tokens_details":{"cached_tokens":90},"output_tokens_details":{"reasoning_tokens":1}}}`
+	fim := `{"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}}`
+	for _, tc := range []struct {
+		name, protocol, wire, want string
+		stream                     bool
+	}{
+		{"Responses JSON", "responses", response, "REVIEWED_USAGE_COST_BOUND", false},
+		{"Responses stream", "responses", "data: {\"type\":\"response.created\",\"response\":{\"usage\":null}}\n\ndata: {\"type\":\"response.completed\",\"response\":" + response + "}\n\n", "REVIEWED_USAGE_COST_BOUND", true},
+		{"Responses incomplete final counts", "responses", "data: {\"type\":\"response.incomplete\",\"response\":" + strings.Replace(response, "completed", "incomplete", 1) + "}\n\n", "REVIEWED_USAGE_COST_BOUND", true},
+		{"Responses failed unknown", "responses", "data: {\"type\":\"response.failed\",\"response\":" + response + "}\n\n", "UNKNOWN", true},
+		{"Responses missing terminal", "responses", "data: {\"type\":\"response.created\",\"response\":" + response + "}\n\n", "UNKNOWN", true},
+		{"Responses wrong reasoning count", "responses", strings.Replace(response, `"reasoning_tokens":1`, `"reasoning_tokens":3`, 1), "UNKNOWN", false},
+		{"Responses fake DONE", "responses", "data: {\"type\":\"response.completed\",\"response\":" + response + "}\n\ndata: [DONE]\n\n", "UNKNOWN", true},
+		{"FIM documented last chunk", "fim", "data: " + fim + "\n\ndata: [DONE]\n\n", "REVIEWED_USAGE_COST_BOUND", true},
+		{"FIM missing usage", "fim", "data: {\"choices\":[]}\n\ndata: [DONE]\n\n", "UNKNOWN", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := *snapshot
+			snap.Protocol = tc.protocol
+			info := &relaycommon.RelayInfo{TextCostSnapshot: &snap}
+			r := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(&reviewedCostChunkReader{body: []byte(tc.wire), step: 7})}
+			if tc.stream {
+				r.Header.Set("Content-Type", "text/event-stream")
+			}
+			ObserveReviewedTextCostResponse(info, r)
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.Equal(t, tc.wire, string(raw))
+			require.NoError(t, r.Body.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			audit := auditReviewedTextMargin(c, info, &dto.Usage{PromptTokens: 100, CompletionTokens: 2, TotalTokens: 102, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 90}}, 99)
+			require.Equal(t, tc.want, audit["status"])
+		})
+	}
+	for _, body := range []string{
+		`{"model":"deepseek-flash","instructions":"instructions only"}`,
+		`{"model":"deepseek-flash","input":"text","tools":[{"type":"custom","name":"apply_patch"},{"type":"tool_search","execution":"client"}]}`,
+		`{"model":"deepseek-flash","input":[{"type":"custom_tool_call","name":"apply_patch","input":"patch"},{"type":"custom_tool_call_output","output":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]},{"type":"tool_search_call"},{"type":"tool_search_output"}]}`,
+	} {
+		require.True(t, reviewedOrdinaryFlashBody([]byte(body), false, true, false), "documented Responses client tools stay available")
+	}
 }

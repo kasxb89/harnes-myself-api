@@ -26,6 +26,9 @@ func CheckModelBillingConfiguration(c *gin.Context, name string) *types.NewAPIEr
 
 func BindCapturedTextRoutes(c *gin.Context, info *relaycommon.RelayInfo) {
 	info.TextRouteBindings = nil
+	info.TextCostPolicy = nil
+	info.TextCostSnapshot = nil
+	info.TextCostObservation = nil
 	value, exists := c.Get(modelConfigurationCaptureKey)
 	if !exists {
 		return
@@ -33,6 +36,10 @@ func BindCapturedTextRoutes(c *gin.Context, info *relaycommon.RelayInfo) {
 	capture := value.(modelConfigurationCapture)
 	if capture.Record == nil || capture.Record.Definition.Kind != "text" {
 		return
+	}
+	if policy := capture.Record.Definition.TextCostPolicy; policy != nil && policy.Policy != "disabled" {
+		copy := *policy
+		info.TextCostPolicy = &copy
 	}
 	info.TextRouteBindings = make([]relaycommon.TextRouteBinding, 0, len(capture.Record.Definition.Routes))
 	for _, route := range capture.Record.Definition.Routes {

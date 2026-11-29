@@ -106,6 +106,9 @@ type RelayInfo struct {
 	RelayMode              int
 	OriginModelName        string
 	TextRouteBindings      []TextRouteBinding
+	TextCostPolicy         *billingexpr.TextCostPolicy   `json:"-"`
+	TextCostSnapshot       *billingexpr.TextCostSnapshot `json:"-"`
+	TextCostObservation    any                           `json:"-"`
 	ResponseModel          *ResponseModel
 
 	// BillingModelName is the pricing identity for this request. It is kept
@@ -275,6 +278,8 @@ func (info *RelayInfo) RequestedImageCount() int {
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.TextCostSnapshot = nil
+	info.TextCostObservation = nil
 	info.ResponseModel = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil

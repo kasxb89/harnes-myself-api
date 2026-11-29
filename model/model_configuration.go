@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/codebloom"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
@@ -66,6 +67,7 @@ type ModelConfiguration struct {
 	Parameters          map[string]any                       `json:"parameters,omitempty"`
 	Pricing             PricingValues                        `json:"pricing"`
 	CostRules           []ModelProfitCostRule                `json:"cost_rules,omitempty"`
+	TextCostPolicy      *billingexpr.TextCostPolicy          `json:"text_cost_policy,omitempty"`
 	OfficialReferences  *ModelOfficialReferenceConfiguration `json:"official_references,omitempty"`
 	MediaExecution      *ModelMediaExecutionConfiguration    `json:"media_execution,omitempty"`
 	Source              string                               `json:"source"`
@@ -298,6 +300,9 @@ func validateModelConfiguration(def ModelConfiguration, previous PricingValues) 
 	if err := validateModelPricing(def.ModelName, def.Pricing, previous, nativeModels...); err != nil {
 		return err
 	}
+	if err := validateModelTextCostPolicy(def); err != nil {
+		return err
+	}
 	if err := validateOfficialReferenceConfiguration(def.Kind, def.OfficialReferences); err != nil {
 		return err
 	}
@@ -351,6 +356,26 @@ func validateModelConfiguration(def ModelConfiguration, previous PricingValues) 
 		}
 		if err := ValidateModelProfitCostRules(ModelProfitCostRules{SchemaVersion: 1, Rules: []ModelProfitCostRule{cost}}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateModelTextCostPolicy(def ModelConfiguration) error {
+	p := def.TextCostPolicy
+	if err := billingexpr.ValidateTextCostPolicy(p); err != nil {
+		return err
+	}
+	if p == nil || p.Policy == "disabled" {
+		return nil
+	}
+	expr, _ := def.Pricing["billing_setting.billing_expr"].(string)
+	if def.Kind != "text" || def.ModelName != "yunshu-flash" || def.Pricing["billing_setting.billing_mode"] != "tiered_expr" || !billingexpr.TextCostRetailMatches(p, expr) {
+		return errors.New("Reviewed text cost policy requires its approved retail expression")
+	}
+	for _, route := range def.Routes {
+		if route.Enabled && (route.ChannelID != p.ChannelID || route.UpstreamModel != "deepseek-flash" || route.TextProtocol != "openai" || !slices.Contains([]string{"default", "product", "yunshu-managed"}, route.Group)) {
+			return errors.New("Reviewed text cost policy does not match its enabled routes")
 		}
 	}
 	return nil
@@ -627,6 +652,12 @@ func SaveModelConfigurationDraft(revision, baseVersion string, def ModelConfigur
 			previous = entry.Draft.Definition
 		}
 		inheritMissingTextRouteProtocols(&def, previous)
+		// An older administrator must not silently remove a prospective guard.
+		// Explicit policy=disabled is required to remove this optional binding.
+		if def.TextCostPolicy == nil && previous.TextCostPolicy != nil && def.Kind == previous.Kind {
+			copy := *previous.TextCostPolicy
+			def.TextCostPolicy = &copy
+		}
 		// Execution qualification is host-owned. An older dashboard saving a
 		// display/price field must not silently remove the native binding.
 		if def.MediaExecution == nil && previous.MediaExecution != nil && def.Kind == previous.Kind {

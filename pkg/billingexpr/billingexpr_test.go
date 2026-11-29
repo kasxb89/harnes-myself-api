@@ -2,7 +2,9 @@ package billingexpr_test
 
 import (
 	"math"
+	"math/big"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -1301,4 +1303,51 @@ func TestBillingTimeSnapshotAndSharedTimeProbes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "off_peak", result.MatchedTier)
 	assert.Equal(t, 500000, result.ActualQuotaAfterGroup)
+}
+
+func TestReviewedOfficialFlashCostPolicy(t *testing.T) {
+	at, _ := time.Parse(time.RFC3339, "2026-11-30T01:00:00Z")
+	p := billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "reviewed_official_flash", ChannelID: 12, ChannelConfigSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64), EffectiveFrom: at.Unix() - 86400, EffectiveUntil: at.Unix() + 366*86400, InputCNYPerMillion: "1", CacheCNYPerMillion: "0.02", OutputCNYPerMillion: "4", PeakMultiplier: "2", CalendarSHA256: billingexpr.TextCostCalendarSHA256(), CNYPerUSD: "7.3", QuotaPerUSD: "500000", RetailExpressionSHA: billingexpr.ExprHashString(billingexpr.ReviewedFlashRetailExpression), RoundingPolicy: "expression_only_strict_margin"}
+	require.NoError(t, billingexpr.ValidateTextCostPolicy(&p))
+	require.NoError(t, billingexpr.ValidateTextCostPolicy(nil))
+	require.NoError(t, billingexpr.ValidateTextCostPolicy(&billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "disabled"}))
+	bad := p
+	bad.CacheCNYPerMillion = "0"
+	require.Error(t, billingexpr.ValidateTextCostPolicy(&bad))
+	for _, instant := range []time.Time{at, at.Add(4 * time.Hour)} {
+		frozen, err := billingexpr.FreezeTextCostPolicy(&p, instant.Unix())
+		require.NoError(t, err)
+		for _, counts := range [][3]int{{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {100, 2, 99}, {1000000, 393216, 1000000}} {
+			prompt, completion, cache := counts[0], counts[1], counts[2]
+			floor, cost, err := billingexpr.ReviewedTextCostFloor(frozen, prompt, completion, &cache)
+			require.NoError(t, err)
+			result, err := billingexpr.ComputeTieredQuotaWithRequest(&billingexpr.BillingSnapshot{BillingTime: instant.Unix(), ExprString: billingexpr.ReviewedFlashRetailExpression, ExprHash: p.RetailExpressionSHA, QuotaPerUnit: 500000, GroupRatio: 1, ExprVersion: 1}, billingexpr.TokenParams{P: float64(prompt - cache), CR: float64(cache), C: float64(completion), Len: float64(prompt)}, billingexpr.RequestInput{})
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, result.ActualQuotaAfterGroup, floor, "reviewed normal engine already covers floor")
+			if prompt+completion > 0 {
+				c, ok := new(big.Rat).SetString(cost)
+				require.True(t, ok)
+				require.Positive(t, new(big.Rat).Mul(big.NewRat(int64(result.ActualQuotaAfterGroup), 1), big.NewRat(73, 10)).Cmp(new(big.Rat).Mul(c, big.NewRat(500000, 1))))
+			} else {
+				require.Zero(t, floor)
+			}
+		}
+		cache := 100
+		exact, _, err := billingexpr.ReviewedTextCostFloor(frozen, 100, 1, &cache)
+		require.NoError(t, err)
+		upper, _, err := billingexpr.ReviewedTextCostFloor(frozen, 100, 1, nil)
+		require.NoError(t, err)
+		require.Greater(t, upper, exact)
+		cache = 101
+		_, _, err = billingexpr.ReviewedTextCostFloor(frozen, 100, 1, &cache)
+		require.Error(t, err)
+		_, _, err = billingexpr.ReviewedTextCostFloor(frozen, common.MaxQuota+1, common.MaxQuota, nil)
+		require.Error(t, err)
+	}
+	_, err := billingexpr.FreezeTextCostPolicy(&p, p.EffectiveUntil)
+	require.Error(t, err)
+	unknown := p
+	unknown.EffectiveUntil = at.AddDate(2, 0, 0).Unix()
+	_, err = billingexpr.FreezeTextCostPolicy(&unknown, at.AddDate(1, 0, 0).Unix())
+	require.Error(t, err)
 }

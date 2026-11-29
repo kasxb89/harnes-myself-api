@@ -27,15 +27,19 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	kittypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -1536,4 +1540,196 @@ func TestRelayTerminalConvertedResponsesFailurePreservesUsage(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(directory, "chat_via_responses_delivered_failure.json"), raw, 0600))
 	}
+}
+
+// One fresh synthetic database exercises normal administration, the actual
+// DeepSeek adapters, one funding identity per request, and public projections.
+func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	oldTrust := operation_setting.GetQuotaSetting().TrustQuotaUSD
+	operation_setting.GetQuotaSetting().TrustQuotaUSD = 0
+	t.Cleanup(func() { operation_setting.GetQuotaSetting().TrustQuotaUSD = oldTrust })
+	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	oldGroups, oldSpecial := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1,"yunshu-managed":0}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+	})
+	base := "https://api.deepseek.com"
+	ch := model.Channel{Id: 12, Type: constant.ChannelTypeDeepSeek, Status: common.ChannelStatusEnabled, Name: "Synthetic official Flash", Models: "yunshu-flash", Group: "default,product,yunshu-managed", Key: "synthetic-reviewed-flash-key", BaseURL: &base, ModelMapping: common.GetPointer(`{"yunshu-flash":"deepseek-flash"}`)}
+	require.NoError(t, ch.Insert())
+	now := time.Now().Unix()
+	policy := billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "reviewed_official_flash", ChannelID: 12, ChannelConfigSHA256: model.CapacityChannelConfigHash(&ch), EvidenceSHA256: strings.Repeat("b", 64), EffectiveFrom: now - 3600, EffectiveUntil: now + 86400, InputCNYPerMillion: "1", CacheCNYPerMillion: "0.02", OutputCNYPerMillion: "4", PeakMultiplier: "2", CalendarSHA256: billingexpr.TextCostCalendarSHA256(), CNYPerUSD: "7.3", QuotaPerUSD: "500000", RetailExpressionSHA: billingexpr.ExprHashString(billingexpr.ReviewedFlashRetailExpression), RoundingPolicy: "expression_only_strict_margin"}
+	record := publishUnifiedFixture(t, "yunshu-flash", func(def *model.ModelConfiguration) {
+		def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": billingexpr.ReviewedFlashRetailExpression}
+		def.Routes = []model.ModelConfigurationRoute{{ChannelID: 12, Group: "default", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true}, {ChannelID: 12, Group: "product", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true}, {ChannelID: 12, Group: "yunshu-managed", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true}}
+		def.TextCostPolicy = &policy
+	})
+	activeChannel, err := model.GetChannelById(12, true)
+	require.NoError(t, err)
+	require.Equal(t, policy.ChannelConfigSHA256, model.CapacityChannelConfigHash(activeChannel), "normal publication must retain reviewed channel identity")
+	version := model.ModelExecutionConfigurationVersion("yunshu-flash", record)
+	snapshot, err := model.GetModelConfigurationSnapshot("yunshu-flash")
+	require.NoError(t, err)
+	draft := snapshot.Entries[0].Definition
+	draft.DisplayName = "Flash renamed by an old dashboard"
+	draft.TextCostPolicy = nil
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, draft))
+	snapshot, err = model.GetModelConfigurationSnapshot("yunshu-flash")
+	require.NoError(t, err)
+	require.NotNil(t, snapshot.Entries[0].Draft.Definition.TextCostPolicy)
+	for _, path := range []string{"/api/pricing", "/v1/models", "/v1/media-v2/models"} {
+		public := unifiedRequest(t, f, "GET", path, "", "")
+		require.Equal(t, 200, public.Code, public.Body.String())
+		for _, private := range []string{"text_cost_policy", "channel_config_sha256", "evidence_sha256", "reviewed_text_cost", policy.ChannelConfigSHA256} {
+			require.NotContains(t, public.Body.String(), private)
+		}
+	}
+	posts, secondHop := 0, 0
+	mode := "normal"
+	shared := service.GetHttpClient()
+	previousRedirect := shared.CheckRedirect
+	shared.Transport = imageUploadRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "api.deepseek.com" {
+			secondHop++
+			return nil, fmt.Errorf("synthetic egress denied")
+		}
+		posts++
+		f.posts++
+		require.Equal(t, "Bearer synthetic-reviewed-flash-key", req.Header.Get("Authorization"))
+		require.NotNil(t, req.GetBody, "actual adapter retains replay-safe body metadata")
+		var payload map[string]any
+		require.NoError(t, common.DecodeJson(req.Body, &payload))
+		require.Equal(t, "deepseek-flash", payload["model"])
+		body := `{"id":"synthetic-flash","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"synthetic answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}}`
+		if req.URL.Path == "/anthropic/v1/messages" {
+			body = `{"id":"synthetic-cc","type":"message","role":"assistant","model":"deepseek-flash","content":[{"type":"text","text":"synthetic CC answer"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":90,"cache_creation_input_tokens":0}}`
+		} else if req.URL.Path == "/responses" {
+			body = `{"id":"synthetic-response","object":"response","model":"deepseek-flash","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"synthetic Responses answer"}]}],"usage":{"input_tokens":100,"output_tokens":2,"total_tokens":102,"input_tokens_details":{"cached_tokens":90},"output_tokens_details":{"reasoning_tokens":1}}}`
+		} else if req.URL.Path == "/beta/completions" {
+			body = `{"id":"synthetic-fim","object":"text_completion","model":"deepseek-flash","choices":[{"index":0,"text":"synthetic suffix","finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}}`
+		} else {
+			require.Equal(t, "/v1/chat/completions", req.URL.Path)
+		}
+		if mode == "missing" {
+			body = `{"id":"missing-usage","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"synthetic estimate"},"finish_reason":"stop"}]}`
+		}
+		if mode == "redirect" {
+			return &http.Response{StatusCode: 307, Header: http.Header{"Location": []string{"https://not-reviewed.invalid/next"}}, Body: io.NopCloser(strings.NewReader("redirect"))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	wallet, token := f.balance(t)
+	for _, tc := range []struct {
+		name, path, body string
+		status           string
+	}{
+		{"ordinary", "/v1/chat/completions", `{"model":"yunshu-flash","messages":[{"role":"user","content":"synthetic ordinary"}],"max_tokens":100}`, "REVIEWED_USAGE_COST_BOUND"},
+		{"nativeCC", "/v1/messages", `{"model":"yunshu-flash","messages":[{"role":"user","content":[{"type":"text","text":"synthetic CC"},{"type":"tool_result","tool_use_id":"synthetic-call","content":"result"}]}],"max_tokens":100}`, "REVIEWED_USAGE_COST_BOUND"},
+		{"responses", "/v1/responses", `{"model":"yunshu-flash","input":[{"role":"user","content":[{"type":"input_text","text":"synthetic Responses"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}],"max_output_tokens":100}`, "REVIEWED_USAGE_COST_BOUND"},
+		{"fim", "/v1/completions", `{"model":"yunshu-flash","prompt":"synthetic prefix","suffix":"synthetic suffix","max_tokens":100}`, "REVIEWED_USAGE_COST_BOUND"},
+		{"missing", "/v1/chat/completions", `{"model":"yunshu-flash","messages":[{"role":"user","content":"synthetic missing usage"}],"max_tokens":100}`, "UNKNOWN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode = tc.name
+			before := posts
+			r := unifiedRequest(t, f, "POST", tc.path, tc.body, version)
+			require.Equal(t, 200, r.Code, r.Body.String())
+			require.Equal(t, before+1, posts)
+			require.Empty(t, r.Header().Get(service.ModelConfigurationResultHeader))
+			id := r.Header().Get(common.RequestIdKey)
+			require.NotEmpty(t, id)
+			var requests []model.WalletFundingRequest
+			require.NoError(t, f.db.Where("request_id = ?", id).Find(&requests).Error)
+			require.Len(t, requests, 1)
+			var events []model.WalletFundingEvent
+			require.NoError(t, f.db.Where("funding_request_id = ?", requests[0].ID).Find(&events).Error)
+			net := int64(0)
+			for _, event := range events {
+				net += event.DeltaQuota
+			}
+			require.Equal(t, requests[0].Quota, net)
+			var logs []model.Log
+			require.NoError(t, f.logDB.Where("request_id = ? AND type = ?", id, model.LogTypeConsume).Find(&logs).Error)
+			require.Len(t, logs, 1)
+			require.EqualValues(t, requests[0].Quota, logs[0].Quota)
+			require.Contains(t, logs[0].Other, `"status":"`+tc.status+`"`)
+			if tc.status != "UNKNOWN" {
+				require.Contains(t, logs[0].Other, `"actual_supplier_invoice":false`)
+			}
+			userLogs, _, err := model.GetUserLogs(791, model.LogFilter{}, 0, 100)
+			require.NoError(t, err)
+			for _, log := range userLogs {
+				require.NotContains(t, log.Other, "reviewed_text_cost")
+				require.NotContains(t, log.Other, "channel_config_sha256")
+			}
+		})
+	}
+	afterWallet, afterToken := f.balance(t)
+	require.Less(t, afterWallet, wallet)
+	require.Equal(t, wallet-afterWallet, token-afterToken)
+	mode = "redirect"
+	before := posts
+	redirect := unifiedRequest(t, f, "POST", "/v1/chat/completions", `{"model":"yunshu-flash","messages":[{"role":"user","content":"synthetic redirect"}]}`, version)
+	require.Equal(t, 400, redirect.Code, redirect.Body.String())
+	require.Contains(t, redirect.Body.String(), `"code":"model_price_error"`)
+	require.Equal(t, before+1, posts)
+	require.Zero(t, secondHop)
+	require.Empty(t, redirect.Header().Get(service.ModelConfigurationResultHeader))
+	require.NotContains(t, redirect.Body.String(), `"accepted":false`)
+	require.Equal(t, fmt.Sprintf("%p", previousRedirect), fmt.Sprintf("%p", shared.CheckRedirect), "per-request redirect callback never mutates shared client")
+	// Exercise the actual pre-IO cost guard on the captured normal configuration;
+	// these are not attempts and do not create a second funding identity.
+	t.Run("selected-route-bindings", func(t *testing.T) {
+		for _, change := range []string{"none", "key", "base", "group", "fx", "qpu", "nil-old", "managed"} {
+			t.Run(change, func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+				require.Nil(t, service.CaptureModelConfiguration(c, "yunshu-flash"))
+				info := &relaycommon.RelayInfo{OriginModelName: "yunshu-flash", UsingGroup: "default", UserGroup: "default", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 12, ChannelType: constant.ChannelTypeDeepSeek, ApiKey: ch.Key, UpstreamModelName: "deepseek-flash"}, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingTime: now, ExprString: billingexpr.ReviewedFlashRetailExpression, ExprHash: policy.RetailExpressionSHA, GroupRatio: 1, QuotaPerUnit: 500000}}
+				service.BindCapturedTextRoutes(c, info)
+				req, _ := http.NewRequest("POST", "https://api.deepseek.com/v1/chat/completions", strings.NewReader(`{"model":"deepseek-flash","messages":[{"role":"user","content":"synthetic"}]}`))
+				req.Header.Set("Authorization", "Bearer "+ch.Key)
+				switch change {
+				case "key":
+					info.ApiKey = "different-synthetic-key"
+					req.Header.Set("Authorization", "Bearer "+info.ApiKey)
+				case "base":
+					req.URL.Host = "different.invalid"
+				case "group":
+					info.PriceData.GroupRatioInfo.GroupRatio = .5
+				case "fx":
+					operation_setting.USDExchangeRate = 7.4
+					defer func() { operation_setting.USDExchangeRate = 7.3 }()
+				case "qpu":
+					common.QuotaPerUnit = 500001
+					defer func() { common.QuotaPerUnit = 500000 }()
+				case "nil-old":
+					info.TextCostPolicy = nil
+				case "managed":
+					info.UsingGroup = "yunshu-managed"
+					info.PriceData.GroupRatioInfo.GroupRatio = 0
+				}
+				err := service.PrepareReviewedTextCostOutbound(c, req, info)
+				if change == "none" {
+					require.NoError(t, err)
+					require.NotNil(t, info.TextCostSnapshot)
+				} else if change == "nil-old" || change == "managed" {
+					require.NoError(t, err)
+					require.Nil(t, info.TextCostSnapshot)
+				} else {
+					require.Error(t, err)
+					apiErr := kittypes.NewError(err, kittypes.ErrorCodeDoRequestFailed)
+					require.Equal(t, 400, apiErr.StatusCode)
+					require.True(t, kittypes.IsSkipRetryError(apiErr))
+					require.Equal(t, kittypes.ErrorCodeModelPriceError, apiErr.GetErrorCode())
+				}
+			})
+		}
+	})
+	require.Zero(t, secondHop)
 }
