@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -68,6 +69,43 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	return err
 }
 
+// A terminal HTTP error may replace only an uncommitted response. After SSE
+// output, preserve the committed status and frame the error without a success
+// terminal. Other committed bodies and canceled clients must not be written again.
+func respondRelayTerminalError(c *gin.Context, status int, body gin.H, relayFormat types.RelayFormat) {
+	if c.Request.Context().Err() != nil {
+		return
+	}
+	mediaType, _, parseErr := mime.ParseMediaType(c.Writer.Header().Get("Content-Type"))
+	eventStream := parseErr == nil && strings.EqualFold(mediaType, "text/event-stream")
+	if c.Writer.Written() {
+		if !eventStream {
+			return
+		}
+		encoded, err := common.Marshal(body)
+		if err != nil {
+			logger.LogError(c, common.LogText("failed to encode terminal relay stream error"))
+			return
+		}
+		prefix := "data: "
+		if relayFormat == types.RelayFormatClaude {
+			prefix = "event: error\ndata: "
+		}
+		if _, err = c.Writer.Write([]byte(prefix + string(encoded) + "\n\n")); err != nil {
+			logger.LogError(c, common.LogText("failed to write terminal relay stream error"))
+			return
+		}
+		_ = helper.FlushWriter(c)
+		return
+	}
+	if eventStream {
+		for _, header := range []string{"Content-Type", "Cache-Control", "Connection", "Transfer-Encoding", "X-Accel-Buffering"} {
+			c.Writer.Header().Del(header)
+		}
+	}
+	c.JSON(status, body)
+}
+
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
@@ -108,10 +146,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			case types.RelayFormatOpenAIRealtime:
 				helper.WssError(c, ws, newAPIError.ToOpenAIError())
 			case types.RelayFormatClaude:
-				c.JSON(newAPIError.StatusCode, gin.H{
+				respondRelayTerminalError(c, newAPIError.StatusCode, gin.H{
 					"type":  "error",
 					"error": newAPIError.ToClaudeError(),
-				})
+				}, relayFormat)
 			default:
 				body := gin.H{
 					"error": newAPIError.ToOpenAIError(),
@@ -119,7 +157,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				if receipt := service.TextModelReselection(c); receipt != nil {
 					body["text_reselection"] = receipt
 				}
-				c.JSON(newAPIError.StatusCode, body)
+				respondRelayTerminalError(c, newAPIError.StatusCode, body, relayFormat)
 			}
 		}
 	}()
@@ -194,6 +232,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// should continue. A pass-through request keeps its model (the original body
 	// is forwarded unchanged), and so does a realtime socket.
 	advanceFallback := func(lastErr *types.NewAPIError) bool {
+		if c.Writer.Written() || c.Request.Context().Err() != nil {
+			return false
+		}
 		next := candidateIndex + 1
 		if !service.DecideModelFallback(c, lastErr, next, len(candidates)) {
 			return false
@@ -277,7 +318,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.LastError = newAPIError
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
-		if service.SingleTextAttempt(c) {
+		switch {
+		case c.Writer.Written():
+			decision = service.PolicyDecision{Action: "stop", Reason: "response_committed", Source: "system"}
+		case c.Request.Context().Err() != nil:
+			decision = service.PolicyDecision{Action: "stop", Reason: "request_cancelled", Source: "request"}
+		case service.SingleTextAttempt(c):
 			decision = service.PolicyDecision{Action: "stop", Reason: "single_text_attempt", Source: "request"}
 		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -1255,4 +1257,283 @@ func TestUnifiedModelConfigurationImageSubmitAndChangedBeforeAdmission(t *testin
 	assert.Equal(t, 1, posts)
 	records = append(records, unifiedHTTPFixture(t, f, "stale-image", stale))
 	writeUnifiedFixtures(t, "image-http-fixtures.json", records)
+}
+
+// relayTerminalProofWriter observes the real pinger's first write. The supplier
+// reply waits for that event, rather than racing a sleep against the handler.
+type relayTerminalProofWriter struct {
+	*httptest.ResponseRecorder
+	ping chan struct{}
+	once sync.Once
+}
+
+func (w *relayTerminalProofWriter) Write(body []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(body)
+	if bytes.Contains(body, []byte(": PING")) {
+		w.once.Do(func() { close(w.ping) })
+	}
+	return n, err
+}
+
+func TestRelayTerminalSSEFramingAndNoReplayAfterWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                                               string
+		claude, ping, partial, fallback, recoverBeforeOutput, cancelled, nonSSE, hotSwitch bool
+		retries, wantPosts                                                                 int
+	}{
+		{name: "uncommitted_headers_restore_json", wantPosts: 1},
+		{name: "committed_ping_openai_no_retry", ping: true, retries: 1, wantPosts: 1},
+		{name: "committed_ping_openai_no_fallback", ping: true, fallback: true, wantPosts: 1},
+		{name: "committed_claude_partial_no_retry", claude: true, partial: true, retries: 1, wantPosts: 1},
+		{name: "cancelled_ping_no_retry_or_terminal_write", ping: true, cancelled: true, retries: 1, wantPosts: 1},
+		{name: "committed_non_sse_no_append_or_retry", nonSSE: true, retries: 1, wantPosts: 1},
+		{name: "committed_ping_hot_switch_no_second_attempt", ping: true, hotSwitch: true, retries: 1, wantPosts: 1},
+		{name: "pre_output_retry_preserved", recoverBeforeOutput: true, retries: 1, wantPosts: 2},
+		{name: "pre_output_fallback_preserved", recoverBeforeOutput: true, fallback: true, wantPosts: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_H3_SQL_DSN", "")
+			t.Setenv("TEST_H3_LOG_SQL_DSN", "")
+			f := unifiedConfigurationFixture(t)
+			previousStreamingTimeout := constant.StreamingTimeout
+			constant.StreamingTimeout = 30
+			t.Cleanup(func() { constant.StreamingTimeout = previousStreamingTimeout })
+			settings := operation_setting.GetGeneralSetting()
+			savedSettings := *settings
+			t.Cleanup(func() { *settings = savedSettings })
+			settings.PingIntervalEnabled, settings.PingIntervalSeconds = tc.ping, 1
+			fallbacks := operation_setting.GetModelFallbackSetting()
+			savedFallbacks := *fallbacks
+			t.Cleanup(func() { *fallbacks = savedFallbacks })
+			fallbacks.ModelFallbackMap = ""
+			if tc.fallback {
+				fallbacks.ModelFallbackMap = `{"sse-proof":["sse-proof-fallback"]}`
+			}
+			fallbacks.ModelFallbackMaxCandidates = 1
+			common.RetryTimes = tc.retries
+			require.NoError(t, model.UpdateModelPricingOptions(map[string]string{
+				"ModelPrice": `{"MiniMax-H3":0.01,"sse-proof":0.01,"sse-proof-fallback":0.01}`,
+			}))
+			base := "https://sse-terminal.fixture"
+			channelType := constant.ChannelTypeOpenAI
+			path := "/v1/chat/completions"
+			if tc.claude {
+				channelType, path = constant.ChannelTypeAnthropic, "/v1/messages"
+			}
+			ch := model.Channel{Id: 1191, Type: channelType, Status: common.ChannelStatusEnabled,
+				Name: "Synthetic SSE terminal", Models: "sse-proof,sse-proof-fallback", Group: "default",
+				Key: "synthetic-sse-only", BaseURL: &base}
+			require.NoError(t, ch.Insert())
+			writer := &relayTerminalProofWriter{ResponseRecorder: httptest.NewRecorder(), ping: make(chan struct{})}
+			posts := 0
+			var cancelRequest context.CancelFunc
+			sentModels := []string{}
+			service.GetHttpClient().Transport = imageUploadRoundTripper(func(request *http.Request) (*http.Response, error) {
+				allowedHost := request.URL.Host == "sse-terminal.fixture" || tc.hotSwitch && request.URL.Host == "sse-switched.fixture"
+				require.True(t, allowedHost, "all real egress forbidden")
+				require.Equal(t, http.MethodPost, request.Method)
+				posts++
+				var sent map[string]any
+				require.NoError(t, common.DecodeJson(request.Body, &sent))
+				sentModels = append(sentModels, fmt.Sprint(sent["model"]))
+				if tc.ping {
+					select {
+					case <-writer.ping:
+					case <-time.After(5 * time.Second):
+						return nil, fmt.Errorf("synthetic pinger write not observed")
+					}
+				}
+				if posts == 1 && tc.hotSwitch {
+					require.NoError(t, f.db.Model(&model.Channel{}).Where("id = ?", ch.Id).Updates(map[string]any{"key": "synthetic-switched-key", "base_url": "https://sse-switched.fixture"}).Error)
+					model.InitChannelCache()
+				}
+				if tc.cancelled {
+					cancelRequest()
+				}
+				status := http.StatusServiceUnavailable
+				contentType := "application/json"
+				body := `{"error":{"type":"invalid_request_error","code":"model_config_changed","message":"synthetic upstream terminal failure"}}`
+				if !tc.ping && !tc.partial && !tc.recoverBeforeOutput {
+					status = http.StatusBadRequest
+				}
+				if tc.partial {
+					status, contentType = http.StatusOK, "text/event-stream"
+					body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"synthetic-message\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"sse-proof\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"synthetic partial\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"synthetic stream terminal failure\"}}\n\n"
+				}
+				if tc.recoverBeforeOutput && posts == 2 {
+					status, contentType = http.StatusOK, "text/event-stream"
+					body = "data: {\"id\":\"synthetic-success\",\"object\":\"chat.completion.chunk\",\"model\":\"" + fmt.Sprint(sent["model"]) + "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"synthetic recovered\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"synthetic-success\",\"object\":\"chat.completion.chunk\",\"model\":\"" + fmt.Sprint(sent["model"]) + "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{contentType}},
+					Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+			})
+			body := `{"model":"sse-proof","messages":[{"role":"user","content":"synthetic terminal proof"}],"stream":true,"max_tokens":32}`
+			if tc.nonSSE {
+				// Keep this a nonstream request: DoRequest intentionally installs
+				// SSE headers for stream:true, independently of terminal rendering.
+				body = strings.Replace(body, `"stream":true`, `"stream":false`, 1)
+			}
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			requestContext, cancel := context.WithCancel(request.Context())
+			cancelRequest = cancel
+			defer cancel()
+			request = request.WithContext(requestContext)
+			if tc.nonSSE {
+				engine := gin.New()
+				engine.Use(middleware.RequestId(), func(c *gin.Context) {
+					c.Header("Content-Type", "text/event-streaming")
+					_, _ = c.Writer.Write([]byte("synthetic non-SSE prefix"))
+					c.Next()
+				})
+				SetRouter(engine, WebAssets{})
+				f.engine = engine
+			}
+			request.Header.Set("Authorization", "Bearer sk-h3routeradmin")
+			request.Header.Set("Content-Type", "application/json")
+			f.engine.ServeHTTP(writer, request)
+			result := writer.Result()
+			responseBody := writer.Body.String()
+			assert.Equal(t, tc.wantPosts, posts, "committed output must never cause another supplier POST")
+			assert.Empty(t, result.Header.Get(service.ModelConfigurationResultHeader), "upstream error code cannot create host unsent proof")
+			assert.NotContains(t, responseBody, `"accepted":false`)
+			if tc.cancelled {
+				assert.Equal(t, ": PING\n\n", responseBody, "canceled client gets no terminal error write")
+			} else if tc.nonSSE {
+				assert.Equal(t, "synthetic non-SSE prefix", responseBody)
+				assert.Equal(t, "text/event-streaming", result.Header.Get("Content-Type"))
+			} else if tc.recoverBeforeOutput {
+				assert.Equal(t, http.StatusOK, result.StatusCode)
+				assert.Contains(t, responseBody, "synthetic recovered")
+				assert.Contains(t, responseBody, "data: [DONE]")
+				if tc.fallback {
+					assert.Equal(t, []string{"sse-proof", "sse-proof-fallback"}, sentModels)
+				}
+			} else if tc.ping || tc.partial {
+				assert.Equal(t, http.StatusOK, result.StatusCode, "already committed status remains unchanged")
+				assert.Contains(t, result.Header.Get("Content-Type"), "text/event-stream")
+				assert.NotContains(t, responseBody, "[DONE]")
+				assert.NotContains(t, responseBody, "event: message_stop")
+				lastData := responseBody[strings.LastIndex(responseBody, "data: ")+len("data: "):]
+				var terminal map[string]any
+				if assert.NoError(t, common.Unmarshal([]byte(strings.TrimSpace(lastData)), &terminal)) {
+					assert.Contains(t, terminal, "error")
+					for _, field := range []string{"choices", "output", "accepted", "charged", "reserved"} {
+						assert.NotContains(t, terminal, field)
+					}
+				}
+				assert.NotContains(t, responseBody, "\n\n{", "terminal JSON must be inside one SSE data frame")
+				if tc.claude {
+					assert.Equal(t, 1, strings.Count(responseBody, "synthetic partial"))
+					assert.Equal(t, 1, strings.Count(responseBody, "event: error\n"))
+					assert.Contains(t, responseBody, `data: {"error":`)
+				} else {
+					assert.Contains(t, responseBody, ": PING\n\n")
+					assert.Equal(t, 1, strings.Count(responseBody, `data: {"error":`))
+				}
+			} else {
+				assert.Equal(t, http.StatusBadRequest, result.StatusCode)
+				assert.Contains(t, result.Header.Get("Content-Type"), "application/json")
+				assert.NotContains(t, result.Header.Get("Content-Type"), "text/event-stream")
+				assert.Empty(t, result.Header.Get("Transfer-Encoding"))
+				assert.Empty(t, result.Header.Get("Connection"))
+				var rejection map[string]any
+				require.NoError(t, common.Unmarshal(writer.Body.Bytes(), &rejection))
+				assert.Equal(t, "model_config_changed", rejection["error"].(map[string]any)["code"])
+			}
+			if directory := os.Getenv("TEST_RELAY_TERMINAL_FIXTURE_DIR"); directory != "" {
+				require.NoError(t, os.MkdirAll(directory, 0700))
+				encoded, err := common.Marshal(map[string]any{"classification": "SYNTHETIC_ACTUAL_ROUTER_NOT_PRODUCTION",
+					"case": tc.name, "path": path, "status": result.StatusCode, "headers": result.Header,
+					"body": responseBody, "provider_posts": posts, "provider_models": sentModels})
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(directory, tc.name+".json"), encoded, 0600))
+			}
+		})
+	}
+}
+
+func TestRelayTerminalStaleStreamRemainsBeforeBilling(t *testing.T) {
+	t.Setenv("TEST_H3_SQL_DSN", "")
+	t.Setenv("TEST_H3_LOG_SQL_DSN", "")
+	f := unifiedConfigurationFixture(t)
+	base := "https://sse-stale.fixture"
+	ch := model.Channel{Id: 1192, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Name: "Synthetic stale stream", Models: "sse-stale", Group: "default", Key: "synthetic-only", BaseURL: &base}
+	require.NoError(t, ch.Insert())
+	publishUnifiedFixture(t, "sse-stale", func(def *model.ModelConfiguration) { def.Kind = "text" })
+	posts := 0
+	service.GetHttpClient().Transport = imageUploadRoundTripper(func(*http.Request) (*http.Response, error) {
+		posts++
+		return nil, fmt.Errorf("generation is forbidden for stale prebilling rejection")
+	})
+	wallet, token := f.balance(t)
+	response := unifiedRequest(t, f, http.MethodPost, "/v1/chat/completions", `{"model":"sse-stale","messages":[{"role":"user","content":"synthetic stale proof"}],"stream":true}`, strings.Repeat("0", 64))
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Contains(t, response.Header().Get("Content-Type"), "application/json")
+	assert.Equal(t, "rejected-before-billing", response.Header().Get(service.ModelConfigurationResultHeader))
+	assert.Empty(t, response.Header().Get("X-New-Api-Task-Id"))
+	assert.Zero(t, posts)
+	afterWallet, afterToken := f.balance(t)
+	assert.Equal(t, wallet, afterWallet)
+	assert.Equal(t, token, afterToken)
+}
+
+func TestRelayTerminalConvertedResponsesFailurePreservesUsage(t *testing.T) {
+	t.Setenv("TEST_H3_SQL_DSN", "")
+	t.Setenv("TEST_H3_LOG_SQL_DSN", "")
+	f := unifiedConfigurationFixture(t)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	settings := operation_setting.GetGeneralSetting()
+	oldPing := settings.PingIntervalEnabled
+	settings.PingIntervalEnabled = false
+	t.Cleanup(func() { settings.PingIntervalEnabled = oldPing })
+	global := model_setting.GetGlobalSettings()
+	oldPolicy := global.ChatCompletionsToResponsesPolicy
+	global.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{Enabled: true, ChannelIDs: []int{1193}, ModelPatterns: []string{"^responses-proof$"}}
+	t.Cleanup(func() { global.ChatCompletionsToResponsesPolicy = oldPolicy })
+	require.NoError(t, model.UpdateModelPricingOptions(map[string]string{"ModelPrice": `{"MiniMax-H3":0.01,"responses-proof":0.01}`}))
+	base := "https://responses-terminal.fixture"
+	ch := model.Channel{Id: 1193, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "Synthetic converted stream", Models: "responses-proof", Group: "default", Key: "synthetic-only", BaseURL: &base}
+	require.NoError(t, ch.Insert())
+	posts := 0
+	service.GetHttpClient().Transport = imageUploadRoundTripper(func(request *http.Request) (*http.Response, error) {
+		require.Equal(t, "responses-terminal.fixture", request.URL.Host, "all real egress forbidden")
+		require.Equal(t, "/v1/responses", request.URL.Path, "ordinary Chat actually uses Responses conversion policy")
+		posts++
+		body := strings.Join([]string{
+			`data: {"type":"response.created","response":{"id":"synthetic-response","model":"responses-proof","created_at":1710000000}}`,
+			`data: {"type":"response.output_text.delta","delta":"synthetic delivered"}`,
+			`data: {"type":"response.failed","response":{"id":"synthetic-response","model":"responses-proof","status":"failed","error":{"type":"server_error","code":"synthetic_failure","message":"synthetic conversion failure"},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`,
+			"",
+		}, "\n\n")
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	})
+	wallet, token := f.balance(t)
+	response := unifiedRequest(t, f, http.MethodPost, "/v1/chat/completions", `{"model":"responses-proof","messages":[{"role":"user","content":"synthetic converted partial"}],"stream":true,"max_tokens":32}`, "")
+	wire := response.Result()
+	text := response.Body.String()
+	assert.Equal(t, 1, posts)
+	assert.Contains(t, text, "synthetic delivered")
+	assert.NotContains(t, text, "\n\n{", "converted failure must not append bare JSON")
+	assert.Equal(t, 1, strings.Count(text, `data: {"error":`))
+	assert.NotContains(t, text, "[DONE]")
+	assert.NotContains(t, text, `"accepted":false`)
+	assert.Empty(t, wire.Header.Get(service.ModelConfigurationResultHeader))
+	var consumes []model.Log
+	require.NoError(t, f.logDB.Where("type = ? AND model_name = ?", model.LogTypeConsume, "responses-proof").Find(&consumes).Error)
+	require.Len(t, consumes, 1, "delivered-output accounting still settles exactly once")
+	assert.Greater(t, consumes[0].Quota, 0)
+	assert.Equal(t, 2, consumes[0].PromptTokens)
+	assert.Equal(t, 3, consumes[0].CompletionTokens)
+	afterWallet, afterToken := f.balance(t)
+	assert.Equal(t, consumes[0].Quota, wallet-afterWallet)
+	assert.Equal(t, consumes[0].Quota, token-afterToken)
+	if directory := os.Getenv("TEST_RELAY_TERMINAL_FIXTURE_DIR"); directory != "" {
+		require.NoError(t, os.MkdirAll(directory, 0700))
+		raw, err := common.Marshal(map[string]any{"classification": "SYNTHETIC_ACTUAL_ROUTER_NOT_PRODUCTION", "case": "chat_via_responses_delivered_failure", "path": "/v1/chat/completions", "status": wire.StatusCode, "headers": wire.Header, "body": text, "provider_posts": posts, "consume_count": len(consumes), "quota": consumes[0].Quota, "prompt_tokens": consumes[0].PromptTokens, "completion_tokens": consumes[0].CompletionTokens, "wallet_delta": wallet - afterWallet, "token_delta": token - afterToken})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(directory, "chat_via_responses_delivered_failure.json"), raw, 0600))
+	}
 }
