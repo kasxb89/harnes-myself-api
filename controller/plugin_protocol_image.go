@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,7 +102,7 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 	// The native YCAPI create already has a durable upstream task. Return its
 	// public receipt promptly when requested; the existing poller and canonical
 	// task/artifact reads finish the same submission after disconnects.
-	if pinned.Plugin.Meta.Key == "ycapi" && pinned.Plugin.Meta.Version == "1.0.3" &&
+	if pinned.Plugin.Meta.Key == "ycapi" && slices.Contains([]string{"1.0.3", "1.0.4", "1.0.5"}, pinned.Plugin.Meta.Version) &&
 		strings.EqualFold(strings.TrimSpace(clientRequest.Header.Get("Prefer")), "respond-async") &&
 		task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure {
 		c.Header("Preference-Applied", "respond-async")

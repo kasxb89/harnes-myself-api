@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-11-28T05:29:32.408043+00:00",
-  "source_sha256": "92bdbedc252fc15ce150039a6eda3b033f5c1cf35c77580cfbb6605c6e4311bc",
+  "checked_at": "2026-11-29T03:16:49.312037+00:00",
+  "source_sha256": "6cf5d2ae1b237b3660b453f7ab8ece6d61edaf6fc3c67b9755c270fa87c2900b",
   "sources": [
     {
       "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
@@ -28,6 +28,18 @@
       "sha256": "3ac5f707e2cab8a4391705de0a0a6d85ee1d74fa73b6e6a055b09c16defa044c",
       "checked_at": "2026-11-28T05:29:32.408043+00:00",
       "server_date": "Sat, 28 Nov 2026 05:29:32 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 175351,
+      "sha256": "0a0aac0a77986526fe191197060d369b49925c9a0fe0f303b63fec2a2498f1bb",
+      "checked_at": "2026-11-29T03:16:48.965565+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 336205,
+      "sha256": "e4beced9b43fd6f0c6a2165101d5f0034133d8787f3e1192452e15d66400f5af",
+      "checked_at": "2026-11-29T03:16:49.312037+00:00"
     }
   ],
   "models": [
@@ -552,6 +564,10 @@
             {
               "description": "超清",
               "label": "4K",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
               "value": "4k"
             }
           ],
@@ -667,6 +683,10 @@
             {
               "label": "9:21 超长竖屏",
               "label_en": "9:21 Extra tall",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
               "value": "9:21"
             }
           ],
@@ -5092,12 +5112,20 @@
               "description": "848x1264 / 1696x2528 / 3392x5056",
               "label": "2:3 竖版",
               "label_en": "2:3 Portrait",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 14
+              },
               "value": "2:3"
             },
             {
               "description": "1264x848 / 2528x1696 / 5056x3392",
               "label": "3:2 横版",
               "label_en": "3:2 Landscape",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 14
+              },
               "value": "3:2"
             },
             {
@@ -5116,12 +5144,20 @@
               "description": "928x1152 / 1856x2304 / 3712x4608",
               "label": "4:5 竖版",
               "label_en": "4:5 Portrait",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 14
+              },
               "value": "4:5"
             },
             {
               "description": "1152x928 / 2304x1856 / 4608x3712",
               "label": "5:4 横版",
               "label_en": "5:4 Landscape",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 14
+              },
               "value": "5:4"
             },
             {
@@ -5140,12 +5176,20 @@
               "description": "1584x672 / 3168x1344 / 6336x2688",
               "label": "21:9 超宽屏",
               "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 14
+              },
               "value": "21:9"
             },
             {
               "description": "输出与参考图同比例；纯文生时由模型自定",
               "label": "自动 (跟随参考图)",
               "label_en": "Auto (follows reference image)",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 14
+              },
               "value": "auto"
             }
           ],
@@ -5238,18 +5282,30 @@
               "is_default": true,
               "label": "1K 标清",
               "label_en": "1K SD",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 14
+              },
               "value": "1K"
             },
             {
               "description": "约2048像素，画质清晰",
               "label": "2K 高清",
               "label_en": "2K HD",
+              "lane_coverage": {
+                "supported": 13,
+                "total": 14
+              },
               "value": "2K"
             },
             {
               "description": "约4096像素，超高画质",
               "label": "4K 超清",
               "label_en": "4K Ultra HD",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 14
+              },
               "value": "4K"
             }
           ],
@@ -5307,62 +5363,84 @@
               "value": "1:1"
             },
             {
-              "available": false,
               "label": "2:3 竖版",
               "label_en": "2:3 Portrait",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "2:3"
             },
             {
-              "available": false,
               "label": "3:2 横版",
               "label_en": "3:2 Landscape",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "3:2"
             },
             {
-              "available": false,
               "label": "3:4 竖版",
               "label_en": "3:4 Portrait",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "3:4"
             },
             {
-              "available": false,
               "label": "4:3 横版",
               "label_en": "4:3 Landscape",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "4:3"
             },
             {
-              "available": false,
               "label": "4:5 竖版",
               "label_en": "4:5 Portrait",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "4:5"
             },
             {
-              "available": false,
               "label": "5:4 横版",
               "label_en": "5:4 Landscape",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "5:4"
             },
             {
               "label": "9:16 竖屏",
               "label_en": "9:16 Portrait",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
               "value": "9:16"
             },
             {
               "label": "16:9 横屏",
               "label_en": "16:9 Landscape",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
               "value": "16:9"
             },
             {
-              "available": false,
               "label": "21:9 超宽屏",
               "label_en": "21:9 Ultrawide",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "21:9"
             }
           ],
@@ -8075,6 +8153,10 @@
               "description": "适合社交方图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 10
+              },
               "value": "1:1"
             },
             {
@@ -8087,6 +8169,10 @@
               "description": "传统电视比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 6,
+                "total": 10
+              },
               "value": "4:3"
             },
             {
@@ -8099,12 +8185,20 @@
               "description": "传统竖版比例",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 6,
+                "total": 10
+              },
               "value": "3:4"
             },
             {
               "description": "电影宽银幕",
               "label": "宽幅 21:9",
               "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 6,
+                "total": 10
+              },
               "value": "21:9"
             }
           ],
@@ -8122,6 +8216,10 @@
           "label": {
             "en": "Reference audio",
             "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 8,
+            "total": 10
           },
           "max_bytes": 15728640,
           "max_combined_items": 50,
@@ -8243,6 +8341,10 @@
               "is_default": true,
               "label": "首帧生视频",
               "label_en": "First frame to video",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 10
+              },
               "ref_min": 1,
               "value": "first-frame"
             },
@@ -8250,6 +8352,10 @@
               "description": "纯 prompt",
               "label": "文生视频",
               "label_en": "Text to video",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 10
+              },
               "value": "text-to-video"
             }
           ],
@@ -8283,6 +8389,10 @@
               "is_default": true,
               "label": "标准",
               "label_en": "Standard",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 10
+              },
               "value": "标准"
             },
             {
@@ -8294,6 +8404,10 @@
               },
               "description": "更快更省",
               "label": "Flash",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 10
+              },
               "value": "flash"
             }
           ],
@@ -8336,6 +8450,10 @@
               "description": "30 秒一口价，最省",
               "label": "480P 经济",
               "label_en": "480p Economy",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 10
+              },
               "value": "480p"
             },
             {
@@ -8343,6 +8461,10 @@
               "is_default": true,
               "label": "720P 高清",
               "label_en": "720p HD",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 10
+              },
               "value": "720p"
             },
             {
@@ -8373,6 +8495,10 @@
           "label": {
             "en": "Reference video",
             "zh": "参考视频"
+          },
+          "lane_coverage": {
+            "supported": 3,
+            "total": 10
           },
           "max_bytes": 20971520,
           "max_combined_items": 50,
@@ -10048,6 +10174,10 @@
               "is_default": true,
               "label": "竖屏 9:16",
               "label_en": "9:16 Portrait",
+              "lane_coverage": {
+                "supported": 25,
+                "total": 26
+              },
               "value": "9:16"
             },
             {
@@ -10060,24 +10190,40 @@
               "description": "电影宽银幕",
               "label": "宽幅 21:9",
               "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 26
+              },
               "value": "21:9"
             },
             {
               "description": "适合社交方图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 26
+              },
               "value": "1:1"
             },
             {
               "description": "传统电视比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 26
+              },
               "value": "4:3"
             },
             {
               "description": "传统竖版比例",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 26
+              },
               "value": "3:4"
             }
           ],
@@ -10092,6 +10238,10 @@
           "label": {
             "en": "Reference audio",
             "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 11,
+            "total": 26
           },
           "max_bytes": 15728640,
           "max_items": 3,
@@ -10214,6 +10364,10 @@
               "is_default": true,
               "label": "首帧生视频",
               "label_en": "First frame to video",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 26
+              },
               "ref_min": 1,
               "value": "first-frame"
             },
@@ -10221,6 +10375,10 @@
               "description": "给起止两张图, 中间自动过渡",
               "label": "首尾帧",
               "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 26
+              },
               "ref_min": 2,
               "value": "first-last"
             },
@@ -10228,6 +10386,10 @@
               "description": "纯 prompt",
               "label": "文生视频",
               "label_en": "Text to video",
+              "lane_coverage": {
+                "supported": 12,
+                "total": 26
+              },
               "value": "text-to-video"
             }
           ],
@@ -10275,17 +10437,29 @@
               "description": "官方满血·真人脸直接过·不卡脸·约100%成功（真人短剧首选）",
               "label": "官方满血",
               "label_en": "Full version",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 26
+              },
               "value": "高清"
             },
             {
               "description": "不卡真人·出片更快·比满血略省（赶时间的真人短剧）",
               "label": "Fast",
+              "lane_coverage": {
+                "supported": 12,
+                "total": 26
+              },
               "value": "快速"
             },
             {
               "description": "稳定支持人脸·不卡脸·性价比最高（普通漫剧/电商推荐，默认最省）",
               "is_default": true,
               "label": "Mini",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 26
+              },
               "value": "标准"
             }
           ],
@@ -10310,6 +10484,10 @@
               "is_default": true,
               "label": "720P 高清",
               "label_en": "720p HD",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 26
+              },
               "value": "720p"
             },
             {
@@ -10323,6 +10501,10 @@
               "description": "更省更快",
               "label": "480P 省费",
               "label_en": "480p Economy",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 26
+              },
               "value": "480p"
             }
           ],
@@ -10339,6 +10521,10 @@
           "label": {
             "en": "Reference video",
             "zh": "参考视频"
+          },
+          "lane_coverage": {
+            "supported": 8,
+            "total": 26
           },
           "max_bytes": 52428800,
           "max_edge_px": 1280,
@@ -10417,16 +10603,28 @@
               "description": "适合社交头图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 9
+              },
               "value": "1:1"
             },
             {
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 9
+              },
               "value": "4:3"
             },
             {
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 9
+              },
               "value": "3:4"
             }
           ],
@@ -10466,11 +10664,19 @@
               "description": "最短",
               "label": "5秒",
               "label_en": "5s",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 9
+              },
               "value": "5"
             },
             {
               "label": "10秒",
               "label_en": "10s",
+              "lane_coverage": {
+                "supported": 6,
+                "total": 9
+              },
               "value": "10"
             },
             {
@@ -10478,6 +10684,10 @@
               "is_default": true,
               "label": "15秒",
               "label_en": "15s",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 9
+              },
               "value": "15"
             }
           ],
@@ -10533,6 +10743,10 @@
               "is_default": true,
               "label": "首帧生视频",
               "label_en": "First frame to video",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 9
+              },
               "ref_min": 1,
               "value": "first-frame"
             },
@@ -10540,6 +10754,10 @@
               "description": "上传首帧 + 尾帧，AI 补中间过渡",
               "label": "首尾帧",
               "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 9
+              },
               "ref_min": 2,
               "value": "first-last"
             },
@@ -10664,30 +10882,50 @@
               "description": "适合社交方图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 15,
+                "total": 24
+              },
               "value": "1:1"
             },
             {
               "description": "传统电视比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "4:3"
             },
             {
               "description": "传统竖版比例",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "3:4"
             },
             {
               "description": "电影宽银幕",
               "label": "宽幅 21:9",
               "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 24
+              },
               "value": "21:9"
             },
             {
               "description": "输出比例与参考图一致 (需上传参考图)",
               "label": "跟随参考图",
               "label_en": "Adaptive (follows reference image)",
+              "lane_coverage": {
+                "supported": 6,
+                "total": 24
+              },
               "value": "adaptive"
             }
           ],
@@ -10706,6 +10944,10 @@
           "label": {
             "en": "Reference audio",
             "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 19,
+            "total": 24
           },
           "max_combined_items": 15,
           "max_items": 3,
@@ -10763,61 +11005,109 @@
               "is_default": true,
               "label": "4秒",
               "label_en": "4s",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "4"
             },
             {
               "label": "5秒",
               "label_en": "5s",
+              "lane_coverage": {
+                "supported": 22,
+                "total": 24
+              },
               "value": "5"
             },
             {
               "label": "6秒",
               "label_en": "6s",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 24
+              },
               "value": "6"
             },
             {
               "label": "7秒",
               "label_en": "7s",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 24
+              },
               "value": "7"
             },
             {
               "label": "8秒",
               "label_en": "8s",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 24
+              },
               "value": "8"
             },
             {
               "label": "9秒",
               "label_en": "9s",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 24
+              },
               "value": "9"
             },
             {
               "label": "10秒",
               "label_en": "10s",
+              "lane_coverage": {
+                "supported": 22,
+                "total": 24
+              },
               "value": "10"
             },
             {
               "label": "12秒",
               "label_en": "12s",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 24
+              },
               "value": "12"
             },
             {
               "label": "15秒",
               "label_en": "15s",
+              "lane_coverage": {
+                "supported": 22,
+                "total": 24
+              },
               "value": "15"
             },
             {
               "label": "11秒",
               "label_en": "11s",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "11"
             },
             {
               "label": "13秒",
               "label_en": "13s",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "13"
             },
             {
               "label": "14秒",
               "label_en": "14s",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "14"
             }
           ],
@@ -10875,6 +11165,10 @@
               "description": "首+尾图控制",
               "label": "首尾帧",
               "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 24
+              },
               "ref_min": 2,
               "value": "first-last"
             },
@@ -10882,12 +11176,20 @@
               "description": "纯文字直接生成",
               "label": "文生视频",
               "label_en": "Text to video",
+              "lane_coverage": {
+                "supported": 21,
+                "total": 24
+              },
               "value": "text-to-video"
             },
             {
               "description": "单图作首帧",
               "label": "图生视频",
               "label_en": "Image to video",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 24
+              },
               "ref_min": 1,
               "value": "first-frame"
             }
@@ -10914,17 +11216,29 @@
               "description": "满血最清晰",
               "label": "标准",
               "label_en": "Standard",
+              "lane_coverage": {
+                "supported": 12,
+                "total": 24
+              },
               "value": "标准"
             },
             {
               "description": "出片更快、略省",
               "label": "Fast",
+              "lane_coverage": {
+                "supported": 14,
+                "total": 24
+              },
               "value": "fast"
             },
             {
               "description": "最省（默认）",
               "is_default": true,
               "label": "Mini",
+              "lane_coverage": {
+                "supported": 13,
+                "total": 24
+              },
               "value": "mini"
             }
           ],
@@ -10969,16 +11283,28 @@
               "is_default": true,
               "label": "480P 省费",
               "label_en": "480p Economy",
+              "lane_coverage": {
+                "supported": 19,
+                "total": 24
+              },
               "value": "480p"
             },
             {
               "label": "720P 高清",
               "label_en": "720p HD",
+              "lane_coverage": {
+                "supported": 21,
+                "total": 24
+              },
               "value": "720p"
             },
             {
               "label": "1080P 超清",
               "label_en": "1080p Ultra HD",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 24
+              },
               "value": "1080p"
             },
             {
@@ -10991,6 +11317,10 @@
               "description": "最清晰",
               "label": "4K 极清",
               "label_en": "4K Ultra HD",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 24
+              },
               "value": "4k"
             }
           ],
@@ -11011,6 +11341,10 @@
           "label": {
             "en": "Reference video",
             "zh": "参考视频"
+          },
+          "lane_coverage": {
+            "supported": 18,
+            "total": 24
           },
           "max_bytes": 52428800,
           "max_combined_items": 15,
@@ -11515,6 +11849,28 @@
           "type": "enum",
           "ui_widget": "dropdown"
         },
+        "audios": {
+          "affects_l2": false,
+          "description": "参考音频 (声音 / 音色参考), 每段至少 2 秒. prompt 用 @音频1 起引用.",
+          "label": {
+            "en": "Reference audio",
+            "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 2
+          },
+          "max_combined_items": 20,
+          "max_items": 5,
+          "max_items_by_mode": {
+            "first-frame": 0,
+            "text-to-video": 0
+          },
+          "min_duration_sec": 2,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
         "count": {
           "affects_l2": false,
           "default": 1,
@@ -11532,7 +11888,7 @@
         "duration": {
           "affects_l2": true,
           "default": "12",
-          "description": "视频时长 4-25 秒，按条计价，时长不影响价格。实际价格以下单时的估价为准。",
+          "description": "视频时长 4-30 秒，按条计价，时长不影响价格。实际价格以下单时的估价为准。",
           "enum": [
             "4",
             "5",
@@ -11555,7 +11911,12 @@
             "22",
             "23",
             "24",
-            "25"
+            "25",
+            "26",
+            "27",
+            "28",
+            "29",
+            "30"
           ],
           "label": {
             "en": "Duration",
@@ -11609,95 +11970,166 @@
               "value": "12"
             },
             {
-              "available": false,
               "label": "13秒",
               "label_en": "13s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "13"
             },
             {
-              "available": false,
               "label": "14秒",
               "label_en": "14s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "14"
             },
             {
-              "available": false,
               "label": "15秒",
               "label_en": "15s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "15"
             },
             {
-              "available": false,
               "label": "16秒",
               "label_en": "16s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "16"
             },
             {
-              "available": false,
               "label": "17秒",
               "label_en": "17s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "17"
             },
             {
-              "available": false,
               "label": "18秒",
               "label_en": "18s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "18"
             },
             {
-              "available": false,
               "label": "19秒",
               "label_en": "19s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "19"
             },
             {
-              "available": false,
               "label": "20秒",
               "label_en": "20s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "20"
             },
             {
-              "available": false,
               "label": "21秒",
               "label_en": "21s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "21"
             },
             {
-              "available": false,
               "label": "22秒",
               "label_en": "22s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "22"
             },
             {
-              "available": false,
               "label": "23秒",
               "label_en": "23s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "23"
             },
             {
-              "available": false,
               "label": "24秒",
               "label_en": "24s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "24"
             },
             {
-              "available": false,
               "label": "25秒",
               "label_en": "25s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "25"
+            },
+            {
+              "label": "26秒",
+              "label_en": "26s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
+              "value": "26"
+            },
+            {
+              "label": "27秒",
+              "label_en": "27s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
+              "value": "27"
+            },
+            {
+              "label": "28秒",
+              "label_en": "28s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
+              "value": "28"
+            },
+            {
+              "label": "29秒",
+              "label_en": "29s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
+              "value": "29"
+            },
+            {
+              "label": "30秒",
+              "label_en": "30s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
+              "value": "30"
             }
           ],
           "required": false,
@@ -11711,8 +12143,8 @@
             "en": "Reference images",
             "zh": "参考图片"
           },
-          "max_combined_items": 3,
-          "max_items": 3,
+          "max_combined_items": 20,
+          "max_items": 10,
           "max_items_by_mode": {
             "first-frame": 1,
             "text-to-video": 0
@@ -11782,6 +12214,28 @@
           "required": false,
           "type": "enum",
           "ui_widget": "dropdown"
+        },
+        "videos": {
+          "affects_l2": false,
+          "description": "参考视频 (画面风格 / 动作 / 运镜参考), 每段至少 2 秒. prompt 用 @视频1 起引用.",
+          "label": {
+            "en": "Reference video",
+            "zh": "参考视频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 2
+          },
+          "max_combined_items": 20,
+          "max_items": 5,
+          "max_items_by_mode": {
+            "first-frame": 0,
+            "text-to-video": 0
+          },
+          "min_duration_sec": 2,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
         }
       },
       "frame_reference_exclusive": false,
@@ -13482,18 +13936,30 @@
               "description": "传统竖版比例",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 12
+              },
               "value": "3:4"
             },
             {
               "description": "传统电视比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 12
+              },
               "value": "4:3"
             },
             {
               "description": "适合社交方图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "1:1"
             }
           ],
@@ -13511,6 +13977,10 @@
           "label": {
             "en": "Reference audio",
             "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 11,
+            "total": 12
           },
           "max_bytes": 15728640,
           "max_items": 5,
@@ -13586,21 +14056,37 @@
             {
               "label": "6秒",
               "label_en": "6s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "6"
             },
             {
               "label": "7秒",
               "label_en": "7s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "7"
             },
             {
               "label": "8秒",
               "label_en": "8s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "8"
             },
             {
               "label": "9秒",
               "label_en": "9s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "9"
             },
             {
@@ -13611,21 +14097,37 @@
             {
               "label": "11秒",
               "label_en": "11s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "11"
             },
             {
               "label": "12秒",
               "label_en": "12s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "12"
             },
             {
               "label": "13秒",
               "label_en": "13s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "13"
             },
             {
               "label": "14秒",
               "label_en": "14s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "14"
             },
             {
@@ -13636,11 +14138,19 @@
             {
               "label": "20秒",
               "label_en": "20s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "20"
             },
             {
               "label": "25秒",
               "label_en": "25s",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
               "value": "25"
             },
             {
@@ -13652,66 +14162,118 @@
               "is_default": true,
               "label": "4秒",
               "label_en": "4s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "4"
             },
             {
               "label": "16秒",
               "label_en": "16s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "16"
             },
             {
               "label": "17秒",
               "label_en": "17s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "17"
             },
             {
               "label": "18秒",
               "label_en": "18s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "18"
             },
             {
               "label": "19秒",
               "label_en": "19s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "19"
             },
             {
               "label": "21秒",
               "label_en": "21s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "21"
             },
             {
               "label": "22秒",
               "label_en": "22s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "22"
             },
             {
               "label": "23秒",
               "label_en": "23s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "23"
             },
             {
               "label": "24秒",
               "label_en": "24s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "24"
             },
             {
               "label": "26秒",
               "label_en": "26s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "26"
             },
             {
               "label": "27秒",
               "label_en": "27s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "27"
             },
             {
               "label": "28秒",
               "label_en": "28s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "28"
             },
             {
               "label": "29秒",
               "label_en": "29s",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "29"
             }
           ],
@@ -13762,12 +14324,20 @@
               "is_default": true,
               "label": "文生视频",
               "label_en": "Text to video",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "text-to-video"
             },
             {
               "description": "单图作首帧",
               "label": "图生视频",
               "label_en": "Image to video",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "ref_min": 1,
               "value": "first-frame"
             },
@@ -13775,6 +14345,10 @@
               "description": "上传首帧 + 尾帧，AI 补中间过渡",
               "label": "首尾帧",
               "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 12
+              },
               "ref_min": 2,
               "value": "first-last"
             },
@@ -13808,16 +14382,28 @@
               "is_default": true,
               "label": "480P 省费",
               "label_en": "480p Economy",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 12
+              },
               "value": "480p"
             },
             {
               "label": "720P 高清",
               "label_en": "720p HD",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 12
+              },
               "value": "720p"
             },
             {
               "label": "1080P 超清",
               "label_en": "1080p Ultra HD",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
               "value": "1080p"
             }
           ],
@@ -13909,18 +14495,30 @@
               "description": "传统竖版比例",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "3:4"
             },
             {
               "description": "传统电视比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "4:3"
             },
             {
               "description": "适合社交方图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 2
+              },
               "value": "1:1"
             }
           ],
@@ -13938,6 +14536,10 @@
           "label": {
             "en": "Reference audio",
             "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 2
           },
           "max_bytes": 15728640,
           "max_items": 5,
@@ -14084,7 +14686,7 @@
         },
         "resolution": {
           "affects_l2": true,
-          "default": "720p",
+          "default": "1080p",
           "description": "720P 高清 / 1080P 全高清。",
           "enum": [
             "720p",
@@ -14097,13 +14699,13 @@
           "options": [
             {
               "description": "5-30 秒任选, 可携参考视频",
-              "is_default": true,
               "label": "720P 高清",
               "label_en": "720p HD",
               "value": "720p"
             },
             {
               "description": "5-30 秒任选, 可携参考视频",
+              "is_default": true,
               "label": "1080P 全高清",
               "label_en": "1080p Full HD",
               "value": "1080p"
@@ -14980,27 +15582,35 @@
               "value": "1:1"
             },
             {
+              "available": false,
               "description": "传统屏幕比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "4:3"
             },
             {
+              "available": false,
               "description": "海报/小红书竖图",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "3:4"
             },
             {
+              "available": false,
               "description": "相机原生比例",
               "label": "横屏 3:2",
               "label_en": "3:2 Landscape",
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "3:2"
             },
             {
+              "available": false,
               "description": "竖版相机比例",
               "label": "竖屏 2:3",
               "label_en": "2:3 Portrait",
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "2:3"
             }
           ],
@@ -15097,11 +15707,11 @@
             "zh": "参考图（最多 14 张，可不传）"
           },
           "max_bytes": 5242880,
-          "max_items": 14,
+          "max_items": 7,
           "max_items_by_mode": {
-            "first-frame": 14,
+            "first-frame": 7,
             "first-last": 2,
-            "reference": 14,
+            "reference": 7,
             "text-to-video": 0
           },
           "required": false,
@@ -16851,6 +17461,10 @@
               },
               "label": "4秒",
               "label_en": "4s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 6
+              },
               "value": "4"
             },
             {
@@ -16864,6 +17478,10 @@
               },
               "label": "6秒",
               "label_en": "6s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "6"
             },
             {
@@ -16877,6 +17495,10 @@
               },
               "label": "8秒",
               "label_en": "8s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "8"
             },
             {
@@ -16885,32 +17507,68 @@
               "value": "10"
             },
             {
-              "available": false,
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
               "is_default": true,
               "label": "3秒",
               "label_en": "3s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
               "value": "3"
             },
             {
-              "available": false,
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
               "label": "5秒",
               "label_en": "5s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
               "value": "5"
             },
             {
-              "available": false,
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
               "label": "7秒",
               "label_en": "7s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
               "value": "7"
             },
             {
-              "available": false,
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
               "label": "9秒",
               "label_en": "9s",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
               "value": "9"
             }
           ],
@@ -16921,6 +17579,10 @@
         "images": {
           "affects_l2": false,
           "description": "上传参考图 / 底稿。传公网可访问的 http(s) URL, 或 data URL (data:image/...;base64,..., 平台会先转存为公网地址再发给厂商); 单图传字符串, 多图传数组。单张体积与尺寸上限见本字段 max_bytes / max_edge_px。",
+          "lane_coverage": {
+            "supported": 5,
+            "total": 6
+          },
           "localized_description": {
             "en": "Reference image(s) / base image. Pass a publicly reachable http(s) URL or a data URL (data:image/...;base64,...; the platform stores it and sends the vendor a public URL). Use a string for one image, an array for several. Per-image size limits: see this field's max_bytes / max_edge_px."
           },
@@ -16962,6 +17624,10 @@
               "is_default": true,
               "label": "首帧",
               "label_en": "First frame",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
               "ref_min": 1,
               "value": "first-frame"
             },
@@ -16969,18 +17635,30 @@
               "description": "上传首帧+尾帧, 生成两者之间的过渡",
               "label": "首尾帧",
               "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
               "ref_min": 2,
               "value": "first-last"
             },
             {
               "label": "参考生",
               "label_en": "Reference to video",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
               "value": "reference"
             },
             {
               "description": "上传一段 ≤12 秒视频, 原片保留并接着往后续写约 8~10 秒",
               "label": "视频延长",
               "label_en": "Video extend (keeps the clip, adds ~8–10s)",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
               "ref_min_videos": 1,
               "value": "extend"
             }
@@ -17029,6 +17707,10 @@
               },
               "description": "仅横屏 16:9",
               "label": "1080p",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
               "value": "1080p"
             }
           ],
@@ -17043,6 +17725,10 @@
           "label": {
             "en": "Source video",
             "zh": "源视频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 6
           },
           "max_bytes": 12582912,
           "max_edge_px": 1920,

@@ -37,7 +37,7 @@ function mediaBooleanFact(params, name) {
 }
 function legacyMediaFacts(model, params, facts) {
   const images = Array.isArray(params.images) ? params.images.length : 0;
-  return { ...facts, ...(model.kind === "video" ? { output_count: 1, total_output_seconds: Number(facts.seconds) } : {}), input_video_seconds: 0, input_audio_seconds: 0, input_image_count: images,
+  return { ...facts, vendor_credits: 0, ...(model.kind === "video" ? { output_count: 1, total_output_seconds: Number(facts.seconds) } : {}), input_video_seconds: 0, input_audio_seconds: 0, input_image_count: images,
     generate_audio: mediaBooleanFact(params, "generate_audio"), draft: mediaBooleanFact(params, "draft"),
     intent: images ? "reference" : "text", resolution: params.resolution || (typeof params.size === "string" && !params.size.includes(":") ? params.size : ""),
     quality: params.quality || "", mode: params.mode || "", aspect_ratio: params.aspect_ratio || (typeof params.size === "string" && params.size.includes(":") ? params.size : "") };
@@ -50,6 +50,7 @@ const schema = (model) => {
     };
   const quantity = model.kind === "video" ? "seconds" : "image_count";
   return {
+    vendor_credits: { type: "number", unit: "credit", description: { en: "Media generation credit unit price", zh: "媒体生成积分单价" } },
     [quantity]: {
       type: "number",
       unit: model.kind === "video" ? "second" : "count",
@@ -77,7 +78,7 @@ export const meta = {
   apiVersion: 1,
   key: "ycapi",
   name: "YCAPI",
-  version: "1.0.4",
+  version: "1.0.5",
   icon: "text:YC",
   author: { name: "Yunshu" },
   baseUrl: "https://ycapi.token6688.com",
@@ -150,22 +151,61 @@ function mediaV2(ctx, requireTaskIdentity = false) {
   // original expression instead of retroactively multiplying legacy seconds.
   const facts = { ...frozen.usageFacts };
   if (contract.kind === "video") for (const key of ["output_count", "total_output_seconds"]) if (facts[key] === undefined) facts[key] = 0;
+  const vendorCost = frozen.vendorCost === undefined ? null : mediaVendorCost(frozen.vendorCost);
+  if (facts.vendor_credits === undefined && !vendorCost) facts.vendor_credits = 0;
+  if (vendorCost ? facts.vendor_credits !== Number(vendorCost.maximum_credits) : facts.vendor_credits !== 0)
+    throw new Error("Invalid Host native credit ceiling");
   if (Object.keys(facts).length !== Object.keys(profile).length ||
       Object.keys(facts).some((key) => !Object.prototype.hasOwnProperty.call(profile, key)))
     throw new Error("Invalid Host media usage facts");
   for (const key of Object.keys(profile)) {
     const value = facts[key], field = profile[key];
     if (field.enum ? !field.enum.includes(value) : field.type === "boolean" ? typeof value !== "boolean" : typeof value !== "number" || !Number.isFinite(value) || value < 0 ||
-        value > (field.unit === "count" ? 128 : 3600) || field.unit === "count" && !Number.isInteger(value))
+        value > (field.unit === "count" ? 128 : field.unit === "credit" || field.unit === "token" ? 2147483647 : 3600) || field.unit === "count" && !Number.isInteger(value))
       throw new Error("Invalid Host media usage facts");
   }
   const batch = frozen.batch === undefined ? null : mediaBatch(frozen.batch);
   const count = request.params.count === undefined ? 1 : request.params.count;
   if (contract.kind === "video" && count !== 1 && !batch) throw new Error("Native video batch is not qualified");
-  if (batch && (contract.kind !== "video" || count !== batch.requested_output_count || facts.output_count !== count ||
-      facts.total_output_seconds !== batch.total_output_seconds)) throw new Error("Invalid Host media batch facts");
+  if (batch && (count !== batch.requested_output_count || (contract.kind === "video"
+      ? facts.output_count !== count || facts.total_output_seconds !== batch.total_output_seconds
+      : contract.kind !== "image" || facts.image_count !== count || batch.meter !== "output_count" || batch.total_output_seconds !== 0)))
+    throw new Error("Invalid Host media batch facts");
   if (facts[quantity] <= 0 && !(batch && batch.meter === "output_count")) throw new Error("Invalid Host media usage facts");
-  return { contract, request, facts, batch };
+  return { contract, request, facts, batch, vendorCost };
+}
+
+function mediaVendorCost(value) {
+  const cost = object(value);
+  const decimal = (v) => typeof v === "string" && /^\d+(?:\.\d+)?$/.test(v) &&
+    Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 2147483647;
+  if (!cost || Object.keys(cost).some((key) => !["schema_version", "unit", "per_usd", "maximum_credits", "quote_sha256", "balance_rate_sha256"].includes(key)) ||
+      cost.schema_version !== 1 || cost.unit !== "CREDIT" || !decimal(cost.per_usd) || !decimal(cost.maximum_credits) ||
+      ![cost.quote_sha256, cost.balance_rate_sha256].every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v)))
+    throw new Error("Invalid retained native credit ceiling");
+  return cost;
+}
+
+// Monetary usage stays in private producer state. Public result snapshots and
+// artifact projections contain no supplier prices, balances or credentials.
+function mediaVendorBilling(cost, body, data) {
+  if (!cost) return null;
+  mediaVendorCost(cost);
+  if (!data.is_final || data.status !== "completed" || data.batch && data.batch.completeness !== "complete") return { status: "estimated" };
+  const billing = object(body.billing);
+  const nested = billing ? billing.actual_cost_micro_usd : undefined;
+  const top = body.actual_cost_micro_usd;
+  const hasNested = nested !== undefined, hasTop = top !== undefined;
+  if (!hasNested && !hasTop) return { status: "review", reason: "actual_cost_unavailable" };
+  if (hasNested && hasTop && nested !== top) return { status: "review", reason: "actual_cost_disagrees" };
+  const microUSD = hasNested ? nested : top;
+  if (!Number.isSafeInteger(microUSD) || microUSD < 0) return { status: "review", reason: "actual_cost_invalid" };
+  const credits = microUSD * Number(cost.per_usd) / 1000000;
+  if (!Number.isFinite(credits) || credits < 0 || credits > 2147483647)
+    return { status: "review", reason: "actual_cost_invalid" };
+  if (credits > Number(cost.maximum_credits))
+    return { status: "review", reason: "actual_cost_above_approved_ceiling", actual_cost_micro_usd: microUSD };
+  return { status: "measured", basis: "micro_usd_times_frozen_credits_per_usd", actual_cost_micro_usd: microUSD, vendor_credits: credits };
 }
 
 function mediaBatch(value) {
@@ -408,7 +448,7 @@ function mediaArtifacts(body, kind, outputFormat) {
   });
 }
 
-function mediaSnapshot(body, contract, expectedId, outputFormat, batch) {
+function mediaSnapshot(body, contract, expectedId, outputFormat, batch, mode) {
   if (!object(body)) throw new Error("Invalid upstream media task response");
   const result = object(body.result) || {};
   const id = body.task_id || body.id || result.task_id;
@@ -435,11 +475,16 @@ function mediaSnapshot(body, contract, expectedId, outputFormat, batch) {
       const declaredType = entry.type || entry.kind || entry.modality;
       const declaredMIME = entry.mime_type || entry.mimeType || entry.content_type;
       if (!declaredType && !declaredMIME) { artifact.type = "file"; artifact.mimeType = "application/octet-stream"; }
-      const typedVideo = artifact.type === "video" && (declaredType === "video" || typeof declaredMIME === "string" && declaredMIME.toLowerCase().startsWith("video/"));
-      const role = explicit === undefined ? typedVideo ? "main" : artifact.type === "image" ? "preview" : "auxiliary" : explicit;
+      const typedMain = artifact.type === contract.kind && (declaredType === contract.kind || typeof declaredMIME === "string" && declaredMIME.toLowerCase().startsWith(contract.kind + "/"));
+      let role = explicit === undefined ? typedMain ? "main" : artifact.type === "image" ? "preview" : "auxiliary" : explicit;
       if (!["main", "preview", "auxiliary", "layer", "aux"].includes(role)) throw new Error("Invalid upstream batch artifact role");
+      // Decomposition can return several layers for one logical image. In
+      // this mode only an explicitly identified main group proves quantity.
+      if (contract.kind === "image" && mode === "layer-decompose" && batch.requested_output_count > 1 &&
+          (explicit !== "main" || !(typeof entry.output_id === "string" && entry.output_id.trim() || Number.isInteger(entry.output_index))))
+        role = "auxiliary";
       artifact.role = ["layer", "aux"].includes(role) ? "auxiliary" : role;
-      if (artifact.role !== "main" || !typedVideo) { if (artifact.role === "main") artifact.role = "auxiliary"; continue; }
+      if (artifact.role !== "main" || !typedMain) { if (artifact.role === "main") artifact.role = "auxiliary"; continue; }
       // A signed alias of the same URL, or multiple encodings of one explicit
       // logical result, must never make a partial batch look complete.
       const urlKey = artifact.url.split(/[?#]/)[0];
@@ -505,6 +550,7 @@ function mediaState(ctx) {
   if (!contract || contract.kind !== state.kind || contract.native_id !== state.nativeModel ||
       ctx.model !== undefined && ctx.model !== contract.id) throw new Error("Invalid retained media task identity");
   if (state.batch !== undefined) mediaBatch(state.batch);
+  if (state.vendorCost !== undefined) mediaVendorCost(state.vendorCost);
   return { state, contract };
 }
 
@@ -562,9 +608,10 @@ export function parseSubmitResponse(ctx, response) {
   const v2 = mediaV2(ctx, true);
   if (v2) {
     const outputFormat = v2.request.params.output_format || v2.request.params.format || "";
-    const data = mediaSnapshot(response.body, v2.contract, undefined, outputFormat, v2.batch);
+    const data = mediaSnapshot(response.body, v2.contract, undefined, outputFormat, v2.batch, v2.facts.mode);
     return { taskId: data.id, taskData: data, state: { mediaGenerationV2: true, gatewayModel: v2.contract.id,
-      nativeModel: v2.contract.native_id, kind: v2.contract.kind, outputFormat, facts: v2.facts, ...(v2.batch ? { batch: v2.batch } : {}), snapshot: data } };
+      nativeModel: v2.contract.native_id, kind: v2.contract.kind, outputFormat, facts: v2.facts, ...(v2.batch ? { batch: v2.batch } : {}),
+      ...(v2.vendorCost ? { vendorCost: v2.vendorCost, vendorBilling: mediaVendorBilling(v2.vendorCost, response.body, data) } : {}), snapshot: data } };
   }
   const model = modelFor(ctx);
   const data = snapshot(response.body, model);
@@ -600,8 +647,9 @@ export function buildQueryRequest(ctx) {
 export function parseTaskResult(ctx, body) {
   const retained = mediaState(ctx);
   if (retained) {
-    const data = mediaSnapshot(body, retained.contract, ctx.taskId, retained.state.outputFormat, retained.state.batch);
-    return { ...mediaTaskResult(data), state: { ...retained.state, snapshot: data } };
+    const data = mediaSnapshot(body, retained.contract, ctx.taskId, retained.state.outputFormat, retained.state.batch, (retained.state.facts || {}).mode);
+    return { ...mediaTaskResult(data), state: { ...retained.state,
+      ...(retained.state.vendorCost ? { vendorBilling: mediaVendorBilling(retained.state.vendorCost, body, data) } : {}), snapshot: data } };
   }
   const state = object(ctx.state) || {};
   if (state.legacy_outputs_policy_version !== undefined && state.legacy_outputs_policy_version !== 2)
@@ -613,7 +661,20 @@ export function parseTaskResult(ctx, body) {
   return { ...taskResult(data), state: { ...state, snapshot: data } };
 }
 export function extractUsageOnComplete(ctx, _result, body) {
-  if (mediaState(ctx)) return {};
+  const retained = mediaState(ctx);
+  if (retained) {
+    // Poll completion receives the preceding persisted state, not the state
+    // returned by parseTaskResult in the same round. Read monetary usage from
+    // that round's original response; immediate completion has its parsed state.
+    let billing = object(retained.state.vendorBilling);
+    if (retained.state.vendorCost && body !== undefined) {
+      const current = retained.state.batch
+        ? mediaSnapshot(body || {}, retained.contract, ctx.taskId, retained.state.outputFormat, retained.state.batch, (retained.state.facts || {}).mode)
+        : { is_final: body && body.is_final === true, status: body && typeof body.status === "string" ? body.status.toLowerCase() : "" };
+      billing = mediaVendorBilling(retained.state.vendorCost, body || {}, current);
+    }
+    return retained.state.vendorCost && billing && billing.status === "measured" ? { vendor_credits: billing.vendor_credits } : {};
+  }
   if (modelFor(ctx).kind === "audio") {
     const usage = object(body.usage);
     if (!usage) return {};

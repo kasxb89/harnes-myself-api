@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/shirou/gopsutil/disk"
 	"gorm.io/gorm"
 )
 
@@ -30,13 +32,57 @@ type MediaGenerationActor struct {
 
 var mediaAssetProcessingSlots = make(chan struct{}, 2)
 
-const DefaultMediaGenerationMaxUploadBytes int64 = 50 << 20
+// The currently integrated vendor /v1/files transport accepts at most 50 MiB.
+// Larger raw model declarations do not grant a different upload transport.
+const mediaGenerationTransportMaxUploadBytes int64 = 50 << 20
+const DefaultMediaGenerationMaxUploadBytes int64 = mediaGenerationTransportMaxUploadBytes
 
 var ErrMediaGenerationUploadConfig = errors.New("media upload configuration unavailable")
 
-// MediaGenerationMaxUploadBytes is the deployed single-file limit. Missing
-// configuration retains 50 MiB; explicit values must be positive and at most
-// the currently supported 1 GiB. Invalid configuration blocks new uploads.
+var ErrMediaGenerationUploadCapacity = errors.New("media upload capacity unavailable")
+
+var mediaUploadDiskUsage = disk.UsageWithContext
+var mediaUploadStorage struct {
+	sync.Mutex
+	reserved uint64
+}
+
+// ReserveMediaGenerationUploadStorage accounts for multipart spill and the
+// private original before either is read. Charge the combined reservation to
+// both filesystems conservatively, including when they share a device.
+func ReserveMediaGenerationUploadStorage(ctx context.Context, requestLimit int64) (func(), error) {
+	if requestLimit <= 0 || requestLimit > mediaGenerationTransportMaxUploadBytes+(1<<20) {
+		return nil, ErrMediaGenerationUploadCapacity
+	}
+	root, err := mediaGenerationAssetPath("")
+	if err != nil {
+		return nil, ErrMediaGenerationUploadCapacity
+	}
+	mediaUploadStorage.Lock()
+	defer mediaUploadStorage.Unlock()
+	reservation := 2 * uint64(requestLimit)
+	const operationalFloor uint64 = 3 << 30
+	required := operationalFloor + mediaUploadStorage.reserved + reservation
+	probeCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for _, path := range []string{os.TempDir(), root} {
+		info, err := mediaUploadDiskUsage(probeCtx, path)
+		if err != nil || probeCtx.Err() != nil || info == nil || info.Free < required {
+			return nil, ErrMediaGenerationUploadCapacity
+		}
+	}
+	mediaUploadStorage.reserved += reservation
+	return sync.OnceFunc(func() {
+		mediaUploadStorage.Lock()
+		mediaUploadStorage.reserved -= reservation
+		mediaUploadStorage.Unlock()
+	}), nil
+}
+
+// MediaGenerationMaxUploadBytes is the effective single-file limit. Missing
+// configuration retains 50 MiB. Existing explicit1..1GiB settings remain valid,
+// but the current /v1/files transport clips them to 50 MiB. Invalid configuration
+// blocks new uploads; original receipt reads do not depend on this value.
 func MediaGenerationMaxUploadBytes() (int64, error) {
 	raw, present := os.LookupEnv("MEDIA_GENERATION_MAX_UPLOAD_BYTES")
 	if !present {
@@ -46,7 +92,7 @@ func MediaGenerationMaxUploadBytes() (int64, error) {
 	if err != nil || limit <= 0 || limit > model.MaxMediaGenerationAssetBytes {
 		return 0, ErrMediaGenerationUploadConfig
 	}
-	return limit, nil
+	return min(limit, mediaGenerationTransportMaxUploadBytes), nil
 }
 
 // An upload has no role field. It must fit at least one native role; binding

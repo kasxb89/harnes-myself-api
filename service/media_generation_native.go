@@ -289,7 +289,7 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 	if !ok {
 		return nil, nil, errors.New("model_not_available")
 	}
-	controls := definition.Parameters
+	controls := mediaGenerationNativeControls(definition)
 	maximum := mediaGenerationBatchMaximum(definition, contract, expression)
 	fields, err := ycapi.AssetFields(contract)
 	if err != nil {
@@ -299,7 +299,11 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 	for key, value := range parameters {
 		normalized[key] = value
 	}
-	configuredSchema, err := mediaGenerationConfiguredSchema(contract, controls, maximum)
+	schemaMaximum := maximum
+	if contract.Kind == "image" && !mediaGenerationWholeOrderBatch(definition) {
+		schemaMaximum = 0
+	}
+	configuredSchema, err := mediaGenerationConfiguredSchema(contract, controls, schemaMaximum)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -353,7 +357,7 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 	if err = validateMediaGenerationBatchRequest(definition, contract, validated, expression); err != nil {
 		return nil, nil, err
 	}
-	if count, _ := validated["count"].(float64); contract.Kind == "video" && count > 1 && !batchClient {
+	if count, _ := validated["count"].(float64); (contract.Kind == "video" || mediaGenerationWholeOrderBatch(definition)) && count > 1 && !batchClient {
 		return nil, nil, ErrMediaBatchClientUnsupported
 	}
 	if _, err = ycapi.BuildMediaRuntimeRequest(modelID, validated, "local-validation-only", "local-validation-only", intent, maximum); err != nil {

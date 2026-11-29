@@ -121,3 +121,47 @@ func TestProfitH3LongVideoRuleAndFacts(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeSupplierCostUsesOriginalPrivateWholeOrderBill(t *testing.T) {
+	original := func() Task {
+		state := map[string]any{"mediaGenerationV2": true, "gatewayModel": "ycapi-muse-video", "vendorCost": map[string]any{"schema_version": 1, "unit": "CREDIT", "per_usd": "7.2", "maximum_credits": "2", "quote_sha256": strings.Repeat("a", 64), "balance_rate_sha256": modelConfigurationDigest([]any{"CREDIT", "7.2"})}, "vendorBilling": map[string]any{"status": "measured", "basis": "micro_usd_times_frozen_credits_per_usd", "actual_cost_micro_usd": 250000, "vendor_credits": 1.8}}
+		raw, err := common.Marshal(state)
+		require.NoError(t, err)
+		return Task{Status: TaskStatusSuccess, PrivateData: TaskPrivateData{PluginState: raw, Execution: &TaskExecutionSnapshot{TaskPlugin: &TaskPluginSnapshot{Key: "ycapi", Version: "1.0.5"}}}}
+	}
+	cost, native, known := modelProfitNativeActualCost(original(), "ycapi-muse-video")
+	require.True(t, native)
+	require.True(t, known)
+	require.InDelta(t, 1.8, cost, 1e-12)
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"missing actual bill", func(s map[string]any) { delete(s, "vendorBilling") }},
+		{"unconfirmed actual bill", func(s map[string]any) { s["vendorBilling"].(map[string]any)["status"] = "review" }},
+		{"above approved ceiling", func(s map[string]any) { s["vendorCost"].(map[string]any)["maximum_credits"] = "1" }},
+		{"conversion changed", func(s map[string]any) { s["vendorCost"].(map[string]any)["per_usd"] = "8" }},
+		{"wrong native identity", func(s map[string]any) { s["gatewayModel"] = "other-model" }},
+		{"negative measurement", func(s map[string]any) { s["vendorBilling"].(map[string]any)["actual_cost_micro_usd"] = -1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := original()
+			var state map[string]any
+			require.NoError(t, common.Unmarshal(task.PrivateData.PluginState, &state))
+			tc.change(state)
+			raw, err := common.Marshal(state)
+			require.NoError(t, err)
+			task.PrivateData.PluginState = raw
+			_, native, known := modelProfitNativeActualCost(task, "ycapi-muse-video")
+			require.True(t, native)
+			require.False(t, known, "a legacy flat price is not a substitute for an unconfirmed native bill")
+		})
+	}
+	task := original()
+	task.Status = TaskStatusFailure
+	_, native, known = modelProfitNativeActualCost(task, "ycapi-muse-video")
+	require.True(t, native)
+	require.False(t, known, "failure is not proof of zero supplier cost")
+	_, native, _ = modelProfitNativeActualCost(Task{}, "ycapi-muse-video")
+	require.False(t, native, "old tasks without private monetary evidence keep their historical rules")
+}

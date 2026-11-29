@@ -55,6 +55,9 @@ func AttachMediaGenerationQuote(c *gin.Context, q *model.MediaGenerationQuote) e
 	if !priced {
 		return errors.New("model_price_unavailable")
 	}
+	if err := validateMediaGenerationVendorCost(frozen, expression); err != nil {
+		return err
+	}
 	batch, err := mediaGenerationBatchUsage(record.Definition, contract, frozen.Parameters, frozen.Facts, expression)
 	if err != nil {
 		return err
@@ -108,6 +111,9 @@ func MediaGenerationPluginContext(c *gin.Context, info *relaycommon.RelayInfo) (
 		return nil, err
 	}
 	result := map[string]any{"nativeRequest": native, "usageFacts": private.Frozen.Facts, "kind": private.Quote.Kind, "retailCny": private.Quote.RetailCNY}
+	if private.Frozen.VendorCost != nil {
+		result["vendorCost"] = private.Frozen.VendorCost
+	}
 	if private.Frozen.Batch != nil {
 		result["batch"] = private.Frozen.Batch
 	}

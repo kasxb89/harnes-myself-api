@@ -40,6 +40,34 @@ type MediaTextFlagPolicy struct {
 // that clients can apply without hardcoding MJ IDs. This deliberately supports a
 // reviewed subset of advanced syntax, not every Midjourney website parameter.
 func MediaContractParameterConditions(contract MediaContract) *MediaParameterConditions {
+	if contract.NativeID == "kling-v4" {
+		// Current free scheduler evidence maps this exact request from3s to4s.
+		// This is a temporary combination hold, not an official all-lane ban.
+		return &MediaParameterConditions{SchemaVersion: 2, Rules: []MediaParameterRule{{
+			ID: "kling-v4-current-scheduler-3s-hold", When: map[string][]any{
+				"mode": {"text-to-video"}, "quality": {"standard"}, "dynamic_range": {"sdr"}, "resolution": {"720p"}, "aspect_ratio": {"16:9"}, "count": {float64(1)},
+			}, Parameter: "duration", DisallowedValues: []any{"3"}, Message: "This exact 3-second selection is on hold because the current scheduler changes its duration",
+		}}}
+	}
+	if contract.NativeID == "pixverse-c1" {
+		// Current free scheduler evidence maps this exact request from3s to5s.
+		return &MediaParameterConditions{SchemaVersion: 2, Rules: []MediaParameterRule{{
+			ID: "pixverse-c1-current-scheduler-3s-hold", When: map[string][]any{
+				"mode": {"text-to-video"}, "resolution": {"720p"}, "aspect_ratio": {"9:16"}, "count": {float64(1)},
+			}, Parameter: "duration", DisallowedValues: []any{"3"}, Message: "This exact 3-second selection is on hold because the current scheduler changes its duration",
+		}}}
+	}
+	if contract.NativeID == "grok-imagine-video" {
+		// The observed 480p/30s text delivery did not match its declared
+		// specification. Keep this exact combination unavailable; adjacent
+		// modes, ratios and counts are separate declarations.
+		return &MediaParameterConditions{SchemaVersion: 2, Rules: []MediaParameterRule{{
+			ID: "grok-480p30-delivery-unavailable", When: map[string][]any{
+				"mode": {"text-to-video"}, "resolution": {"480p"}, "aspect_ratio": {"16:9"}, "count": {float64(1)},
+			}, Parameter: "duration", DisallowedValues: []any{"30"},
+			Message: "This 480p 30-second delivery specification is unavailable",
+		}}}
+	}
 	if contract.NativeID != "mj_imagine" {
 		return nil
 	}

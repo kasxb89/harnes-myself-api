@@ -2314,3 +2314,18 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeSupplierUsageStaysOutOfPublicTaskLogs(t *testing.T) {
+	facts := map[string]any{"spec": "media-v2", "vendor_credits": 123.456, "seconds": float64(30), "image_count": float64(2)}
+	other := model.NewLogOther()
+	setTaskUsageFacts(other, facts)
+	snapshot := other.Snapshot()
+	public := snapshot["usage_facts"].(map[string]any)
+	require.NotContains(t, public, "vendor_credits")
+	require.Equal(t, float64(30), public["seconds"])
+	require.Equal(t, 123.456, facts["vendor_credits"], "log projection cannot mutate frozen billing facts")
+	require.Equal(t, map[string]any{"vendor_credits": 123.456}, snapshot["admin_info"].(map[string]any)["native_supplier_usage"])
+	require.NotContains(t, fmt.Sprint(publicTaskUsageFacts(facts)), "123.456", "the public billing-parameters content uses the same projection")
+	legacy := map[string]any{"spec": "original-legacy-spec", "image_count": float64(1)}
+	require.Equal(t, legacy, publicTaskUsageFacts(legacy))
+}

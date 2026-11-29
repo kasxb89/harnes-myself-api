@@ -22,6 +22,23 @@ import (
 	"gorm.io/gorm"
 )
 
+func publicTaskUsageFacts(facts map[string]any) map[string]any {
+	public := maps.Clone(facts)
+	if facts["spec"] == "media-v2" {
+		delete(public, "vendor_credits")
+	}
+	return public
+}
+
+func setTaskUsageFacts(other *model.LogOther, facts map[string]any) {
+	other.SetPublic("usage_facts", publicTaskUsageFacts(facts))
+	if facts["spec"] == "media-v2" {
+		if credits, present := facts["vendor_credits"]; present {
+			other.SetAdmin("native_supplier_usage", map[string]any{"vendor_credits": credits})
+		}
+	}
+}
+
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
@@ -40,7 +57,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 			}
 		}
 		if snap := info.TieredBillingSnapshot; snap != nil {
-			for key, value := range snap.UsageFacts {
+			for key, value := range publicTaskUsageFacts(snap.UsageFacts) {
 				contents = append(contents, fmt.Sprintf("%s: %v", key, value))
 			}
 		}
@@ -71,7 +88,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 		other.SetPublic("matched_tier", snap.EstimatedTier)
 		if len(snap.UsageFacts) > 0 {
-			other.SetPublic("usage_facts", snap.UsageFacts)
+			setTaskUsageFacts(other, snap.UsageFacts)
 		}
 		setTaskImageCount(other, snap.UsageFacts["image_count"])
 	} else {
@@ -235,7 +252,7 @@ func taskBillingOther(task *model.Task, funding ...*model.WalletFundingAmounts) 
 			other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 			other.SetPublic("matched_tier", snap.EstimatedTier)
 			if len(snap.UsageFacts) > 0 {
-				other.SetPublic("usage_facts", snap.UsageFacts)
+				setTaskUsageFacts(other, snap.UsageFacts)
 			}
 			setTaskImageCount(other, snap.UsageFacts["image_count"])
 		} else if priceData := taskBillingContextPriceData(bc); priceData != nil {

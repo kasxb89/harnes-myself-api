@@ -11,6 +11,10 @@ func mediaV2OnlyCatalogModel(name string, record model.PublishedModelConfigurati
 	if record.Definition.MediaExecution == nil {
 		return false
 	}
+	if record.Definition.MediaExecution.LegacyPolicy == "native_only" {
+		contract, declared := ycapi.LookupMediaContract(name)
+		return declared && contract.ID == name
+	}
 	if _, legacy := ycapi.Lookup(name); legacy {
 		return false
 	}

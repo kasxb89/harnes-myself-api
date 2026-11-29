@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/modelpricebook"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -40,6 +41,11 @@ type configuredPricebookRow struct {
 // YCAPI candidate snapshot remains separate and does not replace old models.
 func GetConfiguredModelPricebook(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
+	published, err := model.CurrentPublishedModelConfigurations()
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Failed to load configured model prices"))
+		return
+	}
 	var channels []struct {
 		ID      int
 		Name    string
@@ -122,7 +128,7 @@ func GetConfiguredModelPricebook(c *gin.Context) {
 				state = "enabled"
 			}
 			if strings.HasPrefix(name, "ycapi-") {
-				if _, ok := ycapi.Lookup(name); !ok {
+				if !pricebookKnownYCAPI(name) {
 					state = "excluded"
 				}
 			}
@@ -153,7 +159,7 @@ func GetConfiguredModelPricebook(c *gin.Context) {
 		known[name] = true
 		state := "not_configured"
 		if strings.HasPrefix(name, "ycapi-") {
-			if _, ok := ycapi.Lookup(name); !ok {
+			if !pricebookKnownYCAPI(name) {
 				state = "excluded"
 			}
 		}
@@ -186,7 +192,7 @@ func GetConfiguredModelPricebook(c *gin.Context) {
 		known[quote.ModelName] = true
 		state := "not_configured"
 		if quote.Provider == "YCAPI" {
-			if _, active := ycapi.Lookup(quote.ModelName); !active {
+			if !pricebookKnownYCAPI(quote.ModelName) {
 				state = "excluded"
 			}
 		}
@@ -239,8 +245,46 @@ func GetConfiguredModelPricebook(c *gin.Context) {
 		if row.ChannelID > 0 || (row.Origin == "metadata" && len(entry.Configured) > 0) {
 			row.Pricing = pricebookConfiguredPricing(entry, row.ConfiguredGroups)
 		}
+		if contract, native := ycapi.LookupMediaContract(row.ModelName); native && contract.Available {
+			record, managed := published[row.ModelName]
+			if managed && record.Definition.MediaExecution != nil {
+				// The native baseline uses exact reviewed quote facts. A default
+				// zero-usage preview or a legacy fixed cost describes another spec.
+				row.Pricing, row.ApprovedQuote, row.CostRule = nil, nil, nil
+				expression := ""
+				if entry.Effective["billing_setting.billing_mode"] == billing_setting.BillingModeTieredExpr {
+					expression, _ = entry.Effective["billing_setting.billing_expr"].(string)
+				}
+				for _, variant := range entry.PluginVariants {
+					if variant.PluginKey == "ycapi" {
+						expression = ""
+						if !variant.Stale && variant.Compatible {
+							expression = variant.Effective
+						}
+						break
+					}
+				}
+				row.ApprovedQuote = service.MediaGenerationAdminPricebookQuote(record, expression)
+				if !record.Definition.Enabled && row.State == "enabled" {
+					row.State = "disabled"
+				}
+			} else if _, legacy := ycapi.Lookup(row.ModelName); !legacy {
+				row.Pricing, row.ApprovedQuote, row.CostRule = nil, nil, nil
+				if row.State == "enabled" {
+					row.State = "not_configured"
+				}
+			}
+		}
 	}
 	common.ApiSuccess(c, gin.H{"schema_version": 1, "generated_at": now, "usd_exchange_rate": operation_setting.USDExchangeRate, "group_ratios": ratio_setting.GetGroupRatioCopy(), "rows": rows})
+}
+
+func pricebookKnownYCAPI(name string) bool {
+	if _, known := ycapi.Lookup(name); known {
+		return true
+	}
+	contract, known := ycapi.LookupMediaContract(name)
+	return known && contract.Available
 }
 
 // Adapt the existing effective pricing snapshot for display even when every

@@ -20,6 +20,151 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMediaGenerationOfficialRateReferencesExactWanNoMaterialAggregate(t *testing.T) {
+	originalFX, originalQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = originalFX, originalQuota })
+	contract, ok := ycapi.LookupMediaContract("ycapi-wan-3-0")
+	require.True(t, ok)
+	expression := `u("spec") == "media-v2" && u("input_image_count") == 0 && u("input_video_seconds") == 0 && u("input_audio_seconds") == 0 ? (u("resolution") == "480p" ? tier("official480", u("total_output_seconds") * 0.3 / 7.3) : (u("resolution") == "720p" ? tier("official720", u("total_output_seconds") * 0.6 / 7.3) : tier("official1080", u("total_output_seconds") * 1.2 / 7.3))) : tier("quoted", u("vendor_credits") * 1.2 / 7.3)`
+	policy := &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "reviewed_official_rate", ExpressionSHA256: billingexpr.ExprHashString(expression), LaneID: contract.NativeID + "@synthetic-rate:only", ContractSHA256: MediaGenerationDigest(contract), QualificationSHA256: strings.Repeat("a", 64), EvidenceSHA256: strings.Repeat("b", 64), CheckedAt: "2026-11-29"}
+	rates := []struct{ resolution, price string }{{"480p", "0.3"}, {"720p", "0.6"}, {"1080p", "1.2"}}
+	for _, rate := range rates {
+		policy.RateRules = append(policy.RateRules, model.ModelMediaOfficialRateRule{OfficialModel: contract.NativeID, OfficialSKU: "wan3.0-video", OfficialRegion: "cn-beijing", Currency: "CNY", SourceURL: "https://help.aliyun.com/zh/model-studio/wan3-0-video", Resolution: rate.resolution, CNYPerSecond: rate.price, Meter: "total_output_seconds", AssetPolicy: "none"})
+	}
+	def := model.ModelConfiguration{ModelName: contract.ID, Kind: "video", Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression},
+		MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: policy.LaneID, Intents: []string{"text"}, QualificationSHA256: policy.QualificationSHA256, ContractSHA256: policy.ContractSHA256, CheckedAt: policy.CheckedAt, RetailPolicy: policy}}
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+	require.NoError(t, validateMediaGenerationVendorExpression(expression))
+	// These are reference arithmetic cases, not count>1 execution qualification.
+	// The separate native batch policy must still admit the real operation.
+	for _, selection := range []struct{ duration, count float64 }{{4, 1}, {30, 1}, {7, 3}, {30, 50}} {
+		for _, rate := range rates {
+			params := map[string]any{"mode": "text-to-video", "duration": fmt.Sprint(selection.duration), "count": selection.count, "resolution": rate.resolution, "aspect_ratio": "16:9"}
+			facts := mediaGenerationUsage(contract, params, nil, ycapi.MediaIntentText)
+			facts["output_count"], facts["total_output_seconds"], facts["vendor_credits"] = selection.count, selection.duration*selection.count, float64(2000)
+			official, err := mediaGenerationOfficialRateTotal(policy, contract, params, facts, nil)
+			require.NoError(t, err)
+			assert.True(t, official.Equal(decimal.RequireFromString(rate.price).Mul(decimal.NewFromFloat(selection.duration*selection.count))))
+			_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
+			require.NoError(t, err)
+			proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, nil, expression, decimal.NewFromInt(2000), retail, 1)
+			require.NoError(t, err, "a same-SKU official loss follows the verified aggregate meter for every supported duration/count")
+			assert.Equal(t, MediaGenerationDigest(policy), proof)
+		}
+	}
+	params := map[string]any{"mode": "text-to-video", "duration": "5", "count": float64(1), "resolution": "480p", "aspect_ratio": "16:9"}
+	facts := mediaGenerationUsage(contract, params, nil, ycapi.MediaIntentText)
+	facts["output_count"], facts["total_output_seconds"], facts["vendor_credits"] = float64(1), float64(5), float64(2)
+	def.MediaExecution.LanePolicy, def.MediaExecution.ParameterPolicy = "reviewed_model_scheduler", "reviewed_contract"
+	def.MediaExecution.LaneID, policy.LaneID = "", ""
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+	_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
+	require.NoError(t, err)
+	_, err = validateMediaGenerationRetailCost(def, contract, params, facts, nil, expression, decimal.NewFromInt(2), retail, 1)
+	require.NoError(t, err, "the new reviewed rate explicitly covers same-model scheduler selection")
+	for _, change := range []func(map[string]any, map[string]any){
+		func(p, _ map[string]any) { p["quality"] = "unreviewed-premium-SKU" },
+		func(p, _ map[string]any) { p["images"] = []string{"asset:original"} },
+		func(_, f map[string]any) { f["input_video_seconds"] = float64(3) },
+		func(_, f map[string]any) { f["total_output_seconds"] = float64(30) },
+		func(_, f map[string]any) { f["output_count"] = float64(2) },
+	} {
+		p, f := maps.Clone(params), maps.Clone(facts)
+		change(p, f)
+		_, err := mediaGenerationOfficialRateTotal(policy, contract, p, f, nil)
+		require.Error(t, err, "unknown price axes, references and changed count cannot borrow the no-material official rate")
+	}
+	other, _ := ycapi.LookupMediaContract("ycapi-wan-3-0-special")
+	_, err = mediaGenerationOfficialRateTotal(policy, other, params, facts, nil)
+	require.Error(t, err, "a special SKU never inherits the ordinary model's official price")
+	policy.RateRules[0].OfficialRegion = "unreviewed-region"
+	require.Error(t, model.ValidateModelMediaExecutionConfiguration(def))
+}
+
+func TestMediaGenerationVendorCreditsKeepOneExpressionAndApprovedCeiling(t *testing.T) {
+	expression := `tier("yc_cost_plus20", u("vendor_credits") * 1.2 / 7.3)`
+	rate, err := mediaGenerationVendorRate(map[string]any{"credits": map[string]any{"unit": "CREDIT", "per_usd": 7.2}})
+	require.NoError(t, err)
+	assert.Equal(t, "7.2", rate)
+	_, err = mediaGenerationVendorRate(map[string]any{"credits": map[string]any{"unit": "USD", "per_usd": 7.2}})
+	require.Error(t, err, "the platform FX or an unlabelled amount cannot replace supplier CREDIT conversion")
+	estimate := map[string]any{"billing_mode": "token_metered", "effective_total_rmb": 1.0, "max_effective_total_rmb": 1.5, "max_total_rmb": 2.0, "required_freeze_rmb": 1.8,
+		"channels": []any{map[string]any{"lane": "muse-video@synthetic:only", "is_delivery_head": true}}}
+	bound, err := mediaGenerationVendorQuote(estimate, "muse-video@synthetic:only", rate)
+	require.NoError(t, err)
+	assert.Equal(t, "2", bound.MaximumCredits, "reserve the authoritative whole-order maximum, not just the representative estimate")
+	frozen := MediaGenerationFrozen{CostCNY: "2", Facts: map[string]any{"vendor_credits": float64(2), "seconds": float64(30), "image_count": float64(50)}, VendorCost: bound}
+	require.NoError(t, validateMediaGenerationVendorCost(frozen, expression))
+	var stored MediaGenerationFrozen
+	raw, err := common.Marshal(frozen)
+	require.NoError(t, err)
+	require.NoError(t, common.Unmarshal(raw, &stored))
+	require.NoError(t, validateMediaGenerationVendorCost(stored, expression), "optional frozen cost metadata survives the existing JSON storage representation")
+	price, _, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: frozen.Facts})
+	require.NoError(t, err)
+	assert.InDelta(t, 2.4/7.3, price, 1e-12, "count50 and duration30 do not multiply a complete supplier quote again")
+	for _, mutate := range []func(map[string]any){
+		func(e map[string]any) { delete(e, "required_freeze_rmb") },
+		func(e map[string]any) { e["max_total_rmb"] = math.Inf(1) },
+		func(e map[string]any) { e["required_freeze_rmb"] = -1 },
+		func(e map[string]any) { e["billing_mode"] = "unknown" },
+		func(e map[string]any) {
+			e["channels"] = []any{map[string]any{"lane": "muse-video@another:lane", "is_delivery_head": true}}
+		},
+	} {
+		invalid := maps.Clone(estimate)
+		mutate(invalid)
+		_, err := mediaGenerationVendorQuote(invalid, "muse-video@synthetic:only", rate)
+		require.Error(t, err)
+	}
+	stored.Facts["vendor_credits"] = float64(1)
+	require.Error(t, validateMediaGenerationVendorCost(stored, expression), "mutating the bound whole-order fact cannot preserve quote validity")
+	require.NoError(t, validateMediaGenerationVendorCost(MediaGenerationFrozen{}, `tier("legacy", u("seconds") * 0.1)`), "old frozen expressions need no new monetary fact")
+	for _, expr := range []string{expression, `u("mode") == "text" ? tier("official", 0.1) : (` + expression + `)`, `tier("x", u("vendor_credits") * (1.2 / 7.3))`} {
+		require.NoError(t, validateMediaGenerationVendorExpression(expr))
+	}
+	for _, expr := range []string{`tier("x", 100 - u("vendor_credits"))`, `tier("x", 1 / u("vendor_credits"))`, `u("vendor_credits") < 1 ? tier("high", 10) : tier("low", 1)`, `tier("x", u("vendor_credits") * u("seconds"))`} {
+		require.Error(t, validateMediaGenerationVendorExpression(expr), "a reduced supplier cost cannot authorize a higher or doubly multiplied user charge")
+	}
+}
+
+func TestMediaGenerationReviewedOfficialSpecificationExcludesOnlyProcurementAmount(t *testing.T) {
+	def, contract, params, facts, metadata, expression := mediaRetailPolicyFixture(t)
+	policy := def.MediaExecution.RetailPolicy
+	policy.Policy = "reviewed_official_specification"
+	facts["vendor_credits"] = float64(1)
+	policy.Rules[0].SpecificationSHA256 = MediaGenerationReviewedOfficialSpecificationSHA(contract, params, facts, metadata)
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+	_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
+	require.NoError(t, err)
+	for _, cost := range []string{"0.3", "1", "9"} {
+		facts["vendor_credits"] = decimal.RequireFromString(cost).InexactFloat64()
+		proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expression, decimal.RequireFromString(cost), retail, 1)
+		require.NoError(t, err, "the reviewed official user price remains valid even if procurement cost changes")
+		assert.Equal(t, MediaGenerationDigest(policy), proof)
+	}
+	changed := maps.Clone(facts)
+	changed["input_image_count"] = float64(2)
+	_, err = validateMediaGenerationRetailCost(def, contract, params, changed, metadata, expression, decimal.RequireFromString("9"), retail, 1)
+	require.Error(t, err, "reference quantities cannot borrow another official specification")
+	_, err = validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expression, decimal.RequireFromString("9"), retail, 0.5)
+	require.Error(t, err, "the official exception cannot enable an unapproved discounted/zero-ratio group")
+}
+
+func TestMediaGenerationSchedulerCannotBorrowFixedOfficialEvidence(t *testing.T) {
+	for _, policy := range []string{"official_cap", "reviewed_official_specification"} {
+		def, contract, params, facts, metadata, expression := mediaRetailPolicyFixture(t)
+		def.MediaExecution.LanePolicy, def.MediaExecution.ParameterPolicy = "reviewed_model_scheduler", "reviewed_contract"
+		def.MediaExecution.RetailPolicy.Policy = policy
+		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+		_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
+		require.NoError(t, err)
+		_, err = validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expression, decimal.RequireFromString("0.3"), retail, 1)
+		require.Error(t, err, "a scheduler's newly selected head cannot inherit a historical single-lane loss grant")
+	}
+}
+
 func TestMediaGenerationReviewPlanPreservesOldScopesAndSplitsLanes(t *testing.T) {
 	contract, ok := ycapi.LookupMediaContract("ycapi-seedance-2-5-promo")
 	require.True(t, ok)

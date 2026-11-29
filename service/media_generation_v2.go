@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
+	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
@@ -23,6 +25,8 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -41,14 +45,28 @@ type MediaGenerationRequest struct {
 const MediaGenerationRequoteHeader = "X-Yunshu-Media-Requote"
 
 type MediaGenerationFrozen struct {
-	Request                   MediaGenerationRequest `json:"request"`
-	Parameters                map[string]any         `json:"parameters"`
-	Facts                     map[string]any         `json:"facts"`
-	CostCNY                   string                 `json:"cost_cny"`
-	DryRunSHA256              string                 `json:"dry_run_sha256"`
-	RetailPolicySHA256        string                 `json:"retail_policy_sha256,omitempty"`
-	NativeSpecificationSHA256 string                 `json:"native_specification_sha256,omitempty"`
-	Batch                     *MediaGenerationBatch  `json:"batch,omitempty"`
+	Request                   MediaGenerationRequest     `json:"request"`
+	Parameters                map[string]any             `json:"parameters"`
+	Facts                     map[string]any             `json:"facts"`
+	CostCNY                   string                     `json:"cost_cny"`
+	DryRunSHA256              string                     `json:"dry_run_sha256"`
+	RetailPolicySHA256        string                     `json:"retail_policy_sha256,omitempty"`
+	NativeSpecificationSHA256 string                     `json:"native_specification_sha256,omitempty"`
+	Batch                     *MediaGenerationBatch      `json:"batch,omitempty"`
+	VendorCost                *MediaGenerationVendorCost `json:"vendor_cost,omitempty"`
+	LaneSelectionSHA256       string                     `json:"lane_selection_sha256,omitempty"`
+	SupplierQuoteCount        int                        `json:"supplier_quote_count,omitempty"`
+}
+
+// Vendor credits are the supplier's whole-order monetary usage, not an image,
+// duration or batch multiplier. The user's expression is still the only tariff.
+type MediaGenerationVendorCost struct {
+	SchemaVersion     int    `json:"schema_version"`
+	Unit              string `json:"unit"`
+	PerUSD            string `json:"per_usd"`
+	MaximumCredits    string `json:"maximum_credits"`
+	QuoteSHA256       string `json:"quote_sha256"`
+	BalanceRateSHA256 string `json:"balance_rate_sha256"`
 }
 
 type MediaGenerationQuoteReply struct {
@@ -132,7 +150,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		return []map[string]any{}, nil
 	}
 	plugin, pluginReady := jsplugin.DefaultRegistry.Get("ycapi")
-	if !pluginReady || plugin.Meta.Version != "1.0.4" {
+	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5"}, plugin.Meta.Version) {
 		return []map[string]any{}, nil
 	}
 	// A single request-local read replaces one Count per candidate route when
@@ -193,7 +211,10 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		if !batchClient {
 			maximum = 1
 		}
-		schema, e := mediaGenerationConfiguredSchema(contract, record.Definition.Parameters, maximum)
+		if contract.Kind == "image" && !mediaGenerationWholeOrderBatch(record.Definition) {
+			maximum = 0 // Existing image configurations retain their native range.
+		}
+		schema, e := mediaGenerationConfiguredSchema(contract, mediaGenerationNativeControls(record.Definition), maximum)
 		if e != nil {
 			continue
 		}
@@ -207,7 +228,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		}
 		var publicPricing map[string]any
 		if group != "auto" {
-			if pricing, pricingErr := mediaGenerationSpecificationPricing(record.Definition, contract, expression, GetUserGroupRatio(common.GetContextKeyString(c, constant.ContextKeyUserGroup), group)); pricingErr == nil && pricing != nil {
+			if pricing, pricingErr := mediaGenerationSpecificationPricing(record.Definition, contract, expression, GetUserGroupRatio(common.GetContextKeyString(c, constant.ContextKeyUserGroup), group), c.GetHeader("X-Yunshu-Media-Pricing-Version") == "2"); pricingErr == nil && pricing != nil {
 				publicPricing = pricing
 			}
 		}
@@ -216,7 +237,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 			continue
 		}
 		if batchClient {
-			if quantity := mediaGenerationQuantity(record.Definition, contract, expression); quantity != nil {
+			if quantity := mediaGenerationClientQuantity(c, record.Definition, contract, expression); quantity != nil {
 				entry["quantity"] = quantity
 			}
 		}
@@ -384,7 +405,7 @@ func mediaGenerationConfiguredSchema(contract ycapi.MediaContract, controls map[
 	}
 	// Only a separately qualified billing/output/capacity policy may widen the
 	// executable range. The supplier's declaration alone never grants execution.
-	if contract.Kind == "video" {
+	if contract.Kind == "video" || len(qualifiedMaximum) == 1 && qualifiedMaximum[0] > 0 {
 		if count, exists := schema["properties"].(map[string]any)["count"].(map[string]any); exists {
 			maximum := 1
 			if len(qualifiedMaximum) == 1 && qualifiedMaximum[0] > 1 && qualifiedMaximum[0] <= 50 {
@@ -729,7 +750,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 		return nil, err
 	}
 	batchClient := MediaGenerationBatchClientSupported(c)
-	if count, _ := request.Parameters["count"].(float64); contract.Kind == "video" && count > 1 && !batchClient {
+	if count, _ := request.Parameters["count"].(float64); (contract.Kind == "video" || mediaGenerationWholeOrderBatch(record.Definition)) && count > 1 && !batchClient {
 		return nil, ErrMediaBatchClientUnsupported
 	}
 	route, err := MediaGenerationRouteFromContext(c)
@@ -743,6 +764,9 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 			return nil, errors.New("quote unavailable")
 		}
 		if err = validateMediaGenerationFrozenSemantics(old, contract, retained); err != nil {
+			return nil, err
+		}
+		if err = validateMediaGenerationVendorCost(retained, expr); err != nil {
 			return nil, err
 		}
 		if err = validateMediaGenerationReviewedSpecification(record.Definition, contract, retained.Parameters, retained.Request.Assets); err != nil {
@@ -769,7 +793,12 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if err != nil {
 		return nil, err
 	}
-	native, err := ycapi.BuildMediaRuntimeRequest(request.Model, normalized, record.Definition.MediaExecution.LaneID, "quote-not-a-generation", request.Intent, maximum)
+	scheduler := mediaGenerationUsesScheduler(record.Definition)
+	shapeLane := record.Definition.MediaExecution.LaneID
+	if scheduler {
+		shapeLane = "local-validation-only" // Pure shape projection; never sent as a supplier lane.
+	}
+	native, err := ycapi.BuildMediaRuntimeRequest(request.Model, normalized, shapeLane, "quote-not-a-generation", request.Intent, maximum)
 	if err != nil {
 		return nil, err
 	}
@@ -790,14 +819,40 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if videoSeconds > 0 {
 		estimateParams["video_total_duration_sec"] = videoSeconds
 	}
-	estimate, err := mediaNativeJSON(c.Request.Context(), route, "/v1/pricing-estimate", map[string]any{"model": contract.NativeID, "modality": contract.Kind, "params": estimateParams, "pinned_lane_id": native.LaneID, "include_all_channels": true})
+	estimateRequest := map[string]any{"model": contract.NativeID, "modality": contract.Kind, "params": estimateParams, "include_all_channels": true}
+	if !scheduler {
+		estimateRequest["pinned_lane_id"] = native.LaneID
+	}
+	estimate, err := mediaNativeJSON(c.Request.Context(), route, "/v1/pricing-estimate", estimateRequest)
 	if err != nil {
 		return nil, err
+	}
+	laneSelectionSHA, supplierQuoteCount := "", 1
+	if scheduler {
+		native.LaneID, err = mediaGenerationSchedulerLane(contract, estimate)
+		if err != nil {
+			return nil, err
+		}
+		if err = validateMediaGenerationQuoteSemantics(contract, native.Params, estimate); err != nil {
+			return nil, err
+		}
+		laneSelectionSHA = MediaGenerationDigest(estimate)
+		// The discovery maximum includes expensive alternative lanes. Quote
+		// this exact head once more before showing or reserving its real bound.
+		estimateRequest["pinned_lane_id"] = native.LaneID
+		estimate, err = mediaNativeJSON(c.Request.Context(), route, "/v1/pricing-estimate", estimateRequest)
+		if err != nil {
+			return nil, err
+		}
+		supplierQuoteCount = 2
+		if err = mediaGenerationVerifyPinnedEstimate(contract, native.LaneID, estimate); err != nil {
+			return nil, err
+		}
 	}
 	if err = validateMediaGenerationQuoteSemantics(contract, native.Params, estimate); err != nil {
 		return nil, err
 	}
-	cost, err := mediaGenerationNativeCost(estimate, native.LaneID)
+	cost, err := mediaGenerationNativeCost(estimate, native.LaneID, billingexpr.UsedUsageKeys(expr)["vendor_credits"])
 	if err != nil {
 		return nil, err
 	}
@@ -807,8 +862,24 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 		return nil, err
 	}
 	facts := mediaGenerationUsage(contract, normalized, metadata, request.Intent)
+	var vendorCost *MediaGenerationVendorCost
+	if billingexpr.UsedUsageKeys(expr)["vendor_credits"] {
+		if err := validateMediaGenerationVendorExpression(expr); err != nil {
+			return nil, err
+		}
+		rate, err := mediaGenerationVendorCreditRate(c.Request.Context(), route)
+		if err != nil {
+			return nil, err
+		}
+		vendorCost, err = mediaGenerationVendorQuote(estimate, native.LaneID, rate)
+		if err != nil {
+			return nil, err
+		}
+		cost, _ = decimal.NewFromString(vendorCost.MaximumCredits)
+		facts["vendor_credits"] = cost.InexactFloat64()
+	}
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || plugin.Meta.Version != "1.0.4" {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5"}, plugin.Meta.Version) || vendorCost != nil && plugin.Meta.Version != "1.0.5" {
 		return nil, errors.New("media runtime unavailable")
 	}
 	schema, _ := plugin.Meta.UsageForModels(request.Model)
@@ -837,7 +908,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if err != nil {
 		return nil, err
 	}
-	frozen := MediaGenerationFrozen{Request: request, Parameters: normalized, Facts: facts, CostCNY: cost.String(), DryRunSHA256: dryRunSHA, RetailPolicySHA256: policySHA, NativeSpecificationSHA256: mediaGenerationNativeSpecificationSHA(contract, native.LaneID, normalized, facts, cost.String()), Batch: batch}
+	frozen := MediaGenerationFrozen{Request: request, Parameters: normalized, Facts: facts, CostCNY: cost.String(), DryRunSHA256: dryRunSHA, RetailPolicySHA256: policySHA, NativeSpecificationSHA256: mediaGenerationNativeSpecificationSHA(contract, native.LaneID, normalized, facts, cost.String(), vendorCost), Batch: batch, VendorCost: vendorCost, LaneSelectionSHA256: laneSelectionSHA, SupplierQuoteCount: supplierQuoteCount}
 	if policySHA != "" {
 		pricingVersion = MediaGenerationDigest([]any{pricingVersion, policySHA})
 	}
@@ -947,8 +1018,12 @@ func mediaGenerationSemanticField(contract ycapi.MediaContract, name string) (yc
 
 // This proof is created only after the native estimate's semantic check. It
 // binds the reviewed request and price evidence without migrating old quotes.
-func mediaGenerationNativeSpecificationSHA(contract ycapi.MediaContract, lane string, params, facts map[string]any, cost string) string {
-	return MediaGenerationDigest([]any{"native-quote-semantics-v1", mediaGenerationContractSHA(contract), lane, params, facts, cost})
+func mediaGenerationNativeSpecificationSHA(contract ycapi.MediaContract, lane string, params, facts map[string]any, cost string, vendorCost ...*MediaGenerationVendorCost) string {
+	values := []any{"native-quote-semantics-v1", mediaGenerationContractSHA(contract), lane, params, facts, cost}
+	if len(vendorCost) > 0 && vendorCost[0] != nil {
+		values = append(values, vendorCost[0])
+	}
+	return MediaGenerationDigest(values)
 }
 
 // Numeric enum strings and JSON numbers may represent the same declared value.
@@ -981,7 +1056,7 @@ func validateMediaGenerationFrozenSemantics(quote *model.MediaGenerationQuote, c
 	if frozen.Request.Model != quote.Model || MediaGenerationRequestDigest(frozen.Request) != quote.RequestSHA256 {
 		return errors.New("quote unavailable")
 	}
-	if frozen.CostCNY != quote.CostCNY || frozen.NativeSpecificationSHA256 == "" || frozen.NativeSpecificationSHA256 != mediaGenerationNativeSpecificationSHA(contract, quote.SupplierLane, frozen.Parameters, frozen.Facts, frozen.CostCNY) {
+	if frozen.CostCNY != quote.CostCNY || frozen.NativeSpecificationSHA256 == "" || frozen.NativeSpecificationSHA256 != mediaGenerationNativeSpecificationSHA(contract, quote.SupplierLane, frozen.Parameters, frozen.Facts, frozen.CostCNY, frozen.VendorCost) {
 		return errors.New("quote_changed")
 	}
 	for name, expected := range frozen.Request.Parameters {
@@ -1061,11 +1136,11 @@ func validateMediaGenerationFrozenSemantics(quote *model.MediaGenerationQuote, c
 	return nil
 }
 
-func mediaGenerationNativeCost(response map[string]any, expectedLane string) (decimal.Decimal, error) {
+func mediaGenerationNativeCost(response map[string]any, expectedLane string, allowVariable ...bool) (decimal.Decimal, error) {
 	if data, ok := response["data"].(map[string]any); ok {
 		response = data
 	}
-	if mode, _ := response["billing_mode"].(string); mode != "fixed_amount" {
+	if mode, _ := response["billing_mode"].(string); mode != "fixed_amount" && !(len(allowVariable) > 0 && allowVariable[0] && mode == "token_metered") {
 		return decimal.Zero, errors.New("unsupported variable native meter")
 	}
 	heads := 0
@@ -1096,6 +1171,210 @@ func mediaGenerationNativeCost(response map[string]any, expectedLane string) (de
 	}
 	return cost, nil
 }
+
+// Only the existing captured supplier route may supply this conversion. No
+// client parameter, example rate, local balance or platform FX is substituted.
+func mediaGenerationVendorCreditRate(ctx context.Context, route MediaNativeRoute) (string, error) {
+	client, err := mediaNativeHTTPClient(route)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(route.BaseURL, "/")+"/v1/skills/balance", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+route.Credential)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", errors.New("native credit conversion unavailable")
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (128<<10)+1))
+	if err != nil || len(raw) > 128<<10 || resp.StatusCode/100 != 2 {
+		return "", errors.New("native credit conversion unavailable")
+	}
+	var balance map[string]any
+	if common.Unmarshal(raw, &balance) != nil {
+		return "", errors.New("native credit conversion unavailable")
+	}
+	return mediaGenerationVendorRate(balance)
+}
+
+func mediaGenerationVendorRate(balance map[string]any) (string, error) {
+	credits, ok := balance["credits"].(map[string]any)
+	if !ok || credits["unit"] != "CREDIT" {
+		return "", errors.New("native credit conversion unavailable")
+	}
+	rate, err := mediaGenerationCreditAmount(credits["per_usd"])
+	if err != nil {
+		return "", err
+	}
+	return rate.String(), nil
+}
+
+func mediaGenerationCreditAmount(value any) (decimal.Decimal, error) {
+	amount, err := mediaGenerationSemanticNumber(value)
+	if err != nil || !amount.IsPositive() || amount.GreaterThan(decimal.NewFromInt(math.MaxInt32)) {
+		return decimal.Zero, errors.New("native whole-order credit amount unavailable")
+	}
+	return amount, nil
+}
+
+func mediaGenerationVendorQuote(estimate map[string]any, lane, perUSD string) (*MediaGenerationVendorCost, error) {
+	if data, ok := estimate["data"].(map[string]any); ok {
+		estimate = data
+	}
+	if _, err := mediaGenerationNativeCost(estimate, lane, true); err != nil {
+		return nil, err
+	}
+	// Only the exact pinned-lane estimate determines the amount displayed or
+	// reserved. A scheduler discovery's fallback maximum is not used here.
+	channels, ok := estimate["channels"].([]any)
+	if !ok || len(channels) != 1 {
+		return nil, errors.New("native pinned credit ceiling unavailable")
+	}
+	channel, ok := channels[0].(map[string]any)
+	if !ok || channel["lane"] != lane || channel["is_delivery_head"] != true {
+		return nil, errors.New("native pinned credit ceiling unavailable")
+	}
+	if estimate["billing_mode"] != "fixed_amount" && estimate["billing_mode"] != "token_metered" {
+		return nil, errors.New("native credit meter unavailable")
+	}
+	maximum := decimal.Zero
+	for _, key := range []string{"effective_total_rmb", "max_effective_total_rmb", "max_total_rmb", "required_freeze_rmb"} {
+		value, present := estimate[key]
+		if !present && (key == "max_effective_total_rmb" || key == "max_total_rmb") {
+			continue
+		}
+		amount, err := mediaGenerationCreditAmount(value)
+		if err != nil {
+			return nil, err
+		}
+		if amount.GreaterThan(maximum) {
+			maximum = amount
+		}
+	}
+	if _, err := mediaGenerationCreditAmount(perUSD); err != nil {
+		return nil, err
+	}
+	return &MediaGenerationVendorCost{SchemaVersion: 1, Unit: "CREDIT", PerUSD: perUSD, MaximumCredits: maximum.String(), QuoteSHA256: MediaGenerationDigest(estimate), BalanceRateSHA256: MediaGenerationDigest([]any{"CREDIT", perUSD})}, nil
+}
+
+func validateMediaGenerationVendorCost(frozen MediaGenerationFrozen, expression string) error {
+	usesCredits := billingexpr.UsedUsageKeys(expression)["vendor_credits"]
+	if !usesCredits {
+		if frozen.VendorCost != nil {
+			return errors.New("quote_changed")
+		}
+		return nil
+	}
+	if err := validateMediaGenerationVendorExpression(expression); err != nil {
+		return err
+	}
+	v := frozen.VendorCost
+	if v == nil || v.SchemaVersion != 1 || v.Unit != "CREDIT" || !validMediaReviewDigest(v.QuoteSHA256) || v.BalanceRateSHA256 != MediaGenerationDigest([]any{"CREDIT", v.PerUSD}) {
+		return errors.New("quote_changed")
+	}
+	if _, err := mediaGenerationCreditAmount(v.PerUSD); err != nil {
+		return errors.New("quote_changed")
+	}
+	maximum, err := mediaGenerationCreditAmount(v.MaximumCredits)
+	fact, factErr := mediaGenerationCreditAmount(frozen.Facts["vendor_credits"])
+	if err != nil || factErr != nil || !maximum.Equal(fact) || frozen.CostCNY != v.MaximumCredits {
+		return errors.New("quote_changed")
+	}
+	return nil
+}
+
+// Only the vendor-credit fact changes at completion. A nondecreasing tariff
+// therefore makes its frozen maximum a user-approved ceiling as well. Existing
+// expressions without this new fact retain their full previous grammar.
+func validateMediaGenerationVendorExpression(expression string) error {
+	_, body := billingexpr.ParseExprVersion(expression)
+	tree, err := parser.Parse(body)
+	if err != nil || !mediaGenerationCreditMonotone(tree.Node) {
+		return errors.New("native credit tariff must preserve the approved ceiling")
+	}
+	return nil
+}
+
+func mediaGenerationCreditDependent(node ast.Node) bool {
+	return ast.Find(node, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallNode)
+		if !ok || len(call.Arguments) != 1 {
+			return false
+		}
+		name, ok := call.Callee.(*ast.IdentifierNode)
+		key, literal := call.Arguments[0].(*ast.StringNode)
+		return ok && literal && name.Value == "u" && key.Value == "vendor_credits"
+	}) != nil
+}
+
+func mediaGenerationCreditMonotone(node ast.Node) bool {
+	if !mediaGenerationCreditDependent(node) {
+		return true
+	}
+	switch n := node.(type) {
+	case *ast.ConditionalNode:
+		return !mediaGenerationCreditDependent(n.Cond) && mediaGenerationCreditMonotone(n.Exp1) && mediaGenerationCreditMonotone(n.Exp2)
+	case *ast.CallNode:
+		name, ok := n.Callee.(*ast.IdentifierNode)
+		if !ok {
+			return false
+		}
+		if name.Value == "u" && len(n.Arguments) == 1 {
+			key, ok := n.Arguments[0].(*ast.StringNode)
+			return ok && key.Value == "vendor_credits"
+		}
+		return name.Value == "tier" && len(n.Arguments) == 2 && !mediaGenerationCreditDependent(n.Arguments[0]) && mediaGenerationCreditMonotone(n.Arguments[1])
+	case *ast.BinaryNode:
+		switch n.Operator {
+		case "+":
+			return mediaGenerationCreditMonotone(n.Left) && mediaGenerationCreditMonotone(n.Right)
+		case "-":
+			return !mediaGenerationCreditDependent(n.Right) && mediaGenerationCreditMonotone(n.Left)
+		case "*", "/":
+			factor, literal := mediaGenerationCreditFactor(n.Right)
+			if literal && factor >= 0 && (n.Operator != "/" || factor > 0) && mediaGenerationCreditMonotone(n.Left) {
+				return true
+			}
+			factor, literal = mediaGenerationCreditFactor(n.Left)
+			return n.Operator == "*" && literal && factor >= 0 && mediaGenerationCreditMonotone(n.Right)
+		}
+	}
+	return false
+}
+
+func mediaGenerationCreditFactor(node ast.Node) (float64, bool) {
+	switch n := node.(type) {
+	case *ast.IntegerNode:
+		return float64(n.Value), true
+	case *ast.FloatNode:
+		return n.Value, !math.IsNaN(n.Value) && !math.IsInf(n.Value, 0)
+	case *ast.BinaryNode:
+		a, aOK := mediaGenerationCreditFactor(n.Left)
+		b, bOK := mediaGenerationCreditFactor(n.Right)
+		if !aOK || !bOK {
+			return 0, false
+		}
+		var value float64
+		switch n.Operator {
+		case "+":
+			value = a + b
+		case "-":
+			value = a - b
+		case "*":
+			value = a * b
+		case "/":
+			value = a / b
+		default:
+			return 0, false
+		}
+		return value, !math.IsNaN(value) && !math.IsInf(value, 0)
+	}
+	return 0, false
+}
+
 func mediaGenerationRetail(expr string, facts map[string]any, ratio float64) (int, decimal.Decimal, string, error) {
 	if ratio < 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) || common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) || operation_setting.USDExchangeRate <= 0 || math.IsNaN(operation_setting.USDExchangeRate) || math.IsInf(operation_setting.USDExchangeRate, 0) {
 		return 0, decimal.Zero, "", errors.New("invalid price conversion")
@@ -1166,6 +1445,15 @@ func MediaGenerationRetailSpecificationSHA(contract ycapi.MediaContract, params,
 	return MediaGenerationDigest([]any{contract.ID, selection, facts, measurements})
 }
 
+// The reviewed official tariff describes the user's exact selection, not the
+// supplier's changing procurement cost. All other facts and probed material
+// measurements remain bound; the expression continues to determine the price.
+func MediaGenerationReviewedOfficialSpecificationSHA(contract ycapi.MediaContract, params, facts map[string]any, metadata map[string]ycapi.MediaAssetMetadata) string {
+	selectionFacts := maps.Clone(facts)
+	delete(selectionFacts, "vendor_credits")
+	return MediaGenerationRetailSpecificationSHA(contract, params, selectionFacts, metadata)
+}
+
 func validateMediaGenerationRetailCost(def model.ModelConfiguration, contract ycapi.MediaContract, params, facts map[string]any, metadata map[string]ycapi.MediaAssetMetadata, expr string, cost, retail decimal.Decimal, ratio float64) (string, error) {
 	if !retail.LessThan(cost) {
 		return "", nil
@@ -1176,10 +1464,28 @@ func validateMediaGenerationRetailCost(def model.ModelConfiguration, contract yc
 		return "", errors.New("model_price_unavailable")
 	}
 	policy := def.MediaExecution.RetailPolicy
-	if policy == nil || policy.Policy != "official_cap" || policy.ExpressionSHA256 != billingexpr.ExprHashString(expr) || policy.ContractSHA256 != mediaGenerationContractSHA(contract) {
+	if policy == nil || !slices.Contains([]string{"official_cap", "reviewed_official_specification", "reviewed_official_rate"}, policy.Policy) || policy.ExpressionSHA256 != billingexpr.ExprHashString(expr) || policy.ContractSHA256 != mediaGenerationContractSHA(contract) {
+		return "", errors.New("model_price_unavailable")
+	}
+	if mediaGenerationUsesScheduler(def) && policy.Policy != "reviewed_official_rate" {
+		return "", errors.New("model_price_unavailable")
+	}
+	if policy.Policy == "reviewed_official_rate" {
+		official, err := mediaGenerationOfficialRateTotal(policy, contract, params, facts, metadata)
+		if err != nil {
+			return "", errors.New("model_price_unavailable")
+		}
+		baseQuota, _, _, err := mediaGenerationRetail(expr, facts, 1)
+		referenceQuota, clamp := common.QuotaRoundChecked(official.Div(decimal.NewFromFloat(operation_setting.USDExchangeRate)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).InexactFloat64())
+		if err == nil && clamp == nil && referenceQuota > 0 && baseQuota == referenceQuota {
+			return MediaGenerationDigest(policy), nil
+		}
 		return "", errors.New("model_price_unavailable")
 	}
 	specification := MediaGenerationRetailSpecificationSHA(contract, params, facts, metadata)
+	if policy.Policy == "reviewed_official_specification" {
+		specification = MediaGenerationReviewedOfficialSpecificationSHA(contract, params, facts, metadata)
+	}
 	// The original official-cap evidence predates the two opt-in aggregate
 	// facts. Preserve that exact single-video specification without changing the
 	// public hash, old rules, prices, or any other measured input. New meters and
@@ -1187,7 +1493,7 @@ func validateMediaGenerationRetailCost(def model.ModelConfiguration, contract yc
 	legacySpecification := ""
 	keys := billingexpr.UsedUsageKeys(expr)
 	batch := def.MediaExecution.BatchPolicy
-	if contract.Kind == "video" && (batch == nil || batch.Policy == "disabled") && !keys["output_count"] && !keys["total_output_seconds"] && facts["output_count"] == float64(1) && facts["total_output_seconds"] == float64(0) && ycapi.ValidateMediaRuntimeQuantity(contract, params) == nil {
+	if policy.Policy == "official_cap" && contract.Kind == "video" && (batch == nil || batch.Policy == "disabled") && !keys["output_count"] && !keys["total_output_seconds"] && facts["output_count"] == float64(1) && facts["total_output_seconds"] == float64(0) && ycapi.ValidateMediaRuntimeQuantity(contract, params) == nil {
 		legacyFacts := maps.Clone(facts)
 		delete(legacyFacts, "output_count")
 		delete(legacyFacts, "total_output_seconds")
@@ -1212,6 +1518,75 @@ func validateMediaGenerationRetailCost(def model.ModelConfiguration, contract yc
 		break
 	}
 	return "", errors.New("model_price_unavailable")
+}
+
+// This verifies an official reference against the tariff; it never sets the
+// price charged or replaces independently captured supplier monetary usage.
+// Only the explicitly reviewed no-material Wan3 SKU is covered by this policy.
+func mediaGenerationOfficialRateTotal(policy *model.ModelMediaRetailPolicy, contract ycapi.MediaContract, params, facts map[string]any, metadata map[string]ycapi.MediaAssetMetadata) (decimal.Decimal, error) {
+	unavailable := errors.New("official rate specification unavailable")
+	if policy == nil || policy.Policy != "reviewed_official_rate" || contract.NativeID != "wan-3-0" || len(metadata) != 0 || facts["spec"] != "media-v2" {
+		return decimal.Zero, unavailable
+	}
+	for _, key := range []string{"input_image_count", "input_video_seconds", "input_audio_seconds"} {
+		value, err := mediaGenerationSemanticNumber(facts[key])
+		if err != nil || !value.IsZero() {
+			return decimal.Zero, unavailable
+		}
+	}
+	for name, value := range params {
+		if slices.Contains([]string{"images", "videos", "audios"}, name) {
+			switch refs := value.(type) {
+			case []string:
+				if len(refs) != 0 {
+					return decimal.Zero, unavailable
+				}
+			case []any:
+				if len(refs) != 0 {
+					return decimal.Zero, unavailable
+				}
+			default:
+				return decimal.Zero, unavailable
+			}
+			continue
+		}
+		if !slices.Contains([]string{"mode", "duration", "count", "resolution", "aspect_ratio", "prompt", "negative_prompt"}, name) {
+			return decimal.Zero, unavailable // No unreviewed future quality/price axis.
+		}
+	}
+	duration, dErr := mediaGenerationSemanticNumber(params["duration"])
+	seconds, sErr := mediaGenerationSemanticNumber(facts["seconds"])
+	count, nErr := mediaGenerationSemanticNumber(facts["output_count"])
+	total, tErr := mediaGenerationSemanticNumber(facts["total_output_seconds"])
+	selectedCount := decimal.NewFromInt(1)
+	if value, present := params["count"]; present {
+		var err error
+		selectedCount, err = mediaGenerationSemanticNumber(value)
+		if err != nil {
+			return decimal.Zero, unavailable
+		}
+	}
+	if dErr != nil || sErr != nil || nErr != nil || tErr != nil || !duration.IsPositive() || !seconds.Equal(duration) || !count.IsPositive() || !count.Equal(count.Truncate(0)) || count.GreaterThan(decimal.NewFromInt(50)) || !count.Equal(selectedCount) || !total.Equal(duration.Mul(count)) || total.GreaterThan(decimal.NewFromInt(3600)) {
+		return decimal.Zero, unavailable
+	}
+	declaredDuration := slices.ContainsFunc(contract.Parameters["duration"].Enum, func(value any) bool {
+		literal, err := mediaGenerationSemanticNumber(value)
+		return err == nil && literal.Equal(duration)
+	})
+	if !declaredDuration {
+		return decimal.Zero, unavailable
+	}
+	for _, rule := range policy.RateRules {
+		if params["resolution"] != rule.Resolution {
+			continue
+		}
+		rate, err := decimal.NewFromString(rule.CNYPerSecond)
+		if err != nil || !rate.IsPositive() || rule.OfficialModel != contract.NativeID || rule.Meter != "total_output_seconds" || rule.AssetPolicy != "none" {
+			return decimal.Zero, unavailable
+		}
+		return total.Mul(rate), nil
+	}
+	return decimal.Zero, unavailable
 }
 
 func mediaGenerationUsage(contract ycapi.MediaContract, params map[string]any, assets map[string]ycapi.MediaAssetMetadata, intent ycapi.MediaRuntimeIntent) map[string]any {

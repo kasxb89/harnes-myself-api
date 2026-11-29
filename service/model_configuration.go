@@ -84,9 +84,35 @@ func modelConfigurationRejection(c *gin.Context, code string) *types.NewAPIError
 // Capture is request-local. Existing task retrieval never calls it. An absent
 // header is compatible with old clients, but a supplied stale header fails shut.
 func CaptureModelConfiguration(c *gin.Context, name string) *types.NewAPIError {
+	return captureModelConfiguration(c, name, false)
+}
+
+// Only the registered native handlers may prepare free assets, quotes and
+// channel selection. This never authorizes charging: the shared relay/lock
+// calls CaptureModelConfiguration again after AttachMediaGenerationQuote.
+func CaptureMediaGenerationConfiguration(c *gin.Context, name string) *types.NewAPIError {
+	if c.Request == nil || c.Request.Method != http.MethodPost || !slices.Contains([]string{"/v1/media-v2/assets", "/v1/media-v2/quotes", "/v1/media-v2/tasks"}, c.FullPath()) {
+		return modelConfigurationRejection(c, "native_tool_required")
+	}
+	return captureModelConfiguration(c, name, true)
+}
+
+func validateCapturedLegacyMediaPolicy(c *gin.Context, capture modelConfigurationCapture) *types.NewAPIError {
+	if capture.Record != nil && capture.Record.Definition.MediaExecution != nil && capture.Record.Definition.MediaExecution.LegacyPolicy == "native_only" {
+		if _, verified := modelConfigurationRequestControls(c, capture); !verified {
+			return modelConfigurationRejection(c, "native_tool_required")
+		}
+	}
+	return nil
+}
+
+func captureModelConfiguration(c *gin.Context, name string, nativePreparation bool) *types.NewAPIError {
 	if value, ok := c.Get(modelConfigurationCaptureKey); ok {
 		capture := value.(modelConfigurationCapture)
 		if capture.Name == name {
+			if !nativePreparation {
+				return validateCapturedLegacyMediaPolicy(c, capture)
+			}
 			return nil
 		}
 		if capture.Version != "" || c.GetHeader(ModelConfigurationHeader) != "" {
@@ -113,6 +139,11 @@ func CaptureModelConfiguration(c *gin.Context, name string) *types.NewAPIError {
 	requested := c.GetHeader(ModelConfigurationHeader)
 	if requested != "" && (capture.Version == "" || requested != capture.Version) {
 		return modelConfigurationRejection(c, "model_config_changed")
+	}
+	if !nativePreparation {
+		if err := validateCapturedLegacyMediaPolicy(c, capture); err != nil {
+			return err
+		}
 	}
 	c.Set(modelConfigurationCaptureKey, capture)
 	if capture.Version != "" {
@@ -155,7 +186,8 @@ func LockModelConfiguration(c *gin.Context, name string, request any, usage ...m
 			return fail("model_config_changed")
 		}
 	}
-	if capture.Record != nil && capture.Record.Definition.Parameters != nil && request != nil {
+	controls, nativeQuote := modelConfigurationRequestControls(c, capture)
+	if controls != nil && request != nil {
 		encoded, err := common.Marshal(request)
 		if err != nil {
 			return fail("model_parameters_invalid")
@@ -164,14 +196,30 @@ func LockModelConfiguration(c *gin.Context, name string, request any, usage ...m
 		if common.Unmarshal(encoded, &parameters) != nil {
 			return fail("model_parameters_invalid")
 		}
-		if len(usage) > 0 {
+		// Native quotes already bind canonical parameters to frozen usage facts;
+		// the legacy alias overlay would replace native string enums with numbers.
+		if len(usage) > 0 && !nativeQuote {
 			parameters = model.ModelConfigurationUsageParameters(parameters, usage[0])
 		}
-		if model.ModelParameterValues(capture.Record.Definition.Parameters, parameters) != nil {
+		if model.ModelParameterValues(controls, parameters) != nil {
 			return fail("model_parameters_invalid")
 		}
 	}
 	return release, nil
+}
+
+func modelConfigurationRequestControls(c *gin.Context, capture modelConfigurationCapture) (map[string]any, bool) {
+	if capture.Record == nil {
+		return nil, false
+	}
+	// Only AttachMediaGenerationQuote installs this typed, verified context.
+	// Client JSON and legacy task parameters cannot select the native namespace.
+	if value, exists := c.Get(mediaGenerationPrivateContextKey); exists {
+		if native, ok := value.(mediaGenerationContext); ok && native.Quote.Model == capture.Name && native.Quote.ModelConfigVersion == capture.Version {
+			return mediaGenerationNativeControls(capture.Record.Definition), true
+		}
+	}
+	return capture.Record.Definition.Parameters, false
 }
 
 func CapturedModelConfigurationVersion(c *gin.Context) string {

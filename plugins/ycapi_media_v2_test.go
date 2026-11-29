@@ -2,6 +2,7 @@ package plugins_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +13,114 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestYCAPIMediaV2VendorCreditsUseOriginalBillOnceAndRetainUnknownCeiling(t *testing.T) {
+	plugin := newYCAPIMediaV2Plugin(t)
+	ctx := ycapiV2FixtureContext()
+	private := ctx["mediaGenerationV2"].(map[string]any)
+	private["usageFacts"].(map[string]any)["vendor_credits"] = float64(2)
+	private["vendorCost"] = map[string]any{"schema_version": 1, "unit": "CREDIT", "per_usd": "7.2", "maximum_credits": "2", "quote_sha256": strings.Repeat("a", 64), "balance_rate_sha256": strings.Repeat("b", 64)}
+	usage := codebloomHook(t, plugin, "extractUsage", ctx)
+	assert.EqualValues(t, 2, usage["vendor_credits"])
+	assert.EqualValues(t, 2, usage["image_count"], "supplier CREDIT is not substituted for the original quantity")
+	submitted := codebloomHook(t, plugin, "parseSubmitResponse", ctx, map[string]any{"body": map[string]any{"task_id": "original-credit-task", "status": "pending"}})
+	state := codebloomObject(t, submitted["state"])
+	query := map[string]any{"model": ctx["model"], "taskId": "original-credit-task", "state": state}
+	for _, tc := range []struct {
+		name       string
+		billing    map[string]any
+		top        any
+		wantCredit float64
+		wantReview string
+	}{
+		{name: "actual nested supplier monetary usage", billing: map[string]any{"actual_cost_micro_usd": 100000}, wantCredit: 0.72},
+		{name: "zero must be explicit upstream usage", billing: map[string]any{"actual_cost_micro_usd": 0}, wantCredit: 0},
+		{name: "missing retains original approval", wantReview: "actual_cost_unavailable"},
+		{name: "fractional microUSD is not a receipt", billing: map[string]any{"actual_cost_micro_usd": 0.5}, wantReview: "actual_cost_invalid"},
+		{name: "disagreeing aliases cannot choose cheaper", billing: map[string]any{"actual_cost_micro_usd": 100000}, top: 200000, wantReview: "actual_cost_disagrees"},
+		{name: "above approval never increases the charge", billing: map[string]any{"actual_cost_micro_usd": 600000}, wantReview: "actual_cost_above_approved_ceiling"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"task_id": "original-credit-task", "status": "completed", "is_final": true, "data": []any{map[string]any{"url": "https://cdn.invalid/first.png"}, map[string]any{"url": "https://cdn.invalid/second.png"}}}
+			if tc.billing != nil {
+				body["billing"] = tc.billing
+			}
+			if tc.top != nil {
+				body["actual_cost_micro_usd"] = tc.top
+			}
+			result := codebloomHook(t, plugin, "parseTaskResult", query, body)
+			assert.Equal(t, "SUCCESS", result["status"], "the original accepted result and two artifacts stay retrievable")
+			finalState := codebloomObject(t, result["state"])
+			assert.NotContains(t, codebloomObject(t, finalState["snapshot"]), "billing", "supplier money stays private")
+			// The actual Host uses the pre-poll state for this completion hook.
+			completion := codebloomHook(t, plugin, "extractUsageOnComplete", query, result, body)
+			if tc.wantReview == "" {
+				assert.InDelta(t, tc.wantCredit, completion["vendor_credits"], 1e-12)
+				assert.Len(t, completion, 1, "a whole two-image receipt produces one monetary fact without multiplying count")
+			} else {
+				assert.Empty(t, completion, "omitted overlay preserves the original frozen reserve, not a fabricated zero")
+				assert.Equal(t, tc.wantReview, codebloomObject(t, finalState["vendorBilling"])["reason"])
+			}
+			assert.EqualValues(t, 2, codebloomObject(t, finalState["facts"])["vendor_credits"], "never rewrite the accepted ceiling")
+		})
+	}
+	private["vendorCost"].(map[string]any)["maximum_credits"] = "4000"
+	private["usageFacts"].(map[string]any)["vendor_credits"] = float64(4000)
+	require.EqualValues(t, 4000, codebloomHook(t, plugin, "extractUsage", ctx)["vendor_credits"], "credit uses its int32 unit ceiling, not the seconds ceiling3600")
+	private["vendorCost"].(map[string]any)["maximum_credits"] = "2147483648"
+	_, err := plugin.Engine.Call(t.Context(), "extractUsage", ctx)
+	require.ErrorContains(t, err, "credit ceiling")
+}
+
+func TestYCAPIMediaV2ImageWholeOrderBatchCountsMainPayloadsAndBillsOnce(t *testing.T) {
+	plugin := newYCAPIMediaV2Plugin(t)
+	ctx := ycapiV2FixtureContext()
+	private := ctx["mediaGenerationV2"].(map[string]any)
+	private["usageFacts"].(map[string]any)["vendor_credits"] = float64(2)
+	private["vendorCost"] = map[string]any{"schema_version": 1, "unit": "CREDIT", "per_usd": "7.2", "maximum_credits": "2", "quote_sha256": strings.Repeat("a", 64), "balance_rate_sha256": strings.Repeat("b", 64)}
+	private["batch"] = map[string]any{"schema_version": 1, "requested_output_count": 2, "expected_main_output_count": 2, "meter": "output_count", "output_duration_seconds": 0, "total_output_seconds": 0, "admission_unit": "native_operation", "admission_weight": 1, "partial_policy": "retain_reservation_until_complete", "policy_revision": strings.Repeat("c", 64)}
+	facts := codebloomHook(t, plugin, "extractUsage", ctx)
+	assert.EqualValues(t, 2, facts["image_count"])
+	assert.NotContains(t, facts, "output_count", "image usage profiles retain their existing keys")
+	assert.NotContains(t, facts, "total_output_seconds")
+	submitted := codebloomHook(t, plugin, "parseSubmitResponse", ctx, map[string]any{"body": map[string]any{"task_id": "original-image-batch", "status": "pending"}})
+	query := map[string]any{"model": ctx["model"], "taskId": "original-image-batch", "state": codebloomObject(t, submitted["state"])}
+	image := func(url string) map[string]any { return map[string]any{"url": url, "type": "image"} }
+	for _, tc := range []struct {
+		name, status, completeness string
+		outputs                    []any
+	}{
+		{"complete", "SUCCESS", "complete", []any{image("https://cdn.invalid/a.png"), image("https://cdn.invalid/b.png")}},
+		{"partial", "IN_PROGRESS", "partial", []any{image("https://cdn.invalid/a.png")}},
+		{"signed-duplicate", "IN_PROGRESS", "partial", []any{image("https://cdn.invalid/a.png?sig=one"), image("https://cdn.invalid/a.png?sig=two")}},
+		{"untyped-is-not-a-main-payload", "IN_PROGRESS", "partial", []any{map[string]any{"url": "https://cdn.invalid/a"}, map[string]any{"url": "https://cdn.invalid/b"}}},
+		{"excess", "IN_PROGRESS", "mismatch", []any{image("https://cdn.invalid/a.png"), image("https://cdn.invalid/b.png"), image("https://cdn.invalid/c.png")}},
+		{"layers-are-auxiliary", "SUCCESS", "complete", []any{image("https://cdn.invalid/a.png"), map[string]any{"url": "https://cdn.invalid/layer.png", "type": "image", "role": "layer"}, image("https://cdn.invalid/b.png")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"task_id": "original-image-batch", "status": "completed", "is_final": true, "billing": map[string]any{"actual_cost_micro_usd": 100000}, "data": tc.outputs}
+			result := codebloomHook(t, plugin, "parseTaskResult", query, body)
+			assert.Equal(t, tc.status, result["status"])
+			state := codebloomObject(t, result["state"])
+			assert.Equal(t, tc.completeness, codebloomObject(t, codebloomObject(t, state["snapshot"])["batch"])["completeness"])
+			completion := codebloomHook(t, plugin, "extractUsageOnComplete", query, result, body)
+			if tc.status == "SUCCESS" {
+				assert.Len(t, completion, 1)
+				assert.InDelta(t, 0.72, completion["vendor_credits"], 1e-12, "the original whole-order bill is converted once, never multiplied by2")
+			} else {
+				assert.Empty(t, completion, "incomplete outputs retain the original reserve and original task")
+			}
+		})
+	}
+	partialBody := map[string]any{"task_id": "original-image-batch", "status": "completed", "is_final": true, "data": []any{image("https://cdn.invalid/a.png")}}
+	partial := codebloomHook(t, plugin, "parseTaskResult", query, partialBody)
+	afterPartial := map[string]any{"model": ctx["model"], "taskId": "original-image-batch", "state": codebloomObject(t, partial["state"])}
+	completeBody := map[string]any{"task_id": "original-image-batch", "status": "completed", "is_final": true, "billing": map[string]any{"actual_cost_micro_usd": 100000}, "data": []any{image("https://cdn.invalid/a.png"), image("https://cdn.invalid/b.png")}}
+	complete := codebloomHook(t, plugin, "parseTaskResult", afterPartial, completeBody)
+	assert.Equal(t, "SUCCESS", complete["status"])
+	completion := codebloomHook(t, plugin, "extractUsageOnComplete", afterPartial, complete, completeBody)
+	assert.InDelta(t, 0.72, completion["vendor_credits"], 1e-12, "a formerly partial original task may settle only from its new complete response")
+}
+
 func newYCAPIMediaV2Plugin(t *testing.T) *jsplugin.LoadedPlugin {
 	t.Helper()
 	source, err := builtinplugins.Source("ycapi")
@@ -20,6 +129,46 @@ func newYCAPIMediaV2Plugin(t *testing.T) *jsplugin.LoadedPlugin {
 	plugin, err := registry.RegisterFactory(source, jsplugin.Options{Key: "ycapi"})
 	require.NoError(t, err)
 	return plugin
+}
+
+func TestYCAPIMediaV2LayerDecomposeBatchRequiresExplicitMainGroups(t *testing.T) {
+	plugin := newYCAPIMediaV2Plugin(t)
+	state := map[string]any{"mediaGenerationV2": true, "gatewayModel": "ycapi-doubao-seedream-5-5", "nativeModel": "doubao-seedream-5-5", "kind": "image",
+		"facts":      map[string]any{"mode": "layer-decompose", "image_count": 2, "vendor_credits": 2},
+		"vendorCost": map[string]any{"schema_version": 1, "unit": "CREDIT", "per_usd": "7.2", "maximum_credits": "2", "quote_sha256": strings.Repeat("a", 64), "balance_rate_sha256": strings.Repeat("b", 64)},
+		"batch":      map[string]any{"schema_version": 1, "requested_output_count": 2, "expected_main_output_count": 2, "meter": "output_count", "output_duration_seconds": 0, "total_output_seconds": 0, "admission_unit": "native_operation", "admission_weight": 1, "partial_policy": "retain_reservation_until_complete", "policy_revision": strings.Repeat("c", 64)}}
+	query := map[string]any{"model": "ycapi-doubao-seedream-5-5", "taskId": "original-layer-batch", "state": state}
+	for _, tc := range []struct {
+		name, status string
+		a, b         map[string]any
+	}{
+		{"flat-typed-images-are-not-logical-groups", "IN_PROGRESS", map[string]any{}, map[string]any{}},
+		{"role-without-group-is-not-enough", "IN_PROGRESS", map[string]any{"role": "main"}, map[string]any{"role": "main"}},
+		{"group-without-role-is-not-enough", "IN_PROGRESS", map[string]any{"output_id": "first"}, map[string]any{"output_id": "second"}},
+		{"explicit-main-identities", "SUCCESS", map[string]any{"role": "main", "output_id": "first"}, map[string]any{"role": "main", "output_id": "second"}},
+		{"explicit-main-indices", "SUCCESS", map[string]any{"role": "main", "output_index": 0}, map[string]any{"role": "main", "output_index": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := map[string]any{"url": "https://cdn.invalid/first.png", "type": "image"}, map[string]any{"url": "https://cdn.invalid/second.png", "type": "image"}
+			for key, value := range tc.a {
+				a[key] = value
+			}
+			for key, value := range tc.b {
+				b[key] = value
+			}
+			body := map[string]any{"task_id": "original-layer-batch", "status": "completed", "is_final": true, "billing": map[string]any{"actual_cost_micro_usd": 100000}, "data": []any{a, b}}
+			result := codebloomHook(t, plugin, "parseTaskResult", query, body)
+			assert.Equal(t, tc.status, result["status"])
+			retained := codebloomObject(t, codebloomObject(t, result["state"])["snapshot"])
+			assert.Len(t, retained["artifacts"], 2, "ambiguous originals are retained, never discarded or regenerated")
+			completion := codebloomHook(t, plugin, "extractUsageOnComplete", query, result, body)
+			if tc.status == "SUCCESS" {
+				assert.InDelta(t, 0.72, completion["vendor_credits"], 1e-12)
+			} else {
+				assert.Empty(t, completion)
+			}
+		})
+	}
 }
 
 func TestYCAPILegacyAcceptedOutputsKeepFrozenFactsAndOriginalAlias(t *testing.T) {
@@ -253,7 +402,7 @@ func ycapiV2FixtureContext() map[string]any {
 
 func TestYCAPIMediaV2PrivateEnvelopeAndUsageBinding(t *testing.T) {
 	plugin := newYCAPIMediaV2Plugin(t)
-	assert.Equal(t, "1.0.4", plugin.Meta.Version)
+	assert.Equal(t, "1.0.5", plugin.Meta.Version)
 	assert.Len(t, plugin.Meta.Models, 78, "75 media contracts union the unchanged three legacy audio cards")
 	usageSchema, _ := plugin.Meta.UsageForModel("ycapi-gpt-image-2.6-flare")
 	assert.Equal(t, "boolean", usageSchema["generate_audio"].Type)
@@ -263,7 +412,9 @@ func TestYCAPIMediaV2PrivateEnvelopeAndUsageBinding(t *testing.T) {
 	assert.Equal(t, "https://ycapi.invalid/api/v1/model-runtime/invoke", wire["url"])
 	assert.Equal(t, codebloomObject(t, ctx["mediaGenerationV2"])["nativeRequest"], wire["body"])
 	facts := codebloomHook(t, plugin, "extractUsage", ctx)
-	assert.Equal(t, codebloomObject(t, codebloomObject(t, ctx["mediaGenerationV2"])["usageFacts"]), facts)
+	expectedFacts := codebloomObject(t, codebloomObject(t, ctx["mediaGenerationV2"])["usageFacts"])
+	expectedFacts["vendor_credits"] = float64(0)
+	assert.Equal(t, expectedFacts, facts, "an old fixed-price envelope receives only an inert zero credit fact")
 	structContext := ycapiV2FixtureContext()
 	structContext["mediaGenerationV2"].(map[string]any)["nativeRequest"] = ycapi.MediaRuntimeRequest{
 		ModelID: "gpt-image-2.6-flare", Modality: "image", Operation: "generate", Params: map[string]any{"prompt": "native validated prompt", "count": 2, "output_format": "png"},
@@ -289,7 +440,7 @@ func TestYCAPIMediaV2ImageEditAttachmentsPreserveVerifiedImageOrder(t *testing.T
 	assets := map[string]ycapi.MediaAssetMetadata{images[0]: image, images[1]: image}
 	// Muse's multi-reference mode permits two inputs and maps to operation=edit;
 	// its separately declared image-edit mode still permits only one input.
-	input := map[string]any{"prompt": "Combine 图片1 and 图片2", "mode": "multi-reference", "images": images}
+	input := map[string]any{"prompt": "Combine 图片1 and 图片2", "mode": "multi-reference", "images": images, "output_format": "png"}
 	inputBefore := codebloomObject(t, input)
 	normalized, err := ycapi.ValidateMediaContractParams("muse-image", input, assets)
 	require.NoError(t, err)
@@ -448,7 +599,7 @@ func TestYCAPIMediaV2VideoOmitsImageOperationAndFreezesReferenceQuantities(t *te
 	wire := codebloomHook(t, plugin, "buildSubmitRequest", ctx)
 	assert.NotContains(t, codebloomObject(t, wire["body"]), "operation")
 	expectedFacts := codebloomObject(t, facts)
-	expectedFacts["output_count"], expectedFacts["total_output_seconds"] = float64(0), float64(0)
+	expectedFacts["output_count"], expectedFacts["total_output_seconds"], expectedFacts["vendor_credits"] = float64(0), float64(0), float64(0)
 	assert.Equal(t, expectedFacts, codebloomHook(t, plugin, "extractUsage", ctx))
 	assert.NotContains(t, facts, "output_count", "historical captured facts remain unchanged")
 	assert.NotContains(t, facts, "total_output_seconds")
@@ -473,7 +624,7 @@ func TestYCAPIMediaV2BooleanFactsStayTypedAndHostErrorsCannotFallBack(t *testing
 	wire := codebloomHook(t, plugin, "buildSubmitRequest", ctx)
 	assert.Equal(t, true, codebloomObject(t, codebloomObject(t, wire["body"])["params"])["draft"])
 	expectedFacts := codebloomObject(t, facts)
-	expectedFacts["output_count"], expectedFacts["total_output_seconds"] = float64(0), float64(0)
+	expectedFacts["output_count"], expectedFacts["total_output_seconds"], expectedFacts["vendor_credits"] = float64(0), float64(0), float64(0)
 	assert.Equal(t, expectedFacts, codebloomHook(t, plugin, "extractUsage", ctx))
 	assert.NotContains(t, facts, "output_count", "historical captured facts remain unchanged")
 	assert.NotContains(t, facts, "total_output_seconds")

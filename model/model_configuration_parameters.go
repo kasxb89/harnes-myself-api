@@ -11,18 +11,43 @@ import (
 	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/ycapi"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // Only generation controls are editable. Transport, credentials, task recovery,
 // upload URLs and plugin identity remain declarations made by the host.
-var modelParameterTypes = map[string]string{
-	"seconds": "integer", "duration": "integer", "resolution": "string", "ratio": "string", "aspect_ratio": "string",
-	"size": "string", "quality": "string", "mode": "string", "n": "integer", "count": "integer", "image_count": "integer",
-	"reference_images": "array", "reference_videos": "array", "reference_audios": "array", "frame_images": "array",
-	"input_images": "array", "images": "array", "generate_audio": "boolean", "audio": "boolean", "audio_output": "boolean",
-	"watermark": "boolean", "seed": "integer", "background": "string", "format": "string", "output_format": "string",
-	"moderation": "string", "response_format": "string", "mix_frames_and_references": "boolean",
+var modelParameterTypes = modelGenerationControlTypes()
+
+// Native boolean and enum controls are source-declared generation choices,
+// never arbitrary transport, credential, content or recovery fields.
+func modelGenerationControlTypes() map[string]string {
+	types := map[string]string{
+		"seconds": "integer", "duration": "integer", "resolution": "string", "ratio": "string", "aspect_ratio": "string",
+		"size": "string", "quality": "string", "mode": "string", "n": "integer", "count": "integer", "image_count": "integer",
+		"reference_images": "array", "reference_videos": "array", "reference_audios": "array", "frame_images": "array",
+		"input_images": "array", "images": "array", "generate_audio": "boolean", "audio": "boolean", "audio_output": "boolean",
+		"watermark": "boolean", "seed": "integer", "background": "string", "format": "string", "output_format": "string",
+		"moderation": "string", "response_format": "string", "mix_frames_and_references": "boolean",
+	}
+	contracts, err := ycapi.MediaContracts()
+	if err != nil {
+		return types // An unavailable native declaration cannot add controls.
+	}
+	for _, contract := range contracts {
+		for name, field := range contract.Parameters {
+			if _, existing := types[name]; existing {
+				continue
+			}
+			switch field.Type {
+			case "bool":
+				types[name] = "boolean"
+			case "enum":
+				types[name] = "string"
+			}
+		}
+	}
+	return types
 }
 
 // ValidateModelParameterSchema accepts the finite JSON-schema vocabulary used
@@ -38,10 +63,36 @@ func ValidateModelParameterSchema(kind string, schema map[string]any) error {
 	if err != nil || len(encoded) > 64<<10 {
 		return errors.New("Model parameter declaration is too large")
 	}
-	return validateModelParameterObject(schema, false)
+	return validateModelParameterObject(schema, false, modelParameterTypes)
 }
 
-func validateModelParameterObject(schema map[string]any, branch bool) error {
+// Native controls use canonical names and value types for this source contract.
+// They are private native overrides, independent of the legacy Parameters map.
+func ValidateModelMediaNativeParameterSchema(contract ycapi.MediaContract, schema map[string]any) error {
+	if len(schema) == 0 {
+		return nil
+	}
+	encoded, err := common.Marshal(schema)
+	if err != nil || len(encoded) > 64<<10 {
+		return errors.New("Native parameter declaration is too large")
+	}
+	types := map[string]string{}
+	for name, field := range contract.Parameters {
+		switch field.Type {
+		case "int":
+			types[name] = "integer"
+		case "bool":
+			types[name] = "boolean"
+		case "enum", "string":
+			types[name] = "string"
+		case "upload", "multi_enum":
+			types[name] = "array"
+		}
+	}
+	return validateModelParameterObject(schema, false, types)
+}
+
+func validateModelParameterObject(schema map[string]any, branch bool, types map[string]string) error {
 	for key := range schema {
 		if key != "type" && key != "properties" && key != "required" && (key != "oneOf" || branch) {
 			return errors.New("Only generation parameter fields and specification combinations can be configured")
@@ -51,11 +102,11 @@ func validateModelParameterObject(schema map[string]any, branch bool) error {
 		return errors.New("Model parameters must describe an object")
 	}
 	fields, ok := schema["properties"].(map[string]any)
-	if !ok || len(fields) == 0 || len(fields) > len(modelParameterTypes) {
+	if !ok || len(fields) == 0 || len(fields) > len(types) {
 		return errors.New("Model parameters require supported generation fields")
 	}
 	for name, value := range fields {
-		expected, exists := modelParameterTypes[name]
+		expected, exists := types[name]
 		if !exists {
 			return fmt.Errorf("Unsupported generation parameter: %s", name)
 		}
@@ -157,7 +208,7 @@ func validateModelParameterObject(schema map[string]any, branch bool) error {
 			if !valid {
 				return errors.New("Invalid generation specification combination")
 			}
-			if err := validateModelParameterObject(alternative, true); err != nil {
+			if err := validateModelParameterObject(alternative, true, types); err != nil {
 				return err
 			}
 			for name := range alternative["properties"].(map[string]any) {
@@ -260,10 +311,15 @@ func ModelParameterValues(schema map[string]any, request map[string]any) error {
 	fields, _ := schema["properties"].(map[string]any)
 	values := make(map[string]any)
 	for name := range fields {
+		field, _ := fields[name].(map[string]any)
+		fieldType, _ := field["type"].(string)
+		if fieldType == "" {
+			fieldType = modelParameterTypes[name]
+		}
 		for _, object := range []map[string]any{request, objectParameterMap(request["parameters"]), objectParameterMap(request["metadata"])} {
 			for _, alias := range modelParameterAliases(name) {
 				value, exists := object[alias]
-				if modelParameterTypes[name] == "array" {
+				if fieldType == "array" {
 					if scalar, ok := value.(string); ok {
 						value = []any{scalar}
 					}
@@ -271,7 +327,7 @@ func ModelParameterValues(schema map[string]any, request map[string]any) error {
 				if !exists {
 					continue
 				}
-				if modelParameterTypes[name] == "integer" {
+				if fieldType == "integer" {
 					if text, ok := value.(string); ok {
 						parsed, err := strconv.ParseFloat(text, 64)
 						if err != nil {

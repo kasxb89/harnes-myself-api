@@ -44,6 +44,59 @@ export function buildQueryRequest() { return {url: "https://example.com"}; }
 export function parseTaskResult() { return {status: "SUCCESS"}; }
 `
 
+func TestPrepareYCAPIReferenceImageUploadReviewedVersions(t *testing.T) {
+	require.NoError(t, appI18n.Init())
+	previousRegistry, previousRedis := jsplugin.DefaultRegistry, common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { jsplugin.DefaultRegistry, common.RedisEnabled = previousRegistry, previousRedis })
+	var imageBytes bytes.Buffer
+	require.NoError(t, png.Encode(&imageBytes, image.NewNRGBA(image.Rect(0, 0, 8, 8))))
+	const modelName = "ycapi-gemini-nano-banana-2.1-image"
+	for _, tc := range []struct {
+		version string
+		allowed bool
+	}{{"1.0.3", true}, {"1.0.4", true}, {"1.0.5", true}, {"1.0.2", false}, {"1.0.6", false}, {"2.0.0", false}} {
+		t.Run(tc.version, func(t *testing.T) {
+			jsplugin.DefaultRegistry = jsplugin.NewRegistry()
+			plugin, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource("ycapi", tc.version, `["`+modelName+`"]`, "/v1/images/generations", `return {model:ctx.model,requestBody:ctx.requestBody};`), jsplugin.Options{})
+			require.NoError(t, err)
+			var input bytes.Buffer
+			writer := multipart.NewWriter(&input)
+			require.NoError(t, writer.WriteField("model", modelName))
+			file, err := writer.CreateFormFile("file", "reference.png")
+			require.NoError(t, err)
+			_, err = file.Write(imageBytes.Bytes())
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			calls := 0
+			router := gin.New()
+			router.POST("/v1/uploads/images", func(c *gin.Context) { c.Set("id", 179829) }, PrepareReferenceImageUpload(), func(c *gin.Context) {
+				calls++
+				upload := c.MustGet(dto.ContextKeyReferenceImageUpload).(*dto.ReferenceImageUploadRequest)
+				assert.Equal(t, modelName, upload.Model)
+				assert.Equal(t, imageBytes.Bytes(), upload.Image)
+				pinned := c.MustGet(jsplugin.ContextKeyPinnedPlugin).(jsplugin.PinnedPlugin)
+				assert.Same(t, plugin, pinned.Plugin)
+				assert.Equal(t, tc.version, pinned.Plugin.Meta.Version)
+				c.Status(http.StatusNoContent)
+			})
+			request := httptest.NewRequest(http.MethodPost, "/v1/uploads/images", bytes.NewReader(input.Bytes()))
+			request.Header.Set("Authorization", "Bearer synthetic-upload-only")
+			request.Header.Set("Content-Type", writer.FormDataContentType())
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			if tc.allowed {
+				assert.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
+				assert.Equal(t, 1, calls)
+			} else {
+				assert.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+				assert.Contains(t, recorder.Body.String(), "image_upload_unavailable")
+				assert.Zero(t, calls, "an unreviewed version never reaches upload distribution")
+			}
+		})
+	}
+}
+
 func TestPrepareTaskPluginSubmitRejectsMissingModel(t *testing.T) {
 	_, err := jsplugin.DefaultRegistry.Register(genericTaskPluginSource, jsplugin.Options{})
 	require.NoError(t, err)

@@ -25,9 +25,9 @@ func (rc *readCloser) Close() error {
 
 func DecompressRequestMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Reference uploads authenticate and reject content encodings before
-		// reading any bytes. Do not initialize decompressors on this endpoint.
-		if c.Request.URL.Path == "/v1/uploads/images" {
+		// File uploads authenticate and reject content encodings before reading
+		// any bytes, then enforce their own streamed file and framing limits.
+		if c.Request.URL.Path == "/v1/uploads/images" || c.Request.URL.Path == "/v1/media-v2/assets" {
 			c.Next()
 			return
 		}

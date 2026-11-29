@@ -10,6 +10,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
+	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 	"github.com/gin-gonic/gin"
 )
 
@@ -20,7 +22,21 @@ var ErrMediaBatchClientUnsupported = errors.New("media_batch_client_unsupported"
 // This explicit decoder capability is an SDK compatibility declaration, not
 // authentication. Accepted original receipts are resolved before this gate.
 func MediaGenerationBatchClientSupported(c *gin.Context) bool {
-	return c != nil && c.GetHeader(MediaGenerationBatchClientVersionHeader) == "1"
+	return c != nil && (c.GetHeader(MediaGenerationBatchClientVersionHeader) == "1" || MediaGenerationFullBatchClientSupported(c))
+}
+
+// Version 1 clients only complete video batch receipts and require named modes.
+// Version 2 explicitly supports image receipts and genuinely modeless quantities.
+func MediaGenerationFullBatchClientSupported(c *gin.Context) bool {
+	return c != nil && c.GetHeader(MediaGenerationBatchClientVersionHeader) == "2"
+}
+
+func mediaGenerationClientQuantity(c *gin.Context, def model.ModelConfiguration, contract ycapi.MediaContract, expression string) map[string]any {
+	quantity := mediaGenerationQuantity(def, contract, expression)
+	if quantity != nil && len(def.MediaExecution.BatchPolicy.Modes) == 0 && !MediaGenerationFullBatchClientSupported(c) {
+		return nil
+	}
+	return quantity
 }
 
 // MediaGenerationBatch is frozen with the original quote. It is additive: old
@@ -39,14 +55,57 @@ type MediaGenerationBatch struct {
 }
 
 func mediaGenerationBatchMaximum(def model.ModelConfiguration, contract ycapi.MediaContract, expression string) int {
-	if contract.Kind != "video" || def.MediaExecution == nil || def.MediaExecution.BatchPolicy == nil {
+	if def.MediaExecution == nil || def.MediaExecution.BatchPolicy == nil {
 		return 1
 	}
 	p := def.MediaExecution.BatchPolicy
-	if p.Policy != "qualified_native_batch" || model.ValidateModelMediaExecutionConfiguration(def) != nil || p.ExpressionSHA256 != billingexpr.ExprHashString(expression) || p.ContractSHA256 != MediaGenerationDigest(contract) {
+	if p.Policy != "qualified_native_batch" && p.Policy != "reviewed_native_whole_order" || model.ValidateModelMediaExecutionConfiguration(def) != nil || p.ExpressionSHA256 != billingexpr.ExprHashString(expression) || p.ContractSHA256 != MediaGenerationDigest(contract) {
+		return 1
+	}
+	if mediaGenerationWholeOrderBatch(def) && !mediaGenerationWholeOrderExpression(expression) {
 		return 1
 	}
 	return p.MaxCount
+}
+
+func mediaGenerationWholeOrderBatch(def model.ModelConfiguration) bool {
+	return def.MediaExecution != nil && def.MediaExecution.BatchPolicy != nil && def.MediaExecution.BatchPolicy.Policy == "reviewed_native_whole_order"
+}
+
+// A vendor-dependent leaf is one whole-order amount times constants. Official
+// independent leaves and preserved legacy branches retain their own tariff.
+func mediaGenerationWholeOrderExpression(expression string) bool {
+	_, body := billingexpr.ParseExprVersion(expression)
+	tree, err := parser.Parse(body)
+	return err == nil && mediaGenerationWholeOrderNode(tree.Node)
+}
+
+func mediaGenerationWholeOrderNode(node ast.Node) bool {
+	if !mediaGenerationCreditDependent(node) {
+		return true
+	}
+	switch n := node.(type) {
+	case *ast.ConditionalNode:
+		return !mediaGenerationCreditDependent(n.Cond) && mediaGenerationWholeOrderNode(n.Exp1) && mediaGenerationWholeOrderNode(n.Exp2)
+	case *ast.CallNode:
+		name, ok := n.Callee.(*ast.IdentifierNode)
+		if !ok {
+			return false
+		}
+		if name.Value == "u" && len(n.Arguments) == 1 {
+			key, ok := n.Arguments[0].(*ast.StringNode)
+			return ok && key.Value == "vendor_credits"
+		}
+		return name.Value == "tier" && len(n.Arguments) == 2 && !mediaGenerationCreditDependent(n.Arguments[0]) && mediaGenerationWholeOrderNode(n.Arguments[1])
+	case *ast.BinaryNode:
+		factor, literal := mediaGenerationCreditFactor(n.Right)
+		if literal && factor > 0 && (n.Operator == "*" || n.Operator == "/") && mediaGenerationWholeOrderNode(n.Left) {
+			return true
+		}
+		factor, literal = mediaGenerationCreditFactor(n.Left)
+		return n.Operator == "*" && literal && factor > 0 && mediaGenerationWholeOrderNode(n.Right)
+	}
+	return false
 }
 
 // New batch admission rejects unreviewed modes before materials/quote I/O.
@@ -59,7 +118,20 @@ func validateMediaGenerationBatchRequest(def model.ModelConfiguration, contract 
 	if err := ycapi.ValidateMediaRuntimeQuantity(contract, params, maximum); err != nil {
 		return err
 	}
-	if contract.Kind != "video" || maximum <= 1 {
+	if mediaGenerationWholeOrderBatch(def) {
+		if maximum <= 1 {
+			return errors.New("model_price_unavailable")
+		}
+		if value, present := params["count"]; present {
+			if count, ok := value.(float64); !ok || math.IsNaN(count) || math.IsInf(count, 0) || count < 1 || count > float64(maximum) || count != math.Trunc(count) {
+				return errors.New("invalid_parameters")
+			}
+		}
+	}
+	if contract.Kind != "video" && !mediaGenerationWholeOrderBatch(def) || maximum <= 1 {
+		return nil
+	}
+	if _, declared := contract.Parameters["mode"]; !declared {
 		return nil
 	}
 	mode, present := params["mode"]
@@ -74,6 +146,9 @@ func validateMediaGenerationBatchRequest(def model.ModelConfiguration, contract 
 }
 
 func mediaGenerationBatchPriceConfigured(def model.ModelConfiguration, contract ycapi.MediaContract, expression string) bool {
+	if mediaGenerationWholeOrderBatch(def) {
+		return mediaGenerationBatchMaximum(def, contract, expression) > 1
+	}
 	keys := billingexpr.UsedUsageKeys(expression)
 	return contract.Kind != "video" || !keys["output_count"] && !keys["total_output_seconds"] || mediaGenerationBatchMaximum(def, contract, expression) > 1
 }
@@ -84,17 +159,22 @@ func mediaGenerationQuantity(def model.ModelConfiguration, contract ycapi.MediaC
 		return nil
 	}
 	p := def.MediaExecution.BatchPolicy
-	return map[string]any{"schema_version": 1, "parameter": "count", "minimum": 1, "maximum": maximum, "default": 1, "semantics": "native_operation_main_outputs", "meter": p.Meter, "admission_unit": "native_operation", "admission_weight": 1, "partial_policy": "retain_reservation_until_complete", "policy_revision": MediaGenerationDigest(p), "modes": slices.Clone(p.Modes)}
+	modes := slices.Clone(p.Modes)
+	if modes == nil {
+		modes = []string{} // A genuinely modeless card has no invented mode value.
+	}
+	return map[string]any{"schema_version": 1, "parameter": "count", "minimum": 1, "maximum": maximum, "default": 1, "semantics": "native_operation_main_outputs", "meter": p.Meter, "admission_unit": "native_operation", "admission_weight": 1, "partial_policy": "retain_reservation_until_complete", "policy_revision": MediaGenerationDigest(p), "modes": modes}
 }
 
 // The legacy seconds fact continues to mean one video's prior meter. Only an
 // explicitly qualified price may opt into the two aggregate output facts.
 func mediaGenerationBatchUsage(def model.ModelConfiguration, contract ycapi.MediaContract, params, facts map[string]any, expression string) (*MediaGenerationBatch, error) {
-	if contract.Kind != "video" {
+	whole := mediaGenerationWholeOrderBatch(def)
+	if contract.Kind != "video" && !whole {
 		return nil, nil
 	}
 	maximum := mediaGenerationBatchMaximum(def, contract, expression)
-	if err := ycapi.ValidateMediaRuntimeQuantity(contract, params, maximum); err != nil {
+	if err := validateMediaGenerationBatchRequest(def, contract, params, expression); err != nil {
 		return nil, err
 	}
 	n := 1
@@ -105,13 +185,19 @@ func mediaGenerationBatchUsage(def model.ModelConfiguration, contract ycapi.Medi
 	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds > 3600 {
 		return nil, errors.New("invalid_parameters")
 	}
-	facts["output_count"], facts["total_output_seconds"] = float64(n), float64(0)
+	if contract.Kind == "video" {
+		facts["output_count"], facts["total_output_seconds"] = float64(n), float64(0)
+	}
+	officialRate := def.MediaExecution != nil && def.MediaExecution.RetailPolicy != nil && def.MediaExecution.RetailPolicy.Policy == "reviewed_official_rate"
+	if officialRate {
+		facts["total_output_seconds"] = seconds * float64(n)
+	}
 	if maximum <= 1 {
 		return nil, nil
 	}
 	p := def.MediaExecution.BatchPolicy
 	mode, _ := params["mode"].(string)
-	if !slices.Contains(p.Modes, mode) {
+	if _, declared := contract.Parameters["mode"]; declared && !slices.Contains(p.Modes, mode) {
 		return nil, errors.New("invalid_parameters")
 	}
 	requested := float64(0)
@@ -122,14 +208,19 @@ func mediaGenerationBatchUsage(def model.ModelConfiguration, contract ycapi.Medi
 		requested = value
 	}
 	outputSeconds := float64(0)
-	if p.DurationBasis == "requested_uniform" && requested > 0 && requested == seconds && !math.IsNaN(requested) && !math.IsInf(requested, 0) {
+	if (p.DurationBasis == "requested_uniform" || officialRate) && requested > 0 && requested == seconds && !math.IsNaN(requested) && !math.IsInf(requested, 0) {
 		outputSeconds = requested
 	}
 	total := outputSeconds * float64(n)
 	if total > 3600 || p.Meter == "total_output_seconds" && total <= 0 {
 		return nil, errors.New("invalid_parameters")
 	}
-	facts["total_output_seconds"] = total
+	if contract.Kind == "video" {
+		facts["total_output_seconds"] = total
+	}
+	if contract.Kind == "image" && n == 1 {
+		return nil, nil // Single layered/grid results keep their existing all-artifact contract.
+	}
 	return &MediaGenerationBatch{SchemaVersion: 1, RequestedOutputCount: n, ExpectedMainOutputCount: n, OutputDurationSeconds: outputSeconds, TotalOutputSeconds: total, Meter: p.Meter, AdmissionUnit: "native_operation", AdmissionWeight: 1, PartialPolicy: "retain_reservation_until_complete", PolicyRevision: MediaGenerationDigest(p)}, nil
 }
 

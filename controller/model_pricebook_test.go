@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -12,13 +14,131 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/codebloom"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
+	builtinplugins "github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm/clause"
 )
+
+func TestConfiguredModelPricebookNativeQuoteUsesCurrentEvidenceAndExpression(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}))
+	previousRegistry, previousFX := jsplugin.DefaultRegistry, operation_setting.USDExchangeRate
+	jsplugin.DefaultRegistry, operation_setting.USDExchangeRate = jsplugin.NewRegistry(), 7.3
+	common.OptionMapRWMutex.RLock()
+	previousOptions := common.OptionMap
+	previousPublished, hadPublished := common.OptionMap[model.ModelConfigurationKey]
+	common.OptionMapRWMutex.RUnlock()
+	t.Cleanup(func() {
+		jsplugin.DefaultRegistry, operation_setting.USDExchangeRate = previousRegistry, previousFX
+		common.OptionMapRWMutex.Lock()
+		if previousOptions == nil {
+			common.OptionMap = nil
+		} else if hadPublished {
+			common.OptionMap[model.ModelConfigurationKey] = previousPublished
+		} else {
+			delete(common.OptionMap, model.ModelConfigurationKey)
+		}
+		common.OptionMapRWMutex.Unlock()
+	})
+	source, err := builtinplugins.Source("ycapi")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.RegisterFactory(source, jsplugin.Options{})
+	require.NoError(t, err)
+	contract, known := ycapi.LookupMediaContract("ycapi-gpt-image-2.6-flare")
+	require.True(t, known)
+	_, legacy := ycapi.Lookup(contract.ID)
+	require.False(t, legacy, "the native-only card must not depend on the legacy catalog")
+	const expression = `tier("native", u("vendor_credits") * 1.2 / 7.3)`
+	params := map[string]any{"mode": "text-to-image", "resolution": "1K", "quality": "low", "aspect_ratio": "1:1", "count": float64(1), "output_format": "png"}
+	facts := map[string]any{"vendor_credits": float64(2), "image_count": float64(1), "input_image_count": float64(0), "input_video_seconds": float64(0), "input_audio_seconds": float64(0), "generate_audio": false, "draft": false, "intent": "text", "spec": "media-v2", "mode": "text-to-image", "resolution": "1K", "quality": "low", "aspect_ratio": "1:1"}
+	def := model.ModelConfiguration{ModelName: contract.ID, Kind: "image", Enabled: true, Routes: []model.ModelConfigurationRoute{{ChannelID: 19, Group: "default", UpstreamModel: contract.ID, Enabled: true}}, Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression}, MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic-admin:only", Intents: []string{"text"}, QualificationSHA256: strings.Repeat("a", 64), ContractSHA256: service.MediaGenerationDigest(contract), CheckedAt: "2026-11-29", ParameterPolicy: "reviewed_contract", LegacyPolicy: "native_only"}}
+	schema, _ := plugin.Meta.UsageForModels(contract.ID)
+	def.MediaExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, LaneID: def.MediaExecution.LaneID, ContractSHA256: def.MediaExecution.ContractSHA256, QualificationSHA256: def.MediaExecution.QualificationSHA256, ExpressionSHA256: billingexpr.ExprHashString(expression), MetadataSHA256: service.MediaGenerationPriceExampleMetadataSHA(def, schema), CheckedAt: "2026-11-29", Rows: []model.ModelMediaPriceExample{{ID: "synthetic-only", Parameters: params, UsageFacts: facts, BillingUnit: "per_image", Quantity: 1, QuoteRequestSHA256: strings.Repeat("b", 64), QuoteResponseSHA256: strings.Repeat("c", 64)}}}
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+	document := model.ModelConfigurationDocument{SchemaVersion: 1, Published: map[string]model.PublishedModelConfiguration{contract.ID: {Version: strings.Repeat("e", 64), Definition: def}}}
+	base := "https://ycapi.token6688.com"
+	require.NoError(t, db.Create(&model.Channel{Id: 19, Name: "Synthetic native inventory", Type: 1, Status: 1, Models: contract.ID + ",ycapi-never-declared", BaseURL: &base}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{{ChannelId: 19, Model: contract.ID, Group: "default", Enabled: true}, {ChannelId: 19, Model: "ycapi-never-declared", Group: "default", Enabled: true}}).Error)
+	for key, value := range map[string]string{"billing_setting.billing_mode": `{"` + contract.ID + `":"tiered_expr"}`, "billing_setting.billing_expr": `{"` + contract.ID + `":` + fmt.Sprintf("%q", expression) + `}`} {
+		require.NoError(t, db.Create(&model.Option{Key: key, Value: value}).Error)
+	}
+	read := func() configuredPricebookRow {
+		raw, err := common.Marshal(document)
+		require.NoError(t, err)
+		common.OptionMapRWMutex.Lock()
+		if common.OptionMap == nil {
+			common.OptionMap = map[string]string{}
+		}
+		common.OptionMap[model.ModelConfigurationKey] = string(raw)
+		common.OptionMapRWMutex.Unlock()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/model-pricebook", nil)
+		GetConfiguredModelPricebook(c)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		var response struct {
+			Data struct {
+				Rows []configuredPricebookRow `json:"rows"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+		var selected *configuredPricebookRow
+		for i := range response.Data.Rows {
+			row := &response.Data.Rows[i]
+			if row.ModelName == "ycapi-never-declared" {
+				assert.Equal(t, "excluded", row.State)
+			}
+			if row.ModelName == contract.ID && row.ChannelID == 19 {
+				selected = row
+			}
+		}
+		require.NotNil(t, selected)
+		return *selected
+	}
+	row := read()
+	assert.Equal(t, "enabled", row.State)
+	assert.Nil(t, row.Pricing, "zero-valued default usage must not masquerade as the native price")
+	require.NotNil(t, row.ApprovedQuote)
+	assert.Equal(t, "account_credit_snapshot", row.ApprovedQuote.Basis)
+	assert.Equal(t, "CNY", row.ApprovedQuote.Currency)
+	require.Len(t, row.ApprovedQuote.Prices, 1)
+	price := row.ApprovedQuote.Prices[0]
+	assert.Equal(t, float64(2), price.ProcurementCNY)
+	assert.Equal(t, "CNY / image", price.Unit)
+	assert.Equal(t, "output", price.Direction)
+	assert.Equal(t, params, price.Params)
+	snap := &billingexpr.BillingSnapshot{ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: common.QuotaPerUnit, TaskUsageBilling: true, BillingTime: time.Now().Unix()}
+	result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
+	require.NoError(t, err)
+	require.NotNil(t, price.RetailCNY)
+	assert.InDelta(t, float64(result.ActualQuotaAfterGroup)/common.QuotaPerUnit*7.3, *price.RetailCNY, 1e-12)
+	assert.Contains(t, row.ApprovedQuote.Source, "免费账号整单报价示例")
+	assert.Contains(t, row.ApprovedQuote.Source, "旧接口原价保留")
+	def.MediaExecution.PriceExamples.ExpressionSHA256 = strings.Repeat("d", 64)
+	row = read()
+	assert.Equal(t, "enabled", row.State)
+	assert.Nil(t, row.ApprovedQuote, "stale evidence is hidden rather than priced as zero")
+	assert.Nil(t, row.Pricing)
+	def.MediaExecution.PriceExamples.ExpressionSHA256 = billingexpr.ExprHashString(expression)
+	require.NoError(t, db.Model(&model.Option{}).Where("key = ?", "billing_setting.billing_mode").Update("value", `{"`+contract.ID+`":"ratio"}`).Error)
+	row = read()
+	assert.Nil(t, row.ApprovedQuote, "an inactive expression is not an approved current price")
+	assert.Nil(t, row.Pricing)
+	delete(document.Published, contract.ID)
+	row = read()
+	assert.Equal(t, "not_configured", row.State, "an unpublished native-only card is not an enabled model")
+	assert.Nil(t, row.ApprovedQuote)
+	assert.Nil(t, row.Pricing)
+}
 
 func TestOfficialReferenceMediaInheritanceMatchesNativeSpecifications(t *testing.T) {
 	for _, tc := range []struct{ name, kind string }{{"ycapi-gemini-3-pro-image", "image"}, {"ycapi-minimax-h3", "video"}} {
@@ -66,6 +186,19 @@ func TestOfficialReferenceLinearTextTariffsRejectContextAndFixedGuesses(t *testi
 }
 
 func TestConfiguredModelPricebookDatabase(t *testing.T) {
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMapRWMutex.Unlock()
+	if previousOptions == nil {
+		t.Cleanup(func() {
+			common.OptionMapRWMutex.Lock()
+			common.OptionMap = nil
+			common.OptionMapRWMutex.Unlock()
+		})
+	}
 	kind := os.Getenv("TEST_MODEL_PROFIT_DIALECT")
 	if kind == "" {
 		kind = "sqlite"

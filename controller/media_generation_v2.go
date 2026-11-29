@@ -38,6 +38,8 @@ func mediaV2Error(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrMediaBatchClientUnsupported):
 		status, code, message = 422, "media_batch_client_unsupported", "当前客户端不支持完整接收多产物，请更新客户端后重新确认，未发送生成请求。"
+	case errors.Is(err, service.ErrMediaGenerationUploadCapacity):
+		status, code, message = 503, "upload_capacity_unavailable", "当前素材上传空间暂不足，请保留素材和原上传编号，稍后继续。"
 	case errors.Is(err, service.ErrMediaGenerationUploadConfig):
 		status, code, message = 503, "upload_unavailable", "当前规格暂不可用，请保留素材并选择其他规格。"
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -100,6 +102,12 @@ func UploadMediaGenerationAsset(c *gin.Context) {
 		mediaV2Error(c, err)
 		return
 	}
+	encodings := c.Request.Header.Values("Content-Encoding")
+	if len(encodings) > 1 || len(encodings) == 1 && strings.TrimSpace(encodings[0]) != "" && !strings.EqualFold(strings.TrimSpace(encodings[0]), "identity") {
+		c.Header("Cache-Control", "private, no-store")
+		c.AbortWithStatusJSON(http.StatusUnsupportedMediaType, gin.H{"success": false, "error": gin.H{"code": "unsupported_content_encoding", "message": "素材上传不支持压缩编码，请直接上传原文件。"}})
+		return
+	}
 	maxUploadBytes, err := service.MediaGenerationMaxUploadBytes()
 	if err != nil {
 		mediaV2Error(c, err)
@@ -116,8 +124,20 @@ func UploadMediaGenerationAsset(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Minute)
 	defer cancel()
 	c.Request = c.Request.WithContext(ctx)
+	requestLimit := maxUploadBytes + (1 << 20)
+	if c.Request.ContentLength > 0 {
+		requestLimit = min(requestLimit, c.Request.ContentLength)
+	}
+	releaseStorage, err := service.ReserveMediaGenerationUploadStorage(ctx, requestLimit)
+	if err != nil {
+		mediaV2Error(c, err)
+		return
+	}
+	defer releaseStorage()
 	// A request context alone does not unblock a slow multipart body read.
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes+(1<<20))
+	// Enforce the same bound used for storage admission, including a declared
+	// smaller Content-Length; its value cannot under-reserve a larger body.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, requestLimit)
 	body := c.Request.Body
 	stopClosingBody := context.AfterFunc(ctx, func() { _ = body.Close() })
 	defer stopClosingBody()
@@ -210,7 +230,7 @@ func QuoteMediaGeneration(c *gin.Context) {
 	writeMediaV2Quote(c, quote)
 }
 func writeMediaV2Quote(c *gin.Context, q *model.MediaGenerationQuote) {
-	reply, err := service.MediaGenerationQuoteProjection(q)
+	reply, err := mediaV2QuoteForClient(c, q)
 	if err != nil {
 		mediaV2Error(c, err)
 		return
@@ -224,7 +244,7 @@ func writeMediaV2Quote(c *gin.Context, q *model.MediaGenerationQuote) {
 			mediaV2Error(c, e)
 			return
 		}
-		projection, e := projectMediaV2Task(task, q)
+		projection, e := projectMediaV2TaskForClient(c, task, q)
 		if e != nil {
 			mediaV2Error(c, e)
 			return
@@ -246,7 +266,7 @@ func selectMediaV2Channel(c *gin.Context, name string, quote *model.MediaGenerat
 		}
 	}
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, name)
-	if err := service.CaptureModelConfiguration(c, name); err != nil {
+	if err := service.CaptureMediaGenerationConfiguration(c, name); err != nil {
 		return errors.New("model_version_changed")
 	}
 	path := "/v1/images/generations"
@@ -284,7 +304,7 @@ func selectMediaV2Channel(c *gin.Context, name string, quote *model.MediaGenerat
 		common.SetContextKey(c, constant.ContextKeyChannelKey, matched)
 	}
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || plugin.Meta.Version != "1.0.4" || !slices.Contains(plugin.Meta.Models, name) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, name) {
 		return errors.New("model_not_available")
 	}
 	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Plugin: plugin, Generation: jsplugin.DefaultRegistry.Generation()})
@@ -386,7 +406,7 @@ func GetMediaGenerationOperation(c *gin.Context) {
 		return
 	}
 	data := gin.H{"client_operation_id": q.ClientOpID, "quote_id": q.QuoteID, "state": "quoted"}
-	if quote, projectionErr := service.MediaGenerationQuoteProjection(q); projectionErr == nil {
+	if quote, projectionErr := mediaV2QuoteForClient(c, q); projectionErr == nil {
 		data["quote"] = quote
 	} else {
 		mediaV2Error(c, projectionErr)
@@ -398,7 +418,7 @@ func GetMediaGenerationOperation(c *gin.Context) {
 			mediaV2Error(c, e)
 			return
 		}
-		p, e := projectMediaV2Task(t, q)
+		p, e := projectMediaV2TaskForClient(c, t, q)
 		if e != nil {
 			mediaV2Error(c, e)
 			return
@@ -437,7 +457,7 @@ func GetMediaGenerationTask(c *gin.Context) {
 		mediaV2Error(c, err)
 		return
 	}
-	p, err := projectMediaV2Task(t, &q)
+	p, err := projectMediaV2TaskForClient(c, t, &q)
 	if err != nil {
 		mediaV2Error(c, err)
 		return
@@ -457,12 +477,26 @@ func writeMediaV2Task(c *gin.Context, q *model.MediaGenerationQuote, replayed bo
 		mediaV2Error(c, err)
 		return
 	}
-	p, err := projectMediaV2Task(t, q)
+	p, err := projectMediaV2TaskForClient(c, t, q)
 	if err != nil {
 		mediaV2Error(c, err)
 		return
 	}
 	mediaV2Success(c, gin.H{"task": p, "replayed": replayed})
+}
+func mediaV2QuoteForClient(c *gin.Context, q *model.MediaGenerationQuote) (service.MediaGenerationQuoteReply, error) {
+	reply, err := service.MediaGenerationQuoteProjection(q)
+	if err == nil && q.Kind == "image" && !service.MediaGenerationFullBatchClientSupported(c) {
+		reply.Batch = nil
+	}
+	return reply, err
+}
+func projectMediaV2TaskForClient(c *gin.Context, t *model.Task, q *model.MediaGenerationQuote) (map[string]any, error) {
+	p, err := projectMediaV2Task(t, q)
+	if err == nil && q.Kind == "image" && !service.MediaGenerationFullBatchClientSupported(c) {
+		delete(p, "batch")
+	}
+	return p, err
 }
 func projectMediaV2Task(t *model.Task, q *model.MediaGenerationQuote) (map[string]any, error) {
 	kind := q.Kind

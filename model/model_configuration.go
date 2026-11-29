@@ -642,6 +642,10 @@ func SaveModelConfigurationDraft(revision, baseVersion string, def ModelConfigur
 		if def.MediaExecution != nil && def.MediaExecution.BatchPolicy == nil && previous.MediaExecution != nil && def.Kind == previous.Kind {
 			def.MediaExecution.BatchPolicy = previous.MediaExecution.BatchPolicy
 		}
+		if def.MediaExecution != nil && def.MediaExecution.PriceExamples == nil && previous.MediaExecution != nil && def.Kind == previous.Kind {
+			def.MediaExecution.PriceExamples = previous.MediaExecution.PriceExamples
+		}
+		InheritMissingMediaExecutionControls(&def, previous)
 		if def.Kind == "text" && def.DefaultOutputTokens == nil && previous.DefaultOutputTokens != nil {
 			value := *previous.DefaultOutputTokens
 			if def.MaxOutputTokens != nil {

@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
+	"github.com/shirou/gopsutil/disk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -509,10 +510,85 @@ func (mediaAssetPaddingReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestMediaGenerationUploadStorageAdmission(t *testing.T) {
+	temporary, originals := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", temporary)
+	t.Setenv("MEDIA_ASSET_STORAGE_DIR", originals)
+	previousUsage := mediaUploadDiskUsage
+	t.Cleanup(func() { mediaUploadDiskUsage = previousUsage })
+	const requestLimit int64 = (50 << 20) + (1 << 20)
+	const floor uint64 = 3 << 30
+	required := floor + 2*uint64(requestLimit)
+	for _, unavailable := range []string{os.TempDir(), originals, "measurement-error"} {
+		t.Run(unavailable, func(t *testing.T) {
+			mediaUploadDiskUsage = func(ctx context.Context, path string) (*disk.UsageStat, error) {
+				if unavailable == "measurement-error" {
+					return nil, errors.New("synthetic unavailable disk measurement")
+				}
+				free := required
+				if path == unavailable {
+					free--
+				}
+				return &disk.UsageStat{Free: free}, nil
+			}
+			release, err := ReserveMediaGenerationUploadStorage(t.Context(), requestLimit)
+			require.ErrorIs(t, err, ErrMediaGenerationUploadCapacity)
+			assert.Nil(t, release)
+		})
+	}
+	visited := map[string]bool{}
+	mediaUploadDiskUsage = func(ctx context.Context, path string) (*disk.UsageStat, error) {
+		visited[path] = true // Access is serialized by the admission lock.
+		return &disk.UsageStat{Free: required}, nil
+	}
+	type admission struct {
+		release func()
+		err     error
+	}
+	start, results := make(chan struct{}), make(chan admission, 2)
+	for range 2 {
+		go func() {
+			<-start
+			release, err := ReserveMediaGenerationUploadStorage(t.Context(), requestLimit)
+			results <- admission{release, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first.err)
+	require.NotNil(t, first.release)
+	t.Cleanup(first.release)
+	require.ErrorIs(t, second.err, ErrMediaGenerationUploadCapacity, "two concurrent originals cannot consume the same free space")
+	assert.Nil(t, second.release)
+	assert.True(t, visited[os.TempDir()])
+	assert.True(t, visited[originals], "the private-storage filesystem must be checked separately")
+	first.release()
+	first.release() // A deferred release cannot accidentally credit capacity twice.
+	release, err := ReserveMediaGenerationUploadStorage(t.Context(), requestLimit)
+	require.NoError(t, err, "capacity becomes available after original multipart cleanup")
+	release()
+	// A safely enforced small HTTP body can reserve its actual upper bound,
+	// rather than reserving the full effective upload maximum.
+	mediaUploadDiskUsage = func(ctx context.Context, path string) (*disk.UsageStat, error) {
+		return &disk.UsageStat{Free: floor + 2*(20<<20)}, nil
+	}
+	release, err = ReserveMediaGenerationUploadStorage(t.Context(), 20<<20)
+	require.NoError(t, err)
+	release()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	release, err = ReserveMediaGenerationUploadStorage(canceled, 1)
+	require.ErrorIs(t, err, ErrMediaGenerationUploadCapacity)
+	assert.Nil(t, release)
+}
+
 func TestMediaGenerationUploadCapAndStreamingOriginalAsset(t *testing.T) {
 	db, actor, content, root := mediaAssetResourceFixture(t)
 	const modelID = "ycapi-minimax-h3-image"
-	const size = (50 << 20) + 1
+	const size = 50 << 20
 	newSource := func() io.Reader {
 		return io.MultiReader(bytes.NewReader(content), io.LimitReader(mediaAssetPaddingReader{}, int64(size-len(content))))
 	}
@@ -522,13 +598,16 @@ func TestMediaGenerationUploadCapAndStreamingOriginalAsset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, DefaultMediaGenerationMaxUploadBytes, cap)
 	clientID := uuid.NewString()
-	_, err = StoreMediaGenerationAsset(t.Context(), db, actor, modelID, clientID, newSource())
-	require.Error(t, err, "a larger native model limit cannot raise the default global cap")
+	_, err = StoreMediaGenerationAsset(t.Context(), db, actor, modelID, uuid.NewString(), io.MultiReader(newSource(), io.LimitReader(mediaAssetPaddingReader{}, 1)))
+	require.Error(t, err, "a larger native declaration cannot raise the current transport cap")
 	incoming, err := filepath.Glob(filepath.Join(root, ".incoming-*"))
 	require.NoError(t, err)
 	assert.Empty(t, incoming)
 
-	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(64<<20))
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(1<<30))
+	cap, err = MediaGenerationMaxUploadBytes()
+	require.NoError(t, err)
+	assert.EqualValues(t, 50<<20, cap, "a larger configuration does not advertise an unimplemented vendor upload transport")
 	asset, err := StoreMediaGenerationAsset(t.Context(), db, actor, modelID, clientID, newSource())
 	require.NoError(t, err)
 	assert.EqualValues(t, size, asset.Bytes)
@@ -574,7 +653,7 @@ func TestMediaGenerationUploadCapAndStreamingOriginalAsset(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 	require.NoError(t, <-done)
 
-	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(50<<20))
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(49<<20))
 	_, err = ReadMediaGenerationAssets(t.Context(), db, actor, modelID, map[string][]string{"images": {asset.ID}})
 	require.Error(t, err, "new quote inputs honor the current global cap")
 	_, err = openMediaNativeAsset(t.Context(), filepath.Join(root, asset.ObjectKey), *asset)
@@ -595,7 +674,7 @@ func TestMediaGenerationUploadCapRejectsInvalidConfigAndNativeMIMELimits(t *test
 	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(1<<30))
 	limit, err := mediaGenerationAssetLimit("ycapi-seedance-2-5", "video", "video/mp4")
 	require.NoError(t, err)
-	assert.EqualValues(t, 200<<20, limit)
+	assert.EqualValues(t, 50<<20, limit, "the native200MiB video allowance is clipped by current upload transport")
 	limit, err = mediaGenerationAssetLimit("ycapi-seedance-2-5", "image", "image/png")
 	require.NoError(t, err)
 	assert.EqualValues(t, 5<<20, limit)

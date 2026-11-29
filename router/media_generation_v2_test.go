@@ -10,6 +10,7 @@ import (
 	"image/gif"
 	"image/png"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,6 +41,649 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// Zero padding is generated in bounded chunks; even the maximum supported
+// original is never represented by a whole-file byte slice in this test.
+type mediaV2UploadPaddingReader struct{}
+
+func TestMediaGenerationV2NativeOnlyBlocksStaticLegacyPOSTBeforeFees(t *testing.T) {
+	f := newH3RouterFixture(t, 0)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	source, err := plugins.Source("ycapi")
+	require.NoError(t, err)
+	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	contract, ok := ycapi.LookupMediaContract("ycapi-seedance-2-0-promo")
+	require.True(t, ok)
+	legacyModel, legacy := ycapi.Lookup(contract.ID)
+	require.True(t, legacy, "reproduce the actual static-legacy versus original-public intersection gap")
+	publishSyntheticNativeMediaContracts(t, []ycapi.MediaContract{contract})
+	current, err := model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	definition := current.Entries[0].Definition
+	definition.MediaExecution.LegacyPolicy = "native_only"
+	definition.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("native-whole-order", u("vendor_credits") * 1.2 / 7.3)`}
+	require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, definition))
+	current, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(current.Revision, []string{contract.ID}, ""))
+	var outbound atomic.Int64
+	client, oldTransport := service.GetHttpClient(), service.GetHttpClient().Transport
+	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		outbound.Add(1)
+		return nil, fmt.Errorf("legacy native-only request must be unsent")
+	})
+	t.Cleanup(func() { client.Transport = oldTransport })
+	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	require.NotEmpty(t, legacyModel.Offers)
+	offer := legacyModel.Offers[0].Params
+	legacyBody, err := common.Marshal(map[string]any{"model": contract.ID, "prompt": "Synthetic forbidden legacy request", "seconds": offer["duration"], "quality": offer["quality"], "resolution": offer["resolution"], "aspect_ratio": offer["aspect_ratio"]})
+	require.NoError(t, err)
+	for _, route := range []string{"/v1/videos"} {
+		response := f.request(t, http.MethodPost, route, string(legacyBody), "h3routermember")
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), "native_tool_required")
+		assert.Empty(t, response.Header().Get("X-New-Api-Task-Id"))
+	}
+	assert.Zero(t, outbound.Load(), "no supplier quote, upload or invoke escaped")
+	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
+	assert.Equal(t, walletBefore, walletAfter)
+	assert.Equal(t, tokenBefore, tokenAfter)
+	for _, table := range []any{&model.Task{}, &model.WalletFundingRequest{}, &model.WalletFundingEvent{}} {
+		var rows int64
+		require.NoError(t, f.db.Model(table).Count(&rows).Error)
+		assert.Zero(t, rows, "no task, wallet funding, event or consume row created by a rejected legacy POST")
+	}
+	var consumeRows int64
+	require.NoError(t, f.logDB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&consumeRows).Error)
+	assert.Zero(t, consumeRows)
+	catalog := f.request(t, http.MethodGet, "/v1/models", "", "h3routermember")
+	require.Equal(t, http.StatusOK, catalog.Code)
+	assert.NotContains(t, catalog.Body.String(), contract.ID)
+}
+
+func (mediaV2UploadPaddingReader) Read(p []byte) (int, error) {
+	if len(p) > 1<<20 {
+		return 0, fmt.Errorf("upload source requires bounded reads")
+	}
+	clear(p)
+	return len(p), nil
+}
+
+// One new synthetic native operation exercises the same persisted configuration,
+// quote, task and financial records on every explicitly disposable SQL dialect.
+func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
+	f := newH3RouterFixture(t, 0)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	t.Setenv("MEDIA_ASSET_STORAGE_DIR", t.TempDir())
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(50<<20))
+	originalFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() { operation_setting.USDExchangeRate = originalFX })
+	source, err := plugins.Source("ycapi")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	contract, ok := ycapi.LookupMediaContract("ycapi-wan-3-0")
+	require.True(t, ok)
+	base, lane := "https://ycapi.token6688.com", contract.NativeID+"@synthetic-db:head"
+	channel := model.Channel{Id: 981, Type: constant.ChannelTypeTaskPlugin, Key: "synthetic-db-provider-only", Name: "New 0a8d synthetic DB qualification", Models: contract.ID, Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &base}
+	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
+	channel.SetOtherSettings(kitdto.ChannelOtherSettings{DisableTaskPollingSleep: true})
+	require.NoError(t, channel.Insert())
+	model.InitChannelCache()
+	snapshot, err := model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	definition := snapshot.Entries[0].Definition
+	definition.Kind, definition.Enabled, definition.Source = "video", true, "new0a8d synthetic SQL qualification only; not supplier price evidence"
+	definition.Parameters = nil
+	definition.Routes = []model.ModelConfigurationRoute{{ChannelID: channel.Id, Group: "default", UpstreamModel: contract.ID, Enabled: true}}
+	expression := `u("spec") == "media-v2" && u("input_image_count") == 0 && u("input_video_seconds") == 0 && u("input_audio_seconds") == 0 ? tier("official480", u("total_output_seconds") * 0.3 / 7.3) : tier("quoted", u("vendor_credits") * 1.2 / 7.3)`
+	definition.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression}
+	execution := &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: lane, LanePolicy: "reviewed_model_scheduler", LegacyPolicy: "native_only", Intents: []string{"text"}, ParameterPolicy: "reviewed_contract", QualificationSHA256: strings.Repeat("a", 64), ContractSHA256: service.MediaGenerationDigest(contract), CheckedAt: "2026-11-29"}
+	require.NoError(t, common.UnmarshalJsonStr(`{"properties":{"duration":{"type":"string","enum":["5"]}}}`, &execution.GoNativeParameters))
+	execution.BatchPolicy = &model.ModelMediaBatchPolicy{SchemaVersion: 1, Policy: "reviewed_native_whole_order", MaxCount: 2, Meter: "output_count", Modes: []string{"text-to-video"}, AdmissionUnit: "native_operation", DurationBasis: "unmetered", OutputContract: "ordered_unique_media_payloads_v1", ExpressionSHA256: billingexpr.ExprHashString(expression), LaneID: lane, ContractSHA256: execution.ContractSHA256, QualificationSHA256: execution.QualificationSHA256, EvidenceSHA256: strings.Repeat("b", 64), CheckedAt: execution.CheckedAt}
+	execution.RetailPolicy = &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "reviewed_official_rate", ExpressionSHA256: billingexpr.ExprHashString(expression), LaneID: lane, ContractSHA256: execution.ContractSHA256, QualificationSHA256: execution.QualificationSHA256, EvidenceSHA256: strings.Repeat("c", 64), CheckedAt: execution.CheckedAt, RateRules: []model.ModelMediaOfficialRateRule{{OfficialModel: contract.NativeID, OfficialSKU: "wan3.0-video", OfficialRegion: "cn-beijing", Currency: "CNY", SourceURL: "https://help.aliyun.com/zh/model-studio/wan3-0-video", Resolution: "480p", CNYPerSecond: "0.3", Meter: "total_output_seconds", AssetPolicy: "none"}}}
+	definition.MediaExecution = execution
+	params := map[string]any{"mode": "text-to-video", "duration": "5", "count": float64(2), "resolution": "480p", "aspect_ratio": "16:9"}
+	usage := map[string]any{"spec": "media-v2", "intent": "text", "mode": "text-to-video", "seconds": float64(5), "total_output_seconds": float64(10), "output_count": float64(2), "vendor_credits": float64(20), "resolution": "480p", "input_image_count": float64(0), "input_video_seconds": float64(0), "input_audio_seconds": float64(0)}
+	schema, _ := plugin.Meta.UsageForModels(contract.ID)
+	execution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, LaneID: lane, ContractSHA256: execution.ContractSHA256, QualificationSHA256: execution.QualificationSHA256, ExpressionSHA256: billingexpr.ExprHashString(expression), MetadataSHA256: service.MediaGenerationPriceExampleMetadataSHA(definition, schema), CheckedAt: execution.CheckedAt, Rows: []model.ModelMediaPriceExample{{ID: "synthetic-sql-only", Parameters: params, BillingUnit: "per_second", Quantity: 10, UsageFacts: usage, QuoteRequestSHA256: strings.Repeat("d", 64), QuoteResponseSHA256: strings.Repeat("e", 64)}}}
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(definition))
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, definition))
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, []string{contract.ID}, ""))
+	var option model.Option
+	require.NoError(t, f.db.Session(&gorm.Session{NewDB: true}).Where(&model.Option{Key: model.ModelConfigurationKey}).Take(&option).Error)
+	var reopened model.ModelConfigurationDocument
+	require.NoError(t, common.UnmarshalJsonStr(option.Value, &reopened))
+	require.Equal(t, service.MediaGenerationDigest(execution), service.MediaGenerationDigest(reopened.Published[contract.ID].Definition.MediaExecution), "actual SQL JSON reread preserves all new private fields")
+	// Old nested saves omit new optional fields, while explicit clears and
+	// downgrades remain distinguishable after a normal persisted draft read.
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	older := snapshot.Entries[0].Definition
+	partial := *older.MediaExecution
+	partial.ParameterPolicy, partial.LanePolicy, partial.LegacyPolicy = "", "", ""
+	partial.GoNativeParameters, partial.PriceExamples, partial.RetailPolicy, partial.BatchPolicy = nil, nil, nil, nil
+	older.MediaExecution = &partial
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, older))
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.MediaGenerationDigest(execution), service.MediaGenerationDigest(snapshot.Entries[0].Draft.Definition.MediaExecution))
+	cleared := snapshot.Entries[0].Draft.Definition
+	clearExecution := *cleared.MediaExecution
+	clearExecution.GoNativeParameters = map[string]any{}
+	clearExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, Rows: []model.ModelMediaPriceExample{}}
+	cleared.MediaExecution = &clearExecution
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, cleared))
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.Empty(t, snapshot.Entries[0].Draft.Definition.MediaExecution.GoNativeParameters)
+	require.Empty(t, snapshot.Entries[0].Draft.Definition.MediaExecution.PriceExamples.Rows)
+	downgrade := snapshot.Entries[0].Draft.Definition
+	downgradeExecution := *downgrade.MediaExecution
+	downgradeExecution.ParameterPolicy, downgradeExecution.LanePolicy = "legacy_fixed_specifications", "fixed_lane"
+	downgradeExecution.BatchPolicy = &model.ModelMediaBatchPolicy{SchemaVersion: 1, Policy: "disabled"}
+	downgradeExecution.RetailPolicy = &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "disabled"}
+	downgrade.MediaExecution = &downgradeExecution
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, downgrade))
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.Equal(t, "legacy_fixed_specifications", snapshot.Entries[0].Draft.Definition.MediaExecution.ParameterPolicy)
+	require.Equal(t, "fixed_lane", snapshot.Entries[0].Draft.Definition.MediaExecution.LanePolicy)
+	// End the artificial narrowing with the explicit clear that was tested
+	// above. The later real candidate's omitted controls must inherit this
+	// normal cleared state, not the synthetic duration-only demonstration.
+	restored := definition
+	restoredExecution := *execution
+	restoredExecution.GoNativeParameters = map[string]any{}
+	restoredExample := *execution.PriceExamples
+	restored.MediaExecution = &restoredExecution
+	restoredExample.MetadataSHA256 = service.MediaGenerationPriceExampleMetadataSHA(restored, schema)
+	restoredExecution.PriceExamples = &restoredExample
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, restored))
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, []string{contract.ID}, ""))
+	model.RefreshPricing()
+	var estimates, invokes, polls atomic.Int64
+	client, originalTransport := service.GetHttpClient(), service.GetHttpClient().Transport
+	t.Cleanup(func() { client.Transport = originalTransport })
+	providerID := "new-db-" + uuid.NewString()
+	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "ycapi.token6688.com", r.URL.Host, "all supplier requests are synthetic/intercepted")
+		body := map[string]any{}
+		switch r.URL.Path {
+		case "/v1/pricing-estimate":
+			estimates.Add(1)
+			var request map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &request))
+			body = map[string]any{"model": contract.NativeID, "modality": "video", "effective_total_rmb": float64(20), "required_freeze_rmb": float64(20), "billing_mode": "fixed_amount", "price_basis": map[string]any{"output_duration_sec": "5"}, "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": lane, "is_delivery_head": true}}}
+			if pinned, exists := request["pinned_lane_id"]; exists {
+				require.Equal(t, lane, pinned)
+			} else {
+				body["effective_total_rmb"], body["required_freeze_rmb"] = float64(100), float64(100)
+				body["channels"] = []any{map[string]any{"lane": lane, "is_delivery_head": true}, map[string]any{"lane": contract.NativeID + "@synthetic-db:unused", "is_delivery_head": false}}
+			}
+		case "/api/v1/model-runtime/dry-run":
+			var request map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &request))
+			require.Equal(t, lane, request["lane_id"])
+			body = map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": lane, "modality": "video", "wire": map[string]any{"channel_id": lane, "method": "POST", "body": request["params"]}}
+		case "/v1/skills/balance":
+			body = map[string]any{"credits": map[string]any{"unit": "CREDIT", "per_usd": 7.2}}
+		case "/api/v1/model-runtime/invoke":
+			invokes.Add(1)
+			var request map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &request))
+			require.Equal(t, lane, request["lane_id"])
+			body = map[string]any{"task_id": providerID, "status": "pending", "is_final": false, "model": map[string]any{"public_model": contract.UpstreamPublicID}}
+		case "/v1/tasks/" + providerID:
+			polls.Add(1)
+			body = map[string]any{"task_id": providerID, "status": "completed", "is_final": true, "actual_cost_micro_usd": 1000000, "model": map[string]any{"public_model": contract.UpstreamPublicID}, "data": []any{map[string]any{"url": "https://cdn.synthetic.invalid/a.mp4", "type": "video", "mime_type": "video/mp4", "output_id": "A", "output_index": 0}, map[string]any{"url": "https://cdn.synthetic.invalid/b.mp4", "type": "video", "mime_type": "video/mp4", "output_id": "B", "output_index": 1}}}
+		default:
+			return nil, fmt.Errorf("new SQL fixture denies unexpected outbound %s", r.URL.Path)
+		}
+		raw, e := common.Marshal(body)
+		require.NoError(t, e)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
+	})
+	requestHTTP := func(method, path string, value any) *httptest.ResponseRecorder {
+		var raw []byte
+		if value != nil {
+			var e error
+			raw, e = common.Marshal(value)
+			require.NoError(t, e)
+		}
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer sk-h3routermember")
+		r.Header.Set(service.MediaGenerationBatchClientVersionHeader, "2")
+		r.Header.Set("X-Yunshu-Media-Pricing-Version", "2")
+		w := httptest.NewRecorder()
+		f.engine.ServeHTTP(w, r)
+		return w
+	}
+	records, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	operation := uuid.NewString()
+	parameters := map[string]any{}
+	for key, value := range params {
+		parameters[key] = value
+	}
+	parameters["prompt"] = "New0a8d synthetic SQL roundtrip only"
+	request := service.MediaGenerationRequest{ClientOperationID: operation, Model: contract.ID, ModelVersion: model.ModelExecutionConfigurationVersion(contract.ID, records[contract.ID]), Intent: ycapi.MediaIntentText, Parameters: parameters, Assets: map[string][]string{}}
+	quoteResponse := requestHTTP(http.MethodPost, "/v1/media-v2/quotes", request)
+	require.Equal(t, 200, quoteResponse.Code, quoteResponse.Body.String())
+	var quoteEnvelope struct {
+		Data service.MediaGenerationQuoteReply `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(quoteResponse.Body.Bytes(), &quoteEnvelope))
+	var quote model.MediaGenerationQuote
+	require.NoError(t, f.db.Session(&gorm.Session{NewDB: true}).Where("quote_id = ?", quoteEnvelope.Data.QuoteID).Take(&quote).Error)
+	var frozen service.MediaGenerationFrozen
+	require.NoError(t, common.UnmarshalJsonStr(string(quote.UsageFactsJSON), &frozen))
+	require.NotNil(t, frozen.VendorCost)
+	require.Equal(t, "20", frozen.VendorCost.MaximumCredits, "discovery100 cannot replace exact head20")
+	require.Equal(t, "7.2", frozen.VendorCost.PerUSD, "supplier conversion remains independent of platform7.3 FX")
+	require.Equal(t, lane, quote.SupplierLane)
+	require.EqualValues(t, 10, frozen.Facts["total_output_seconds"])
+	require.EqualValues(t, 2, frozen.Batch.RequestedOutputCount)
+	require.EqualValues(t, 2, estimates.Load())
+	originalFrozenJSON := quote.UsageFactsJSON
+	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	submit := map[string]any{"quote_id": quote.QuoteID, "client_operation_id": operation, "request_sha256": quote.RequestSHA256}
+	accepted := requestHTTP(http.MethodPost, "/v1/media-v2/tasks", submit)
+	require.Equal(t, 200, accepted.Code, accepted.Body.String())
+	var acceptedEnvelope map[string]any
+	require.NoError(t, common.Unmarshal(accepted.Body.Bytes(), &acceptedEnvelope))
+	taskID := acceptedEnvelope["data"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	service.RunTaskPollingOnce(t.Context(), nil)
+	finished := f.task(t, taskID)
+	require.EqualValues(t, model.TaskStatusSuccess, finished.Status)
+	require.EqualValues(t, 1, invokes.Load())
+	require.EqualValues(t, 1, polls.Load())
+	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
+	require.Equal(t, finished.Quota, walletBefore-walletAfter)
+	require.Equal(t, finished.Quota, tokenBefore-tokenAfter)
+	var funding []model.WalletFundingRequest
+	require.NoError(t, f.db.Where("user_id = ?", 792).Find(&funding).Error)
+	require.Len(t, funding, 1, "one native whole-order transaction")
+	fundingBefore := service.MediaGenerationDigest(funding)
+	publicLogs, total, err := model.GetUserLogs(792, model.LogFilter{ModelName: contract.ID}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	publicJSON, err := common.Marshal(publicLogs)
+	require.NoError(t, err)
+	for _, field := range []string{"vendor_credits", "vendorCost", "vendorBilling", "maximum_credits", "native_supplier_usage"} {
+		assert.NotContains(t, string(publicJSON), field, "ordinary logs cannot disclose supplier usage")
+	}
+	profit, err := model.GetModelProfits(t.Context(), model.ModelProfitFilter{Start: time.Now().Add(-time.Minute).Unix(), End: time.Now().Add(time.Minute).Unix(), ModelName: contract.ID})
+	require.NoError(t, err)
+	require.NotNil(t, profit.Summary.UpstreamCostCNY)
+	assert.InDelta(t, 7.2, *profit.Summary.UpstreamCostCNY, 0.000001, "supplier credits are CNY-account units: one measured USD uses frozen supplier7.2, assigned once")
+	assert.NotEqual(t, 7.3, *profit.Summary.UpstreamCostCNY, "platform quota FX7.3 must not replace the supplier CNY-account conversion")
+	assert.InDelta(t, float64(finished.Quota)/common.QuotaPerUnit*7.3, profit.Summary.RevenueCNY, 0.000001, "the user's quota charge still uses the independent platform FX")
+	assert.EqualValues(t, 1, profit.Summary.KnownCostRequests)
+	// Original accepted receipts never create, invoke or settle a second task.
+	replay := requestHTTP(http.MethodPost, "/v1/media-v2/tasks", submit)
+	require.Equal(t, 200, replay.Code, replay.Body.String())
+	require.Contains(t, replay.Body.String(), taskID)
+	require.Contains(t, replay.Body.String(), `"replayed":true`)
+	service.RunTaskPollingOnce(t.Context(), nil)
+	require.EqualValues(t, 1, invokes.Load())
+	require.EqualValues(t, 1, polls.Load())
+	require.NoError(t, f.db.Where("user_id = ?", 792).Find(&funding).Error)
+	require.Equal(t, fundingBefore, service.MediaGenerationDigest(funding))
+	require.NoError(t, f.db.Where("quote_id = ?", quote.QuoteID).Take(&quote).Error)
+	require.Equal(t, originalFrozenJSON, quote.UsageFactsJSON)
+	walletFinal, tokenFinal := mediaGenerationMemberBalance(t, f)
+	assert.Equal(t, walletAfter, walletFinal)
+	assert.Equal(t, tokenAfter, tokenFinal)
+	// Validate the exact controlled candidate through the ordinary full admin
+	// save/publish path. This creates no extra operation and calls no supplier.
+	candidateRaw, err := os.ReadFile("../deploy/reviews/yc-full-native-20261129.json")
+	require.NoError(t, err)
+	require.Equal(t, "761aca71a2aac4827822d076f0909e0fc6533134c6508fc3052fb747c73eed11", fmt.Sprintf("%x", sha256.Sum256(candidateRaw)))
+	var candidate struct {
+		RequestID   string                     `json:"request_id"`
+		Definitions []model.ModelConfiguration `json:"definitions"`
+	}
+	require.NoError(t, common.Unmarshal(candidateRaw, &candidate))
+	require.Equal(t, "0a8d7977-1006-43b2-b6fe-fe8e625533b2", candidate.RequestID)
+	require.Len(t, candidate.Definitions, 75)
+	names := make([]string, 0, len(candidate.Definitions))
+	for _, def := range candidate.Definitions {
+		names = append(names, def.ModelName)
+	}
+	candidateBase := "https://ycapi.token6688.com"
+	candidateChannel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Key: "new-synthetic-candidate-provider", Name: "New0a8d candidate validation only", Models: strings.Join(names, ","), Group: "default,product", Status: common.ChannelStatusEnabled, BaseURL: &candidateBase}
+	candidateChannel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
+	require.NoError(t, candidateChannel.Insert())
+	model.InitChannelCache()
+	outside := model.ModelConfiguration{ModelName: "dbqa-outside-0a8d", Kind: "text", DisplayName: "Synthetic outside-scope sentinel", Enabled: false, Source: "New0a8d normal configuration preservation sentinel", Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("outside", p * 0.1 + c * 0.2)`}}
+	snapshot, err = model.GetModelConfigurationSnapshot(outside.ModelName)
+	require.NoError(t, err)
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, outside))
+	snapshot, err = model.GetModelConfigurationSnapshot(outside.ModelName)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, []string{outside.ModelName}, ""))
+	beforeCandidate, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	outsideDigest := service.MediaGenerationDigest(beforeCandidate[outside.ModelName])
+	expectedDefinitions := map[string]string{}
+	for _, def := range candidate.Definitions {
+		snapshot, err = model.GetModelConfigurationSnapshot(def.ModelName)
+		require.NoError(t, err, def.ModelName)
+		err = model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, def)
+		require.NoError(t, err, "controlled candidate normal draft validation: %s", def.ModelName)
+		snapshot, err = model.GetModelConfigurationSnapshot(def.ModelName)
+		require.NoError(t, err, def.ModelName)
+		// Normal omitted-field inheritance preserves the first task's prior
+		// administrator narrowing. Compare actual accepted drafts, never force
+		// missing candidate fields to overwrite those existing controls.
+		expectedDefinitions[def.ModelName] = service.MediaGenerationDigest(snapshot.Entries[0].Draft.Definition)
+	}
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, names, ""), "single normal publication of the75 accepted controlled drafts")
+	require.NoError(t, f.db.Session(&gorm.Session{NewDB: true}).Where(&model.Option{Key: model.ModelConfigurationKey}).Take(&option).Error)
+	require.NoError(t, common.UnmarshalJsonStr(option.Value, &reopened))
+	for name, expected := range expectedDefinitions {
+		published, exists := reopened.Published[name]
+		require.True(t, exists, name)
+		assert.Equal(t, expected, service.MediaGenerationDigest(published.Definition), "actual SQL75-definition reread: %s", name)
+	}
+	assert.Equal(t, outsideDigest, service.MediaGenerationDigest(reopened.Published[outside.ModelName]), "the normal candidate publish preserves scope-external configuration")
+	catalog := requestHTTP(http.MethodGet, "/v1/media-v2/models", nil)
+	require.Equal(t, 200, catalog.Code, catalog.Body.String())
+	if output := os.Getenv("YC_FULL_NATIVE_DB_CATALOG_OUTPUT"); output != "" {
+		require.True(t, filepath.IsAbs(output) && strings.Contains(output, "dbqa-0a8d-"))
+		file, e := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		require.NoError(t, e)
+		_, e = file.Write(catalog.Body.Bytes())
+		require.NoError(t, e)
+		require.NoError(t, file.Close())
+	}
+	var catalogEnvelope struct {
+		Data struct {
+			Models       []map[string]any `json:"models"`
+			Capabilities map[string]any   `json:"capabilities"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(catalog.Body.Bytes(), &catalogEnvelope))
+	assert.EqualValues(t, 50<<20, catalogEnvelope.Data.Capabilities["max_upload_bytes"])
+	publicIDs, kinds := map[string]bool{}, map[string]int{}
+	quantityModels, pricedModels, priceRows := 0, 0, 0
+	gray := []string{}
+	for _, item := range catalogEnvelope.Data.Models {
+		id := item["id"].(string)
+		publicIDs[id] = true
+		kinds[item["kind"].(string)]++
+		if quantity, exists := item["quantity"].(map[string]any); exists {
+			quantityModels++
+			assert.EqualValues(t, 50, quantity["maximum"], id)
+		}
+		pricing := item["pricing"].(map[string]any)
+		rows, _ := pricing["specification_rows"].([]any)
+		if len(rows) == 0 {
+			gray = append(gray, id)
+			continue
+		}
+		pricedModels++
+		priceRows += len(rows)
+		for _, raw := range rows {
+			row := raw.(map[string]any)
+			for _, key := range []string{"unit_price_cny", "total_cny"} {
+				amount, e := strconv.ParseFloat(row[key].(string), 64)
+				require.NoError(t, e, id+"."+key)
+				assert.Greater(t, amount, float64(0), "no fake free price: %s.%s", id, key)
+			}
+		}
+	}
+	missing := []string{}
+	for _, name := range names {
+		if !publicIDs[name] {
+			missing = append(missing, name)
+		}
+	}
+	require.Empty(t, missing, "normal full-router catalog filtered these controlled models")
+	assert.Len(t, catalogEnvelope.Data.Models, 75)
+	assert.Len(t, publicIDs, 75)
+	assert.Equal(t, map[string]int{"image": 31, "video": 44}, kinds)
+	assert.Equal(t, 72, quantityModels)
+	assert.Equal(t, 74, pricedModels)
+	assert.Equal(t, 74, priceRows)
+	assert.Equal(t, []string{"ycapi-grok-imagine-1-5-7tu-special"}, gray, "only the documented graylist omits price rows")
+	t.Logf("new synthetic actual-Go catalog75 kind31/44 quantity72 price74/gray1 sha256=%x", sha256.Sum256(catalog.Body.Bytes()))
+	legacyCatalogRequest := httptest.NewRequest(http.MethodGet, "/v1/media-v2/models", nil)
+	legacyCatalogRequest.Header.Set("Authorization", "Bearer sk-h3routermember")
+	legacyCatalogRequest.Header.Set(service.MediaGenerationBatchClientVersionHeader, "1")
+	legacyCatalogRequest.Header.Set("X-Yunshu-Media-Pricing-Version", "2")
+	legacyCatalog := httptest.NewRecorder()
+	f.engine.ServeHTTP(legacyCatalog, legacyCatalogRequest)
+	require.Equal(t, 200, legacyCatalog.Code, legacyCatalog.Body.String())
+	var legacyEnvelope struct {
+		Data struct {
+			Models []map[string]any `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(legacyCatalog.Body.Bytes(), &legacyEnvelope))
+	legacyByID := map[string]map[string]any{}
+	for _, item := range legacyEnvelope.Data.Models {
+		legacyByID[item["id"].(string)] = item
+	}
+	modeless := 0
+	for _, def := range candidate.Definitions {
+		declared, exists := ycapi.LookupMediaContract(def.ModelName)
+		require.True(t, exists)
+		_, countDeclared := declared.Parameters["count"]
+		_, modeDeclared := declared.Parameters["mode"]
+		if countDeclared && !modeDeclared {
+			modeless++
+			item, exists := legacyByID[def.ModelName]
+			require.True(t, exists, "legacyheader1 keeps the real modeless card: %s", def.ModelName)
+			assert.NotContains(t, item, "quantity", def.ModelName)
+			assert.NotContains(t, item["parameters_schema"].(map[string]any)["properties"].(map[string]any), "mode", "no invented mode: %s", def.ModelName)
+		}
+	}
+	require.Equal(t, 3, modeless)
+	originalOperation := requestHTTP(http.MethodGet, "/v1/media-v2/operations/"+operation, nil)
+	require.Equal(t, 200, originalOperation.Code, originalOperation.Body.String())
+	assert.Contains(t, originalOperation.Body.String(), taskID)
+	assert.EqualValues(t, 1, invokes.Load())
+	assert.EqualValues(t, 1, polls.Load())
+	assert.EqualValues(t, 2, estimates.Load(), "admin validation/publish does not quote or invoke75models")
+	require.NoError(t, f.db.Where("user_id = ?", 792).Find(&funding).Error)
+	assert.Equal(t, fundingBefore, service.MediaGenerationDigest(funding))
+	walletFinal, tokenFinal = mediaGenerationMemberBalance(t, f)
+	assert.Equal(t, walletAfter, walletFinal)
+	assert.Equal(t, tokenAfter, tokenFinal)
+	profitAfterCandidate, err := model.GetModelProfits(t.Context(), model.ModelProfitFilter{Start: time.Now().Add(-time.Minute).Unix(), End: time.Now().Add(time.Minute).Unix(), ModelName: contract.ID})
+	require.NoError(t, err)
+	require.NotNil(t, profitAfterCandidate.Summary.UpstreamCostCNY)
+	assert.InDelta(t, 7.2, *profitAfterCandidate.Summary.UpstreamCostCNY, 0.000001, "new candidate costs cannot overwrite the original measured supplier bill")
+}
+
+func TestMediaGenerationV2UploadOwnsBodyLimitAndEncoding(t *testing.T) {
+	f := newH3RouterFixture(t, 0)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	t.Setenv("MEDIA_ASSET_STORAGE_DIR", t.TempDir())
+	source, err := plugins.Source("ycapi")
+	require.NoError(t, err)
+	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	contract, ok := ycapi.LookupMediaContract("ycapi-minimax-h3-image")
+	require.True(t, ok)
+	smallContract, ok := ycapi.LookupMediaContract("ycapi-seedance-2-5")
+	require.True(t, ok)
+	publishSyntheticNativeMediaContracts(t, []ycapi.MediaContract{contract, smallContract})
+	previousBodyLimit := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 32
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previousBodyLimit })
+	var supplierCalls atomic.Int64
+	client, previousTransport := service.GetHttpClient(), service.GetHttpClient().Transport
+	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		supplierCalls.Add(1)
+		return nil, fmt.Errorf("local original uploads must not contact suppliers: %s", r.URL.Path)
+	})
+	t.Cleanup(func() { client.Transport = previousTransport })
+	picture := imageUploadPNG(t, 512, 512)
+	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	var firstAssetID, firstClientID string
+	for _, tc := range []struct {
+		name, limit, modelID string
+		size                 int64
+		status               int
+	}{
+		{"default cap exceeds generic JSON body cap", "", contract.ID, (33 << 20) + 1, http.StatusOK},
+		{"exact effective transport cap", strconv.Itoa(50 << 20), contract.ID, 50 << 20, http.StatusOK},
+		{"effective cap plus one is rejected", strconv.Itoa(50 << 20), contract.ID, (50 << 20) + 1, http.StatusUnprocessableEntity},
+		{"configured1GiB cannot raise transport cap", strconv.Itoa(1 << 30), contract.ID, (50 << 20) + 1, http.StatusUnprocessableEntity},
+		{"smaller native role limit remains enforced", strconv.Itoa(1 << 30), smallContract.ID, (5 << 20) + 1, http.StatusUnprocessableEntity},
+		{"configured1GiB exact effective50MiB streams", strconv.Itoa(1 << 30), contract.ID, 50 << 20, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", tc.limit)
+			if tc.limit == "" {
+				require.NoError(t, os.Unsetenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES"))
+			}
+			catalog := f.request(t, http.MethodGet, "/v1/media-v2/models", "", "h3routermember")
+			require.Equal(t, http.StatusOK, catalog.Code, catalog.Body.String())
+			var projection map[string]any
+			require.NoError(t, common.Unmarshal(catalog.Body.Bytes(), &projection))
+			limit, e := service.MediaGenerationMaxUploadBytes()
+			require.NoError(t, e)
+			assert.EqualValues(t, limit, projection["data"].(map[string]any)["capabilities"].(map[string]any)["max_upload_bytes"])
+			clientID := uuid.NewString()
+			var form bytes.Buffer
+			writer := multipart.NewWriter(&form)
+			require.NoError(t, writer.WriteField("model", tc.modelID))
+			require.NoError(t, writer.WriteField("client_asset_id", clientID))
+			_, e = writer.CreateFormFile("file", "original.png")
+			require.NoError(t, e)
+			prefixSize := form.Len()
+			require.NoError(t, writer.Close())
+			hash := sha256.New()
+			original := io.TeeReader(io.MultiReader(bytes.NewReader(picture), io.LimitReader(mediaV2UploadPaddingReader{}, tc.size-int64(len(picture)))), hash)
+			body := io.MultiReader(bytes.NewReader(form.Bytes()[:prefixSize]), original, bytes.NewReader(form.Bytes()[prefixSize:]))
+			r := httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", body)
+			r.Header.Set("Authorization", "Bearer sk-h3routermember")
+			r.Header.Set("Content-Type", writer.FormDataContentType())
+			r.ContentLength = int64(form.Len()) + tc.size
+			w := httptest.NewRecorder()
+			f.engine.ServeHTTP(w, r)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.status != http.StatusOK {
+				missing := f.request(t, http.MethodGet, "/v1/media-v2/assets/by-client-id/"+clientID+"?model="+tc.modelID, "", "h3routermember")
+				assert.Equal(t, http.StatusNotFound, missing.Code, "rejected bytes cannot create an upload receipt")
+				return
+			}
+			var response struct {
+				Success bool                       `json:"success"`
+				Data    model.MediaGenerationAsset `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			require.True(t, response.Success)
+			assert.Equal(t, tc.size, response.Data.Bytes)
+			assert.Equal(t, fmt.Sprintf("%x", hash.Sum(nil)), response.Data.SHA256)
+			require.NotEmpty(t, response.Data.ID)
+			t.Logf("original_bytes=%d sha256=%s", response.Data.Bytes, response.Data.SHA256)
+			if firstAssetID == "" {
+				firstAssetID, firstClientID = response.Data.ID, clientID
+			}
+		})
+	}
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(50<<20))
+	identityBody, contentType := imageUploadMultipart(t,
+		imageUploadPart{name: "model", data: []byte(contract.ID)},
+		imageUploadPart{name: "client_asset_id", data: []byte(uuid.NewString())},
+		imageUploadPart{name: "file", filename: "identity.png", mime: "image/png", data: picture})
+	identityRequest := httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", bytes.NewReader(identityBody))
+	identityRequest.Header.Set("Authorization", "Bearer sk-h3routermember")
+	identityRequest.Header.Set("Content-Type", contentType)
+	identityRequest.Header.Set("Content-Encoding", "identity")
+	identityResponse := httptest.NewRecorder()
+	f.engine.ServeHTTP(identityResponse, identityRequest)
+	require.Equal(t, http.StatusOK, identityResponse.Code, identityResponse.Body.String())
+	forgedID := uuid.NewString()
+	forgedBody, forgedType := imageUploadMultipart(t,
+		imageUploadPart{name: "model", data: []byte(contract.ID)},
+		imageUploadPart{name: "client_asset_id", data: []byte(forgedID)},
+		imageUploadPart{name: "file", filename: "forged.png", mime: "image/png", data: picture})
+	forgedRequest := httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", bytes.NewReader(forgedBody))
+	forgedRequest.Header.Set("Authorization", "Bearer sk-h3routermember")
+	forgedRequest.Header.Set("Content-Type", forgedType)
+	forgedRequest.ContentLength = 1
+	forgedResponse := httptest.NewRecorder()
+	f.engine.ServeHTTP(forgedResponse, forgedRequest)
+	require.Equal(t, http.StatusUnprocessableEntity, forgedResponse.Code, forgedResponse.Body.String())
+	missing := f.request(t, http.MethodGet, "/v1/media-v2/assets/by-client-id/"+forgedID+"?model="+contract.ID, "", "h3routermember")
+	assert.Equal(t, http.StatusNotFound, missing.Code, "a forged smaller Content-Length cannot exceed its storage reservation")
+	// Lowered limits constrain new uploads, not original accepted receipts.
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", "1024")
+	original := f.request(t, http.MethodGet, "/v1/media-v2/assets/by-client-id/"+firstClientID+"?model="+contract.ID, "", "h3routermember")
+	require.Equal(t, http.StatusOK, original.Code, original.Body.String())
+	assert.Contains(t, original.Body.String(), firstAssetID)
+	for _, tc := range []struct {
+		name, token string
+		encodings   []string
+		status      int
+	}{
+		{"unauthenticated gzip is rejected before decompression", "", []string{"gzip"}, http.StatusUnauthorized},
+		{"gzip", "h3routermember", []string{"gzip"}, http.StatusUnsupportedMediaType},
+		{"brotli", "h3routermember", []string{"br"}, http.StatusUnsupportedMediaType},
+		{"zstd", "h3routermember", []string{"zstd"}, http.StatusUnsupportedMediaType},
+		{"encoding chain", "h3routermember", []string{"identity, gzip"}, http.StatusUnsupportedMediaType},
+		{"duplicate encoding", "h3routermember", []string{"identity", "identity"}, http.StatusUnsupportedMediaType},
+		{"hidden second encoding", "h3routermember", []string{"identity", "gzip"}, http.StatusUnsupportedMediaType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &imageUploadReadTracker{}
+			r := httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", body)
+			if tc.token != "" {
+				r.Header.Set("Authorization", "Bearer sk-"+tc.token)
+			}
+			r.Header["Content-Encoding"] = tc.encodings
+			w := httptest.NewRecorder()
+			f.engine.ServeHTTP(w, r)
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+			assert.Zero(t, body.reads, "auth and unsupported-encoding rejection must precede body reads")
+		})
+	}
+	t.Run("storage admission rejects before body read", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "not-a-directory")
+		require.NoError(t, os.WriteFile(marker, []byte("local synthetic storage failure"), 0600))
+		t.Setenv("MEDIA_ASSET_STORAGE_DIR", filepath.Join(marker, "private"))
+		body := &imageUploadReadTracker{}
+		r := httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", body)
+		r.Header.Set("Authorization", "Bearer sk-h3routermember")
+		w := httptest.NewRecorder()
+		f.engine.ServeHTTP(w, r)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), `"code":"upload_capacity_unavailable"`)
+		assert.NotContains(t, w.Body.String(), marker)
+		assert.Zero(t, body.reads)
+		original := f.request(t, http.MethodGet, "/v1/media-v2/assets/by-client-id/"+firstClientID+"?model="+contract.ID, "", "h3routermember")
+		assert.Equal(t, http.StatusOK, original.Code, "storage backpressure cannot erase original receipts")
+		assert.Contains(t, original.Body.String(), firstAssetID)
+	})
+	assert.Zero(t, supplierCalls.Load())
+	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
+	assert.Equal(t, walletBefore, walletAfter)
+	assert.Equal(t, tokenBefore, tokenAfter)
+	for _, table := range []any{&model.Task{}, &model.MediaGenerationQuote{}, &model.MediaGenerationUpload{}, &model.WalletFundingRequest{}, &model.WalletFundingEvent{}} {
+		var count int64
+		require.NoError(t, f.db.Model(table).Count(&count).Error)
+		assert.Zero(t, count, "upload does not quote, generate or bill")
+	}
+}
 
 func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
@@ -1983,7 +2628,10 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 		var frozenQuote model.MediaGenerationQuote
 		require.NoError(t, f.db.Where("quote_id = ?", q["quote_id"]).Take(&frozenQuote).Error)
 		require.NoError(t, common.UnmarshalJsonStr(string(frozenQuote.UsageFactsJSON), &frozen))
-		require.Equal(t, frozen.Facts, row.PrivateData.BillingContext.TieredSnapshot.UsageFacts)
+		require.Nil(t, frozen.VendorCost, "this legacy batch fixture has no supplier-credit billing contract")
+		settledFacts := maps.Clone(frozen.Facts)
+		settledFacts["vendor_credits"] = float64(0) // YC1.0.5's explicit unmeasured legacy default, not an actual supplier charge.
+		require.Equal(t, settledFacts, row.PrivateData.BillingContext.TieredSnapshot.UsageFacts)
 		if dir := os.Getenv("YC_COMPLETION_BATCH_FIXTURE_OUTPUT"); dir != "" {
 			require.NoError(t, os.MkdirAll(dir, 0700))
 			proof := map[string]any{"schema_version": 1, "synthetic_only": true, "real_supplier_qualified": false, "meter": quantity, "catalog": models, "quote": q, "partial": batchPartial, "transport_unknown": batchUnknown, "contradictory_failed_with_outputs": batchContradictory, "excess_outputs": batchExcess, "maximum_quote": batchMaxQuote, "legacy_single_quote": batchLegacySingleQuote, "invalid_output_receipts": invalidOutputReceipts, "complete": result, "requested_count": 2, "invoke_posts": posts.Load(), "task_rows": count, "admissions": admissions, "funding_requests": len(funding), "consume_rows": len(logs), "quota": row.Quota, "wallet_delta": walletBeforeSubmit - walletAfter, "token_delta": tokenBeforeSubmit - tokenAfter, "facts": frozen.Facts, "all_artifacts_downloaded": true, "partial_downloads_supported": false}

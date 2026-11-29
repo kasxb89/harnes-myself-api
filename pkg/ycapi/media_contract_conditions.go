@@ -26,6 +26,12 @@ type MediaMaterialRule struct {
 func MediaContractMaterialConditions(contract MediaContract) *MediaMaterialConditions {
 	var rule MediaMaterialRule
 	switch contract.NativeID {
+	case "muse-image":
+		// The original two-reference delivery returned 1600px WebP rather
+		// than the requested 2K JPEG. Exclude only that observed tuple.
+		rule = MediaMaterialRule{ID: "muse-multi-reference-2k-jpeg-delivery-unavailable", When: map[string][]any{
+			"mode": {"multi-reference"}, "resolution": {"2K"}, "size": {"1:1"}, "count": {float64(1)}, "output_format": {"jpeg"},
+		}, AssetField: "images", DisallowedCounts: []int{2}, Message: "This two-reference 2K JPEG delivery specification is unavailable"}
 	case "magi-2-special":
 		// Its mode description says a single image is always a first frame.
 		rule = MediaMaterialRule{ID: "reference-image-count", When: map[string][]any{"mode": {"reference"}},

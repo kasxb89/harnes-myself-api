@@ -716,6 +716,21 @@ func modelProfitTaskEvents(ctx context.Context, keys map[profitTaskKey]struct{},
 			at = history[initial].CreatedAt
 		}
 		rule := selectProfitCostRule(rules, key.Channel, history[initial].ModelName, at)
+		if actual, native, known := modelProfitNativeActualCost(task, history[initial].ModelName); native {
+			if !known {
+				for _, log := range history {
+					event := events[profitLogIdentity(log)]
+					event.unknownReason = "usage_or_settlement_evidence_missing"
+					events[profitLogIdentity(log)] = event
+				}
+				continue
+			}
+			// The measured amount belongs to this original operation, not each
+			// consume/refund event. The existing request-cost chain attributes it
+			// once and still validates every funding delta. No accounting row is
+			// written, including when settlement required no quota delta.
+			rule = &ModelProfitCostRule{Kind: "request", UnitCostCNY: &actual}
+		}
 		if rule == nil || (task.Status == TaskStatusFailure && !rule.FailureRefunded) {
 			if rule == nil {
 				for _, log := range history {
@@ -787,4 +802,54 @@ func modelProfitTaskEvents(ctx context.Context, keys map[profitTaskKey]struct{},
 		}
 	}
 	return events, nil
+}
+
+// New native operations retain the supplier's integer micro-USD measurement
+// and the account conversion captured by their original quote. A current flat
+// legacy cost rule cannot price different native resolutions or input media.
+// Historical tasks without this private quote evidence keep their old rules.
+func modelProfitNativeActualCost(task Task, modelName string) (float64, bool, bool) {
+	var state struct {
+		Native       bool   `json:"mediaGenerationV2"`
+		GatewayModel string `json:"gatewayModel"`
+		VendorCost   *struct {
+			SchemaVersion     int    `json:"schema_version"`
+			Unit              string `json:"unit"`
+			PerUSD            string `json:"per_usd"`
+			Maximum           string `json:"maximum_credits"`
+			QuoteSHA256       string `json:"quote_sha256"`
+			BalanceRateSHA256 string `json:"balance_rate_sha256"`
+		} `json:"vendorCost"`
+		Billing *struct {
+			Status   string `json:"status"`
+			Basis    string `json:"basis"`
+			MicroUSD *int64 `json:"actual_cost_micro_usd"`
+		} `json:"vendorBilling"`
+	}
+	if common.Unmarshal(task.PrivateData.PluginState, &state) != nil || !state.Native || state.VendorCost == nil {
+		// A malformed new private state must not fall through to an unrelated
+		// historical tariff merely because its actual bill cannot be decoded.
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
+			if bc.TieredSnapshot.UsageFacts["spec"] == "media-v2" {
+				if _, native := bc.TieredSnapshot.UsageFacts["vendor_credits"]; native {
+					return 0, true, false
+				}
+			}
+		}
+		return 0, false, false
+	}
+	cost, bill := state.VendorCost, state.Billing
+	if task.Status != TaskStatusSuccess || state.GatewayModel != modelName || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil || task.PrivateData.Execution.TaskPlugin.Key != "ycapi" || cost.SchemaVersion != 1 || cost.Unit != "CREDIT" || !mediaGenerationQuoteDigest.MatchString(cost.QuoteSHA256) || cost.BalanceRateSHA256 != modelConfigurationDigest([]any{"CREDIT", cost.PerUSD}) || bill == nil || bill.Status != "measured" || bill.Basis != "micro_usd_times_frozen_credits_per_usd" || bill.MicroUSD == nil || *bill.MicroUSD < 0 || *bill.MicroUSD > 9007199254740991 {
+		return 0, true, false
+	}
+	rate, rateErr := decimal.NewFromString(cost.PerUSD)
+	maximum, maxErr := decimal.NewFromString(cost.Maximum)
+	if rateErr != nil || maxErr != nil || !rate.IsPositive() || !maximum.IsPositive() || rate.GreaterThan(decimal.NewFromInt(math.MaxInt32)) || maximum.GreaterThan(decimal.NewFromInt(math.MaxInt32)) {
+		return 0, true, false
+	}
+	actual := decimal.NewFromInt(*bill.MicroUSD).Mul(rate).Div(decimal.NewFromInt(1000000))
+	if actual.GreaterThan(maximum) {
+		return 0, true, false
+	}
+	return actual.InexactFloat64(), true, true
 }

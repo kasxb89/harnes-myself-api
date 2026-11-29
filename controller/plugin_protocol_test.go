@@ -1817,6 +1817,58 @@ export const protocols = {openai_image: {
 	}
 }
 
+func TestServeYCAPIImageProtocolReviewedAsyncVersions(t *testing.T) {
+	for _, tc := range []struct {
+		version, prefer string
+		async           bool
+	}{
+		{"1.0.3", "respond-async", true}, {"1.0.4", "respond-async", true}, {"1.0.5", "respond-async", true},
+		{"1.0.2", "respond-async", false}, {"1.0.6", "respond-async", false}, {"2.0.0", "respond-async", false}, {"1.0.5", "", false},
+	} {
+		t.Run(tc.version+"/"+tc.prefer, func(t *testing.T) {
+			pinned := imageProtocolTestEndpoint(t)
+			pinned.Plugin.Meta.Key, pinned.Plugin.Meta.Version = "ycapi", tc.version
+			c, recorder := newImageProtocolTestContext("")
+			c.Request.Header.Set("Prefer", tc.prefer)
+			deps := pluginProtocolTestDeps()
+			deps.imagePollInterval, deps.submissionTimeout = time.Millisecond, 10*time.Millisecond
+			submits, polls := 0, 0
+			var original *model.Task
+			deps.submit = func(_ *gin.Context, info *relaycommon.RelayInfo) (*taskSubmissionOutcome, *dto.TaskError) {
+				submits++
+				outcome := imageProtocolTestOutcome(info, model.TaskStatusSubmitted)
+				outcome.Task.Platform = "ycapi"
+				outcome.Task.TaskID = "task_synthetic_original_async"
+				original = outcome.Task
+				return outcome, nil
+			}
+			deps.pollTask = func(context.Context, *model.Task) error { polls++; return nil }
+			serveTaskPluginImageProtocol(c, pinned, deps)
+			require.Equal(t, 1, submits, "the durable submission is never repeated")
+			require.NotNil(t, original)
+			assert.Equal(t, "task_synthetic_original_async", original.TaskID)
+			assert.Equal(t, "vendor", original.GetUpstreamTaskID())
+			assert.Equal(t, model.TaskStatus(model.TaskStatusSubmitted), original.Status, "an accepted receipt must not claim business completion")
+			if tc.async {
+				require.Equal(t, http.StatusAccepted, recorder.Code, recorder.Body.String())
+				assert.Equal(t, "respond-async", recorder.Header().Get("Preference-Applied"))
+				assert.Equal(t, original.TaskID, recorder.Header().Get("X-New-Api-Task-Id"))
+				var response map[string]any
+				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+				assert.Equal(t, original.TaskID, response["id"])
+				assert.Equal(t, original.TaskID, response["task_id"])
+				assert.Equal(t, "pending", response["status"])
+				assert.NotContains(t, response, "data")
+				assert.Zero(t, polls)
+			} else {
+				assert.Equal(t, http.StatusGatewayTimeout, recorder.Code, recorder.Body.String())
+				assert.Empty(t, recorder.Header().Get("Preference-Applied"))
+				assert.Greater(t, polls, 0, "other versions and ordinary requests keep synchronous observation")
+			}
+		})
+	}
+}
+
 // An asynchronous vendor task is polled inside the request until it is
 // terminal; a failure and the protocol timeout become OpenAI error envelopes
 // while the durable task stays with the background poller.

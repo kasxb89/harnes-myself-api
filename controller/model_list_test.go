@@ -371,6 +371,10 @@ func TestMediaV2OnlyCatalogClassificationPreservesLegacyModels(t *testing.T) {
 	for _, name := range []string{"ys-gpt-image-2", "qq-gpt-image-2", "gpt-image-2", "MiniMax-H3", "ycapi-not-a-declared-model", "ycapi-deepseek-flash"} {
 		assert.False(t, mediaV2OnlyCatalogModel(name, record), name)
 	}
+	record.Definition.MediaExecution.LegacyPolicy = "native_only"
+	require.True(t, mediaV2OnlyCatalogModel("ycapi-seedance-2-0-promo", record), "a static legacy adapter is not proof that the old public model was enabled")
+	record.Definition.MediaExecution.LegacyPolicy = "preserve"
+	assert.False(t, mediaV2OnlyCatalogModel("ycapi-seedance-2-0-promo", record), "explicit preservation retains an available legacy adapter")
 }
 
 func TestPricingNativePreferenceIsAdditiveToLegacyVideoContract(t *testing.T) {
@@ -895,4 +899,40 @@ func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
 	var stored model.User
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, hashedPassword, stored.Password)
+}
+
+func TestNativeImageBatchWirePreservesOldClientDelivery(t *testing.T) {
+	batch := &service.MediaGenerationBatch{SchemaVersion: 1, RequestedOutputCount: 1, ExpectedMainOutputCount: 1, Meter: "output_count", AdmissionUnit: "native_operation", AdmissionWeight: 1, PartialPolicy: "retain_reservation_until_complete", PolicyRevision: strings.Repeat("a", 64)}
+	frozen := service.MediaGenerationFrozen{Request: service.MediaGenerationRequest{Model: "ycapi-muse-image"}, Batch: batch}
+	raw, err := common.Marshal(frozen)
+	require.NoError(t, err)
+	quote := &model.MediaGenerationQuote{Model: "ycapi-muse-image", Kind: "image", UsageFactsJSON: model.LongText(raw)}
+	task := &model.Task{TaskID: "synthetic-original-image", Status: model.TaskStatusInProgress}
+	original := string(quote.UsageFactsJSON)
+	for _, version := range []string{"", "1", "2"} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/media-v2/operations/original", nil)
+		ctx.Request.Header.Set(service.MediaGenerationBatchClientVersionHeader, version)
+		reply, e := mediaV2QuoteForClient(ctx, quote)
+		require.NoError(t, e)
+		projected, e := projectMediaV2TaskForClient(ctx, task, quote)
+		require.NoError(t, e)
+		if version == "2" {
+			require.NotNil(t, reply.Batch)
+			require.Contains(t, projected, "batch")
+		} else {
+			require.Nil(t, reply.Batch)
+			require.NotContains(t, projected, "batch")
+		}
+		assert.Equal(t, "running", projected["status"])
+		assert.Equal(t, false, projected["is_final"])
+		assert.Equal(t, original, string(quote.UsageFactsJSON), "wire compatibility must not rewrite original frozen receipt")
+	}
+	quote.Kind = "video"
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/media-v2/tasks/original", nil)
+	ctx.Request.Header.Set(service.MediaGenerationBatchClientVersionHeader, "1")
+	reply, err := mediaV2QuoteForClient(ctx, quote)
+	require.NoError(t, err)
+	require.NotNil(t, reply.Batch, "old video batch receipt remains intact")
 }
