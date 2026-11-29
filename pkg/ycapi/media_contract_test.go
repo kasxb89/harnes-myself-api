@@ -1,6 +1,7 @@
 package ycapi
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"strings"
@@ -40,6 +41,42 @@ func TestMediaContractsPreserveNativeControlsWithoutGrantingExecution(t *testing
 	assert.Equal(t, []any{"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"}, aspect["enum"], "fresh public evidence makes all ten declared ratios available")
 	for _, private := range []string{"lane_id", "api_key", "host", "base_url"} {
 		assert.NotContains(t, properties, private)
+	}
+}
+
+func TestMediaContractFreshFourPublicParameterProjection(t *testing.T) {
+	for _, id := range []string{"wan-3-0-special", "grok-imagine-1-5-7tu-special", "omni-flash-1-2", "video-desubtitle"} {
+		t.Run(id, func(t *testing.T) {
+			contract, ok := LookupMediaContract(id)
+			require.True(t, ok)
+			schema, ok := MediaContractSchema(id)
+			require.True(t, ok)
+			fields, err := AssetFields(contract)
+			require.NoError(t, err)
+			properties := schema["properties"].(map[string]any)
+			switch id {
+			case "wan-3-0-special":
+				assert.Equal(t, []any{"16:9", "9:16"}, properties["aspect_ratio"].(map[string]any)["enum"])
+				assert.Equal(t, 9, properties["images"].(map[string]any)["maxItems"])
+				assert.Equal(t, 3, properties["videos"].(map[string]any)["maxItems"])
+				assert.NotContains(t, properties, "audios", "a removed source role must not remain selectable")
+			case "grok-imagine-1-5-7tu-special":
+				assert.Equal(t, "gk-imagine-1-5-7tu-special", contract.UpstreamPublicID, "the original public alias remains valid")
+				assert.Equal(t, []any{"16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"}, properties["aspect_ratio"].(map[string]any)["enum"])
+				assert.Equal(t, 14, properties["images"].(map[string]any)["maxItems"])
+			case "omni-flash-1-2":
+				assert.Equal(t, "gm-omni-flash-1-2", contract.UpstreamPublicID)
+				assert.Equal(t, 1, properties["videos"].(map[string]any)["maxItems"])
+				assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["reference"])
+			case "video-desubtitle":
+				url := properties["url"].(map[string]any)
+				assert.Equal(t, "baiduvod", url["x-ycapi-contract"].(map[string]any)["direct_upload"])
+				assert.NotContains(t, properties, "direct_upload", "an upload hint must not introduce a caller-controlled transport field")
+			}
+			data, err := common.Marshal(map[string]any{"model": contract.ID, "synthetic": true, "contract": contract, "schema": schema, "asset_fields": fields, "intents": MediaContractIntents(contract), "material_conditions": MediaContractMaterialConditions(contract), "parameter_conditions": MediaContractParameterConditions(contract), "source_snapshot_sha256": fmt.Sprintf("%x", sha256.Sum256(mediaContractData)), "execution_qualified": false})
+			require.NoError(t, err)
+			t.Logf("YC_FOUR_PARAMETER_CATALOG_FIXTURE %s", data)
+		})
 	}
 }
 
@@ -289,9 +326,10 @@ func TestMediaContractFreshReplicaMaterialAndConditionalBoundaries(t *testing.T)
 		{"Grok extend must not receive text-only controls", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "resolution": "720p", "videos": videos[:1]}, MediaIntentTransform, "resolution", nil},
 		{"Grok 1.5 keeps all 14 ordered inputs", "grok-imagine-1.5", map[string]any{"prompt": "Move across the references", "mode": "first-frame", "images": images[:14]}, MediaIntentFrames, "", nil},
 		{"Grok 1.5 rejects input 15 without trimming", "grok-imagine-1.5", map[string]any{"prompt": "Move", "mode": "first-frame", "images": images}, MediaIntentFrames, "too many source", nil},
-		{"Grok special keeps all seven ordered inputs", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images[:7], "aspect_ratio": "16:9"}, MediaIntentReference, "", nil},
-		{"Grok special rejects input eight", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images[:8]}, MediaIntentReference, "too many source", nil},
-		{"Grok special unavailable ratio stays rejected", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images[:2], "aspect_ratio": "4:3"}, MediaIntentReference, "aspect_ratio", nil},
+		{"Grok special keeps all fourteen ordered inputs and available ratio", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images[:14], "aspect_ratio": "4:3"}, MediaIntentReference, "", nil},
+		{"Grok special rejects input fifteen", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images}, MediaIntentReference, "too many source", nil},
+		{"Grok special undeclared ratio stays rejected", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images[:2], "aspect_ratio": "32:9"}, MediaIntentReference, "aspect_ratio", nil},
+		{"Grok special first last remains two images", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "first-last", "images": images[:3]}, MediaIntentFrames, "too many source", nil},
 		{"Grok special undeclared video role stays rejected", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "videos": videos[:1]}, MediaIntentReference, "field is not declared", nil},
 		{"Grok special undeclared audio role stays rejected", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "audios": audios[:1]}, MediaIntentReference, "field is not declared", nil},
 		{"H3 long text and new 1080p", "minimax-h3", map[string]any{"prompt": "A long shot", "mode": "text-to-video", "duration": "30", "resolution": "1080p"}, MediaIntentText, "", map[string]any{"duration": "30", "resolution": "1080p"}},
@@ -306,7 +344,7 @@ func TestMediaContractFreshReplicaMaterialAndConditionalBoundaries(t *testing.T)
 		{"Hailuo remaining 768p is legal", "minimax-hailuo-2-3", map[string]any{"prompt": "A shot", "mode": "text-to-video", "resolution": "768p"}, MediaIntentText, "", nil},
 		{"Omni 1.1 actual new default", "omni-flash-1-1", map[string]any{"prompt": "A shot", "mode": "text-to-video"}, MediaIntentText, "", map[string]any{"resolution": "1080p"}},
 		{"Omni one reference video", "omni-flash-1-2", map[string]any{"prompt": "Follow the motion", "mode": "reference", "videos": videos[:1]}, MediaIntentReference, "", nil},
-		{"Omni two reference videos are retained", "omni-flash-1-2", map[string]any{"prompt": "Follow the motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "", nil},
+		{"Omni second reference video is rejected without trimming", "omni-flash-1-2", map[string]any{"prompt": "Follow the motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "too many source", nil},
 		{"Seedance promo reference 4k remains legal", "seedance-2-0-promo", map[string]any{"prompt": "A shot", "mode": "reference", "resolution": "4k", "images": images[:1]}, MediaIntentReference, "", nil},
 		{"Seedance promo first last cannot use 4k", "seedance-2-0-promo", map[string]any{"prompt": "A shot", "mode": "first-last", "resolution": "4k", "images": images[:2]}, MediaIntentFrames, "resolution", nil},
 		{"Seedance special first last cannot use 480p", "seedance-2-0-special", map[string]any{"prompt": "A shot", "mode": "first-last", "resolution": "480p", "images": images[:2]}, MediaIntentFrames, "resolution", nil},
@@ -316,13 +354,17 @@ func TestMediaContractFreshReplicaMaterialAndConditionalBoundaries(t *testing.T)
 		{"Seedance 2.5 flash audio six is rejected", "seedance-2-5-promo", map[string]any{"prompt": "A shot", "mode": "reference", "quality": "flash", "images": images[:1], "audios": audios}, MediaIntentReference, "too many source", nil},
 		{"Seedance 2.5 special 480p reference", "seedance-2-5-special", map[string]any{"prompt": "A shot", "mode": "reference", "resolution": "480p", "images": images[:1]}, MediaIntentReference, "", nil},
 		{"Seedance 2.5 special 480p first frame forbidden", "seedance-2-5-special", map[string]any{"prompt": "A shot", "mode": "first-frame", "resolution": "480p", "images": images[:1]}, MediaIntentFrames, "resolution", nil},
-		{"Wan new audio and square aspect", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "duration": "25", "aspect_ratio": "1:1", "images": images[:1], "videos": videos[:1], "audios": audios[:5]}, MediaIntentReference, "", nil},
+		{"Wan special keeps nine ordered images", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "duration": "25", "aspect_ratio": "9:16", "images": images[:9]}, MediaIntentReference, "", nil},
+		{"Wan special rejects image ten without trimming", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "images": images[:10]}, MediaIntentReference, "too many source", nil},
+		{"Wan special unavailable square stays rejected", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "aspect_ratio": "1:1", "images": images[:1]}, MediaIntentReference, "aspect_ratio", nil},
 		{"Wan regular audio only needs a visual reference", "wan-3-0", map[string]any{"prompt": "A shot", "mode": "reference", "audios": audios[:1]}, MediaIntentReference, "Reference audio requires", nil},
 		{"Wan regular audio with image remains reference", "wan-3-0", map[string]any{"prompt": "A shot", "mode": "reference", "audios": audios[:1], "images": images[:1]}, MediaIntentReference, "", nil},
 		{"Wan regular audio with video remains reference", "wan-3-0", map[string]any{"prompt": "A shot", "mode": "reference", "audios": audios[:1], "videos": videos[:1]}, MediaIntentReference, "", nil},
-		{"Wan special explicitly permits audio only", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "audios": audios[:1]}, MediaIntentReference, "", nil},
-		{"Wan audio cap is five", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "audios": audios}, MediaIntentReference, "too many source", nil},
-		{"Wan audio forbidden for first frame", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "first-frame", "images": images[:1], "audios": audios[:1]}, MediaIntentFrames, "too many source", nil},
+		{"Wan special removed audio role is rejected", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "audios": audios[:1]}, MediaIntentReference, "field is not declared", nil},
+		{"Wan special keeps three ordered videos", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "duration": "20", "videos": videos[:3]}, MediaIntentReference, "", nil},
+		{"Wan special rejects video four without trimming", "wan-3-0-special", map[string]any{"prompt": "A shot", "mode": "reference", "duration": "20", "videos": videos[:4]}, MediaIntentReference, "too many source", nil},
+		{"Desubtitle source video uses existing transform envelope", "video-desubtitle", map[string]any{"url": videos[0]}, MediaIntentTransform, "", map[string]any{"url": videos[0]}},
+		{"Desubtitle upload hint cannot become a request control", "video-desubtitle", map[string]any{"url": videos[0], "direct_upload": "baiduvod"}, MediaIntentTransform, "field is not declared", nil},
 		{"Magi explicit text", "magi-2", map[string]any{"prompt": "A shot", "mode": "text-to-video", "duration": "30"}, MediaIntentText, "", nil},
 		{"Magi first frame keeps source", "magi-2", map[string]any{"prompt": "A shot", "mode": "first-frame", "images": images[:1]}, MediaIntentFrames, "", nil},
 		{"Magi first frame cannot trim image two", "magi-2", map[string]any{"prompt": "A shot", "mode": "first-frame", "images": images[:2]}, MediaIntentFrames, "too many source", nil},
@@ -816,8 +858,8 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 			assert.Equal(t, []any{"4", "6", "8", "10", "3", "5", "7", "9"}, duration["enum"])
 			assert.Equal(t, "3", duration["default"], "fresh evidence makes the supplier default executable outside first-last mode")
 		case "omni-flash-1-2":
-			assert.Equal(t, 3, *contract.Parameters["videos"].MaxItems)
-			assert.Equal(t, 3, contract.Parameters["videos"].MaxItemsByMode["reference"])
+			assert.Equal(t, 1, *contract.Parameters["videos"].MaxItems)
+			assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["reference"])
 			assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["edit"])
 			assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["extend"])
 		case "pixverse-c1":
@@ -860,8 +902,8 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 		{"Veo newly available default is three", "veo-4-omni", map[string]any{"prompt": "A calm shot", "mode": "text-to-video"}, MediaIntentText, "", "", map[string]any{"duration": "3"}},
 		{"Veo explicit frame and duration preserve intent", "veo-4-omni", map[string]any{"prompt": "Animate this frame", "mode": "first-frame", "duration": "4", "images": images[:1]}, MediaIntentFrames, "", "", nil},
 		{"Veo frame cannot be relabeled text", "veo-4-omni", map[string]any{"prompt": "Animate this frame", "mode": "first-frame", "duration": "4", "images": images[:1]}, MediaIntentText, "", "intent", nil},
-		{"Omni three ordered reference videos retained", "omni-flash-1-2", map[string]any{"prompt": "Preserve each motion", "mode": "reference", "videos": videos[:3]}, MediaIntentReference, "", "", nil},
-		{"Omni fourth reference video rejected", "omni-flash-1-2", map[string]any{"prompt": "Preserve each motion", "mode": "reference", "videos": videos[:4]}, MediaIntentReference, "too many source", "too many source", nil},
+		{"Omni original single reference video retained", "omni-flash-1-2", map[string]any{"prompt": "Preserve the motion", "mode": "reference", "videos": videos[:1]}, MediaIntentReference, "", "", nil},
+		{"Omni second reference video rejected", "omni-flash-1-2", map[string]any{"prompt": "Preserve each motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "too many source", "too many source", nil},
 		{"Omni edit still limited to one source", "omni-flash-1-2", map[string]any{"prompt": "Change the background", "mode": "edit", "videos": videos[:2]}, MediaIntentTransform, "too many source", "too many source", nil},
 		{"Omni extend still limited to one source", "omni-flash-1-2", map[string]any{"prompt": "Continue the motion", "mode": "extend", "videos": videos[:2]}, MediaIntentTransform, "too many source", "too many source", nil},
 		{"Omni reference video cannot become text", "omni-flash-1-2", map[string]any{"prompt": "Preserve the motion", "mode": "reference", "videos": videos[:1]}, MediaIntentText, "", "intent", nil},

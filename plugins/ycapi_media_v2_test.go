@@ -402,7 +402,7 @@ func ycapiV2FixtureContext() map[string]any {
 
 func TestYCAPIMediaV2PrivateEnvelopeAndUsageBinding(t *testing.T) {
 	plugin := newYCAPIMediaV2Plugin(t)
-	assert.Equal(t, "1.0.5", plugin.Meta.Version)
+	assert.Equal(t, "1.0.6", plugin.Meta.Version)
 	assert.Len(t, plugin.Meta.Models, 78, "75 media contracts union the unchanged three legacy audio cards")
 	usageSchema, _ := plugin.Meta.UsageForModel("ycapi-gpt-image-2.6-flare")
 	assert.Equal(t, "boolean", usageSchema["generate_audio"].Type)

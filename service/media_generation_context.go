@@ -2,9 +2,12 @@ package service
 
 import (
 	"errors"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -54,6 +57,12 @@ func AttachMediaGenerationQuote(c *gin.Context, q *model.MediaGenerationQuote) e
 	expression, priced := billing_setting.ResolveTaskBillingExpr("ycapi", q.Model, q.Model)
 	if !priced {
 		return errors.New("model_price_unavailable")
+	}
+	if err := validateMediaGenerationStrictQuote(q, frozen, expression); err != nil {
+		return err
+	}
+	if frozen.StrictMargin.OriginalGroupRatio != GetUserGroupRatio(common.GetContextKeyString(c, constant.ContextKeyUserGroup), q.UsingGroup) {
+		return errors.New("quote_changed")
 	}
 	if err := validateMediaGenerationVendorCost(frozen, expression); err != nil {
 		return err
@@ -125,8 +134,40 @@ func ValidateMediaGenerationQuotedPrice(c *gin.Context, info *relaycommon.RelayI
 		return nil
 	}
 	private, ok := raw.(mediaGenerationContext)
-	if !ok || info == nil || info.PriceData.Quota != int(private.Quote.ReserveQuota) || info.ChannelId != private.Quote.ChannelID || info.OriginModelName != private.Quote.Model || common.GenerateHMAC("media-v2-key:"+info.ApiKey) != private.Quote.CredentialDigest {
+	if !ok || info == nil || info.ChannelId != private.Quote.ChannelID || info.OriginModelName != private.Quote.Model || common.GenerateHMAC("media-v2-key:"+info.ApiKey) != private.Quote.CredentialDigest {
 		return errors.New("quote_changed")
+	}
+	p := private.Frozen.StrictMargin
+	snapshot := info.TieredBillingSnapshot
+	if p == nil || snapshot == nil || snapshot.ExprHash != p.SourceExpressionSHA || MediaGenerationDigest(snapshot.UsageFacts) != MediaGenerationDigest(private.Frozen.Facts) || snapshot.GroupRatio != p.OriginalGroupRatio {
+		return errors.New("quote_changed")
+	}
+	if err := validateMediaGenerationStrictQuote(&private.Quote, private.Frozen, snapshot.ExprString); err != nil {
+		return err
+	}
+	// The quoted effective expression already includes any necessary replacement
+	// and positive quota term. Never select a new policy during completion.
+	copy := *snapshot
+	copy.ExprString, copy.ExprHash = p.Expression, billingexpr.ExprHashString(p.Expression)
+	copy.ExprVersion = billingexpr.ExprVersion(p.Expression)
+	copy.BillingTime = p.BillingTime
+	copy.NativeCostCNYPerUSD = p.CNYPerUSD
+	copy.GroupRatio = p.EffectiveGroupRatio
+	copy.QuotaPerUnit = common.QuotaPerUnit
+	copy.EstimatedQuotaAfterGroup = int(private.Quote.ReserveQuota)
+	value, trace, err := billingexpr.RunExprWithRequest(p.Expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: private.Frozen.Facts, EvaluationTime: time.Unix(p.BillingTime, 0)})
+	if err != nil {
+		return errors.New("quote_changed")
+	}
+	copy.EstimatedQuotaBeforeGroup = value * copy.QuotaPerUnit
+	copy.EstimatedTier = trace.MatchedTier
+	info.TieredBillingSnapshot = &copy
+	info.PriceData.Quota, info.PriceData.QuotaToPreConsume = int(private.Quote.ReserveQuota), int(private.Quote.ReserveQuota)
+	info.PriceData.FreeModel = false
+	info.PriceData.GroupRatioInfo.GroupRatio = p.EffectiveGroupRatio
+	if p.EffectiveGroupRatio != p.OriginalGroupRatio {
+		info.PriceData.GroupRatioInfo.HasSpecialRatio = false
+		info.PriceData.GroupRatioInfo.GroupSpecialRatio = -1
 	}
 	return nil
 }

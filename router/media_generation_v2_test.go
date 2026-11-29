@@ -26,6 +26,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -36,6 +37,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -116,6 +118,11 @@ func (mediaV2UploadPaddingReader) Read(p []byte) (int, error) {
 // quote, task and financial records on every explicitly disposable SQL dialect.
 func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
+	// The shared fixture omits main.go global middleware. Use the normal request
+	// ID middleware before this case registers its in-process full router.
+	f.engine = gin.New()
+	f.engine.Use(middleware.RequestId())
+	SetRouter(f.engine, WebAssets{})
 	isolateNativeMediaFixtureOptions(t)
 	isolateNativeMediaFixtureTables(t, f)
 	t.Setenv("MEDIA_ASSET_STORAGE_DIR", t.TempDir())
@@ -131,7 +138,7 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	contract, ok := ycapi.LookupMediaContract("ycapi-wan-3-0")
 	require.True(t, ok)
 	base, lane := "https://ycapi.token6688.com", contract.NativeID+"@synthetic-db:head"
-	channel := model.Channel{Id: 981, Type: constant.ChannelTypeTaskPlugin, Key: "synthetic-db-provider-only", Name: "New 0a8d synthetic DB qualification", Models: contract.ID, Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &base}
+	channel := model.Channel{Id: 981, Type: constant.ChannelTypeTaskPlugin, Key: "synthetic-db-provider-only", Name: "New 06fc synthetic DB qualification", Models: contract.ID, Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &base}
 	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
 	channel.SetOtherSettings(kitdto.ChannelOtherSettings{DisableTaskPollingSleep: true})
 	require.NoError(t, channel.Insert())
@@ -139,7 +146,7 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	snapshot, err := model.GetModelConfigurationSnapshot(contract.ID)
 	require.NoError(t, err)
 	definition := snapshot.Entries[0].Definition
-	definition.Kind, definition.Enabled, definition.Source = "video", true, "new0a8d synthetic SQL qualification only; not supplier price evidence"
+	definition.Kind, definition.Enabled, definition.Source = "video", true, "new06fc synthetic SQL qualification only; not supplier price evidence"
 	definition.Parameters = nil
 	definition.Routes = []model.ModelConfigurationRoute{{ChannelID: channel.Id, Group: "default", UpstreamModel: contract.ID, Enabled: true}}
 	expression := `u("spec") == "media-v2" && u("input_image_count") == 0 && u("input_video_seconds") == 0 && u("input_audio_seconds") == 0 ? tier("official480", u("total_output_seconds") * 0.3 / 7.3) : tier("quoted", u("vendor_credits") * 1.2 / 7.3)`
@@ -212,7 +219,8 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, []string{contract.ID}, ""))
 	model.RefreshPricing()
-	var estimates, invokes, polls atomic.Int64
+	var estimates, dryRuns, balances, invokes, polls atomic.Int64
+	var unknownRate atomic.Bool
 	client, originalTransport := service.GetHttpClient(), service.GetHttpClient().Transport
 	t.Cleanup(func() { client.Transport = originalTransport })
 	providerID := "new-db-" + uuid.NewString()
@@ -232,12 +240,17 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 				body["channels"] = []any{map[string]any{"lane": lane, "is_delivery_head": true}, map[string]any{"lane": contract.NativeID + "@synthetic-db:unused", "is_delivery_head": false}}
 			}
 		case "/api/v1/model-runtime/dry-run":
+			dryRuns.Add(1)
 			var request map[string]any
 			require.NoError(t, common.DecodeJson(r.Body, &request))
 			require.Equal(t, lane, request["lane_id"])
 			body = map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": lane, "modality": "video", "wire": map[string]any{"channel_id": lane, "method": "POST", "body": request["params"]}}
 		case "/v1/skills/balance":
+			balances.Add(1)
 			body = map[string]any{"credits": map[string]any{"unit": "CREDIT", "per_usd": 7.2}}
+			if unknownRate.Load() {
+				body = map[string]any{"credits": map[string]any{"unit": "CREDIT"}}
+			}
 		case "/api/v1/model-runtime/invoke":
 			invokes.Add(1)
 			var request map[string]any
@@ -245,8 +258,12 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 			require.Equal(t, lane, request["lane_id"])
 			body = map[string]any{"task_id": providerID, "status": "pending", "is_final": false, "model": map[string]any{"public_model": contract.UpstreamPublicID}}
 		case "/v1/tasks/" + providerID:
-			polls.Add(1)
-			body = map[string]any{"task_id": providerID, "status": "completed", "is_final": true, "actual_cost_micro_usd": 1000000, "model": map[string]any{"public_model": contract.UpstreamPublicID}, "data": []any{map[string]any{"url": "https://cdn.synthetic.invalid/a.mp4", "type": "video", "mime_type": "video/mp4", "output_id": "A", "output_index": 0}, map[string]any{"url": "https://cdn.synthetic.invalid/b.mp4", "type": "video", "mime_type": "video/mp4", "output_id": "B", "output_index": 1}}}
+			poll := polls.Add(1)
+			outputs := []any{map[string]any{"url": "https://cdn.synthetic.invalid/a.mp4", "type": "video", "mime_type": "video/mp4", "output_id": "A", "output_index": 0}}
+			if poll > 1 {
+				outputs = append(outputs, map[string]any{"url": "https://cdn.synthetic.invalid/b.mp4", "type": "video", "mime_type": "video/mp4", "output_id": "B", "output_index": 1})
+			}
+			body = map[string]any{"task_id": providerID, "status": "completed", "is_final": true, "actual_cost_micro_usd": 1000000, "model": map[string]any{"public_model": contract.UpstreamPublicID}, "data": outputs}
 		default:
 			return nil, fmt.Errorf("new SQL fixture denies unexpected outbound %s", r.URL.Path)
 		}
@@ -270,15 +287,48 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 		f.engine.ServeHTTP(w, r)
 		return w
 	}
+	assertNoAdmission := func() {
+		t.Helper()
+		var taskCount, fundingCount int64
+		require.NoError(t, f.db.Model(&model.Task{}).Where("user_id = ?", 792).Count(&taskCount).Error)
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 792).Count(&fundingCount).Error)
+		require.Zero(t, taskCount)
+		require.Zero(t, fundingCount)
+		require.Zero(t, invokes.Load())
+	}
+	decodeError := func(w *httptest.ResponseRecorder, status int, code string) map[string]any {
+		t.Helper()
+		require.Equal(t, status, w.Code, w.Body.String())
+		var body map[string]any
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &body))
+		require.Equal(t, false, body["success"])
+		require.Equal(t, code, body["error"].(map[string]any)["code"])
+		require.NotEmpty(t, body["request_id"])
+		for _, field := range []string{"retryable", "task_accepted", "upstream_called", "rejected_before_billing"} {
+			require.NotContains(t, body, field)
+		}
+		return body
+	}
 	records, err := model.CurrentPublishedModelConfigurations()
 	require.NoError(t, err)
 	operation := uuid.NewString()
-	parameters := map[string]any{}
-	for key, value := range params {
-		parameters[key] = value
-	}
-	parameters["prompt"] = "New0a8d synthetic SQL roundtrip only"
+	parameters := maps.Clone(params)
+	parameters["prompt"] = "New06fc synthetic SQL strict-margin roundtrip only"
 	request := service.MediaGenerationRequest{ClientOperationID: operation, Model: contract.ID, ModelVersion: model.ModelExecutionConfigurationVersion(contract.ID, records[contract.ID]), Intent: ycapi.MediaIntentText, Parameters: parameters, Assets: map[string][]string{}}
+	walletInitial, tokenInitial := mediaGenerationMemberBalance(t, f)
+	unknownRequest := request
+	unknownRequest.ClientOperationID, unknownRequest.Parameters = uuid.NewString(), maps.Clone(parameters)
+	unknownRequest.Parameters["prompt"] = "New06fc synthetic unknown supplier conversion only"
+	unknownRate.Store(true)
+	unknownResponse := requestHTTP(http.MethodPost, "/v1/media-v2/quotes", unknownRequest)
+	unknownBody := decodeError(unknownResponse, 422, "price_policy_unavailable")
+	require.Equal(t, "当前模型价格暂不可用，请联系管理员。", unknownBody["error"].(map[string]any)["message"])
+	assertNoAdmission()
+	unknownCounters := map[string]any{"supplier_estimates": estimates.Load(), "supplier_dry_runs": dryRuns.Load(), "supplier_balance_reads": balances.Load(), "supplier_invokes": invokes.Load(), "task_rows": 0, "funding_requests": 0}
+	walletUnchanged, tokenUnchanged := mediaGenerationMemberBalance(t, f)
+	require.Equal(t, walletInitial, walletUnchanged)
+	require.Equal(t, tokenInitial, tokenUnchanged)
+	unknownRate.Store(false)
 	quoteResponse := requestHTTP(http.MethodPost, "/v1/media-v2/quotes", request)
 	require.Equal(t, 200, quoteResponse.Code, quoteResponse.Body.String())
 	var quoteEnvelope struct {
@@ -290,47 +340,148 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	var frozen service.MediaGenerationFrozen
 	require.NoError(t, common.UnmarshalJsonStr(string(quote.UsageFactsJSON), &frozen))
 	require.NotNil(t, frozen.VendorCost)
+	require.NotNil(t, frozen.StrictMargin)
+	require.Equal(t, "cost_plus20_margin", frozen.StrictMargin.Policy, "old official loss permission is replaced before any funding")
+	require.Equal(t, "7.3", frozen.StrictMargin.CNYPerUSD)
+	require.EqualValues(t, 1666668, quote.ReserveQuota)
+	require.Equal(t, "24.3333528", quote.RetailCNY, "approved price includes exact rounded reserve and disclosed positive quota term")
+	require.Equal(t, quote.RetailCNY, quoteEnvelope.Data.RetailCNY)
 	require.Equal(t, "20", frozen.VendorCost.MaximumCredits, "discovery100 cannot replace exact head20")
 	require.Equal(t, "7.2", frozen.VendorCost.PerUSD, "supplier conversion remains independent of platform7.3 FX")
 	require.Equal(t, lane, quote.SupplierLane)
 	require.EqualValues(t, 10, frozen.Facts["total_output_seconds"])
 	require.EqualValues(t, 2, frozen.Batch.RequestedOutputCount)
-	require.EqualValues(t, 2, estimates.Load())
 	originalFrozenJSON := quote.UsageFactsJSON
+	// Simulate an unaccepted pre-policy quote in this owned DB only. Both cache
+	// reuse and task admission must reject without free calls, funding or sends.
+	cachedRequest := request
+	cachedRequest.ClientOperationID, cachedRequest.Parameters = uuid.NewString(), maps.Clone(parameters)
+	cachedRequest.Parameters["prompt"] = "New06fc synthetic cached old policy only"
+	cachedResponse := requestHTTP(http.MethodPost, "/v1/media-v2/quotes", cachedRequest)
+	require.Equal(t, 200, cachedResponse.Code, cachedResponse.Body.String())
+	var cachedEnvelope struct {
+		Data service.MediaGenerationQuoteReply `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(cachedResponse.Body.Bytes(), &cachedEnvelope))
+	var cached model.MediaGenerationQuote
+	require.NoError(t, f.db.Where("quote_id = ?", cachedEnvelope.Data.QuoteID).Take(&cached).Error)
+	var oldFrozen service.MediaGenerationFrozen
+	require.NoError(t, common.UnmarshalJsonStr(string(cached.UsageFactsJSON), &oldFrozen))
+	oldFrozen.StrictMargin = nil
+	oldJSON, err := common.Marshal(oldFrozen)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&model.MediaGenerationQuote{}).Where("quote_id = ?", cached.QuoteID).Update("usage_facts_json", string(oldJSON)).Error)
+	beforeRejectEstimates, beforeRejectDryRuns, beforeRejectBalances := estimates.Load(), dryRuns.Load(), balances.Load()
+	cachedQuoteResponse := requestHTTP(http.MethodPost, "/v1/media-v2/quotes", cachedRequest)
+	decodeError(cachedQuoteResponse, 409, "quote_changed")
+	cachedSubmit := map[string]any{"quote_id": cached.QuoteID, "client_operation_id": cachedRequest.ClientOperationID, "request_sha256": cached.RequestSHA256}
+	cachedTaskResponse := requestHTTP(http.MethodPost, "/v1/media-v2/tasks", cachedSubmit)
+	decodeError(cachedTaskResponse, 409, "quote_changed")
+	require.Equal(t, beforeRejectEstimates, estimates.Load())
+	require.Equal(t, beforeRejectDryRuns, dryRuns.Load())
+	require.Equal(t, beforeRejectBalances, balances.Load())
+	assertNoAdmission()
+	cachedCounters := map[string]any{"supplier_estimates": estimates.Load(), "supplier_dry_runs": dryRuns.Load(), "supplier_balance_reads": balances.Load(), "supplier_invokes": invokes.Load(), "task_rows": 0, "funding_requests": 0}
 	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	require.Equal(t, walletInitial, walletBefore)
+	require.Equal(t, tokenInitial, tokenBefore)
 	submit := map[string]any{"quote_id": quote.QuoteID, "client_operation_id": operation, "request_sha256": quote.RequestSHA256}
 	accepted := requestHTTP(http.MethodPost, "/v1/media-v2/tasks", submit)
 	require.Equal(t, 200, accepted.Code, accepted.Body.String())
 	var acceptedEnvelope map[string]any
 	require.NoError(t, common.Unmarshal(accepted.Body.Bytes(), &acceptedEnvelope))
 	taskID := acceptedEnvelope["data"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	reserved := f.task(t, taskID)
+	require.EqualValues(t, quote.ReserveQuota, reserved.Quota)
+	require.NotNil(t, reserved.PrivateData.BillingContext)
+	require.NotNil(t, reserved.PrivateData.BillingContext.TieredSnapshot)
+	require.Equal(t, frozen.StrictMargin.Expression, reserved.PrivateData.BillingContext.TieredSnapshot.ExprString)
+	service.RunTaskPollingOnce(t.Context(), nil)
+	partialReceipt := f.task(t, taskID)
+	require.EqualValues(t, model.TaskStatusInProgress, partialReceipt.Status, "current plugin retains incomplete original batch for original-task polling")
+	require.Equal(t, reserved.Quota, partialReceipt.Quota, "one of two original payloads cannot settle the order")
+	require.Contains(t, string(partialReceipt.PrivateData.PluginState), "https://cdn.synthetic.invalid/a.mp4")
+	partialResponse := requestHTTP(http.MethodGet, "/v1/media-v2/tasks/"+taskID, nil)
+	require.Equal(t, 200, partialResponse.Code, partialResponse.Body.String())
+	var partialEnvelope map[string]any
+	require.NoError(t, common.Unmarshal(partialResponse.Body.Bytes(), &partialEnvelope))
+	partialTask := partialEnvelope["data"].(map[string]any)["task"].(map[string]any)
+	require.Empty(t, partialTask["artifacts"], "retained partial source URLs do not imply complete downloadable output")
+	require.EqualValues(t, 1, partialTask["batch"].(map[string]any)["received_main_output_count"])
+	walletPartial, tokenPartial := mediaGenerationMemberBalance(t, f)
+	require.Equal(t, reserved.Quota, walletBefore-walletPartial)
+	require.Equal(t, reserved.Quota, tokenBefore-tokenPartial)
+	// A later GET of the same supplier task discovers the second original item.
+	// Changing current FX cannot change this accepted order's captured cost FX.
+	operation_setting.USDExchangeRate = 9.1
 	service.RunTaskPollingOnce(t.Context(), nil)
 	finished := f.task(t, taskID)
 	require.EqualValues(t, model.TaskStatusSuccess, finished.Status)
+	require.EqualValues(t, 600001, finished.Quota, "one measured supplier USD plus frozen20% and disclosed1quota; never count/seconds twice")
 	require.EqualValues(t, 1, invokes.Load())
-	require.EqualValues(t, 1, polls.Load())
+	require.EqualValues(t, 2, polls.Load())
 	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
 	require.Equal(t, finished.Quota, walletBefore-walletAfter)
 	require.Equal(t, finished.Quota, tokenBefore-tokenAfter)
 	var funding []model.WalletFundingRequest
 	require.NoError(t, f.db.Where("user_id = ?", 792).Find(&funding).Error)
 	require.Len(t, funding, 1, "one native whole-order transaction")
+	require.EqualValues(t, finished.Quota, funding[0].Quota)
+	var events []model.WalletFundingEvent
+	require.NoError(t, f.db.Where("funding_request_id = ?", funding[0].ID).Order("id").Find(&events).Error)
+	require.Len(t, events, 2)
+	require.EqualValues(t, quote.ReserveQuota, events[0].DeltaQuota)
+	require.EqualValues(t, finished.Quota-int(quote.ReserveQuota), events[1].DeltaQuota)
+	require.EqualValues(t, finished.Quota, events[0].DeltaQuota+events[1].DeltaQuota)
 	fundingBefore := service.MediaGenerationDigest(funding)
 	publicLogs, total, err := model.GetUserLogs(792, model.LogFilter{ModelName: contract.ID}, 0, 10)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, total)
+	require.EqualValues(t, 2, total, "one reservation consume and one exact refund")
+	logCounts, signedQuota := map[int]int{}, 0
+	for _, log := range publicLogs {
+		logCounts[log.Type]++
+		switch log.Type {
+		case model.LogTypeConsume:
+			require.EqualValues(t, quote.ReserveQuota, log.Quota)
+			signedQuota += log.Quota
+		case model.LogTypeRefund:
+			require.EqualValues(t, int(quote.ReserveQuota)-finished.Quota, log.Quota)
+			signedQuota -= log.Quota // Usage-log refunds store a positive amount.
+		}
+	}
+	require.Equal(t, map[int]int{model.LogTypeConsume: 1, model.LogTypeRefund: 1}, logCounts)
+	require.Equal(t, finished.Quota, signedQuota)
 	publicJSON, err := common.Marshal(publicLogs)
 	require.NoError(t, err)
-	for _, field := range []string{"vendor_credits", "vendorCost", "vendorBilling", "maximum_credits", "native_supplier_usage"} {
-		assert.NotContains(t, string(publicJSON), field, "ordinary logs cannot disclose supplier usage")
+	for _, field := range []string{"vendor_credits", "vendorCost", "vendorBilling", "maximum_credits", "native_supplier_usage", "expr_b64"} {
+		assert.NotContains(t, string(publicJSON), field, "ordinary logs cannot disclose supplier usage or private frozen tariff")
 	}
 	profit, err := model.GetModelProfits(t.Context(), model.ModelProfitFilter{Start: time.Now().Add(-time.Minute).Unix(), End: time.Now().Add(time.Minute).Unix(), ModelName: contract.ID})
 	require.NoError(t, err)
 	require.NotNil(t, profit.Summary.UpstreamCostCNY)
-	assert.InDelta(t, 7.2, *profit.Summary.UpstreamCostCNY, 0.000001, "supplier credits are CNY-account units: one measured USD uses frozen supplier7.2, assigned once")
-	assert.NotEqual(t, 7.3, *profit.Summary.UpstreamCostCNY, "platform quota FX7.3 must not replace the supplier CNY-account conversion")
-	assert.InDelta(t, float64(finished.Quota)/common.QuotaPerUnit*7.3, profit.Summary.RevenueCNY, 0.000001, "the user's quota charge still uses the independent platform FX")
+	assert.InDelta(t, 7.3, *profit.Summary.UpstreamCostCNY, 0.000001, "one measured supplier USD uses the accepted frozen FX7.3, never CREDIT7.2 or currentFX9.1")
+	assert.InDelta(t, float64(finished.Quota)/common.QuotaPerUnit*9.1, profit.Summary.RevenueCNY, 0.000001, "legacy revenue display uses report currentFX; strict admission compares frozen USD/quota independently")
+	assert.Greater(t, float64(finished.Quota)/common.QuotaPerUnit*7.3, *profit.Summary.UpstreamCostCNY)
 	assert.EqualValues(t, 1, profit.Summary.KnownCostRequests)
+	require.NoError(t, f.db.Where("quote_id = ?", quote.QuoteID).Take(&quote).Error)
+	require.Equal(t, originalFrozenJSON, quote.UsageFactsJSON, "admission and both original polls preserve the approved quote")
+	// Compatibility setup only: remove the new optional field from an already
+	// accepted synthetic quote. Receipt-first must not apply new admission gates
+	// or rewrite this old shape. This is not an old-binary persistence proof.
+	legacyAccepted := frozen
+	legacyAccepted.StrictMargin = nil
+	legacyAcceptedJSON, err := common.Marshal(legacyAccepted)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Model(&model.MediaGenerationQuote{}).Where("quote_id = ?", quote.QuoteID).Update("usage_facts_json", string(legacyAcceptedJSON)).Error)
+	acceptedOriginalGET := requestHTTP(http.MethodGet, "/v1/media-v2/tasks/"+taskID, nil)
+	require.Equal(t, 200, acceptedOriginalGET.Code, acceptedOriginalGET.Body.String())
+	var finalEnvelope map[string]any
+	require.NoError(t, common.Unmarshal(acceptedOriginalGET.Body.Bytes(), &finalEnvelope))
+	finalTask := finalEnvelope["data"].(map[string]any)["task"].(map[string]any)
+	require.Equal(t, "succeeded", finalTask["status"])
+	require.Len(t, finalTask["artifacts"].([]any), 2, "all original batch items are publicly projected only after completeness")
+	require.Equal(t, "complete", finalTask["batch"].(map[string]any)["completeness"])
+	require.EqualValues(t, 2, finalTask["batch"].(map[string]any)["received_main_output_count"])
 	// Original accepted receipts never create, invoke or settle a second task.
 	replay := requestHTTP(http.MethodPost, "/v1/media-v2/tasks", submit)
 	require.Equal(t, 200, replay.Code, replay.Body.String())
@@ -338,16 +489,40 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	require.Contains(t, replay.Body.String(), `"replayed":true`)
 	service.RunTaskPollingOnce(t.Context(), nil)
 	require.EqualValues(t, 1, invokes.Load())
-	require.EqualValues(t, 1, polls.Load())
+	require.EqualValues(t, 2, polls.Load())
 	require.NoError(t, f.db.Where("user_id = ?", 792).Find(&funding).Error)
 	require.Equal(t, fundingBefore, service.MediaGenerationDigest(funding))
 	require.NoError(t, f.db.Where("quote_id = ?", quote.QuoteID).Take(&quote).Error)
-	require.Equal(t, originalFrozenJSON, quote.UsageFactsJSON)
+	require.Equal(t, string(legacyAcceptedJSON), string(quote.UsageFactsJSON))
 	walletFinal, tokenFinal := mediaGenerationMemberBalance(t, f)
 	assert.Equal(t, walletAfter, walletFinal)
 	assert.Equal(t, tokenAfter, tokenFinal)
-	// Validate the exact controlled candidate through the ordinary full admin
-	// save/publish path. This creates no extra operation and calls no supplier.
+	if output := os.Getenv("YC_STRICT_MARGIN_ERROR_OUTPUT"); output != "" {
+		// This explicit opt-in exports only synthetic public requests/responses,
+		// never headers carrying fixture authorization or task private data.
+		require.True(t, filepath.IsAbs(output) && filepath.Base(output) == "ACTUAL-GO-PRICE-ERROR-R01.json" && strings.HasSuffix(filepath.Dir(output), "/yunshu-release-20261130/local-margin"))
+		exchange := func(method, path string, input any, w *httptest.ResponseRecorder, counters map[string]any) map[string]any {
+			raw, e := common.Marshal(input)
+			require.NoError(t, e)
+			return map[string]any{"method": method, "path": path, "request_body": input, "request_body_sha256": fmt.Sprintf("%x", sha256.Sum256(raw)), "status": w.Code, "response_body": w.Body.String(), "response_body_sha256": fmt.Sprintf("%x", sha256.Sum256(w.Body.Bytes())), "response_headers": map[string]string{"Content-Type": w.Header().Get("Content-Type"), "Cache-Control": w.Header().Get("Cache-Control")}, "observed_counters": counters}
+		}
+		proof := map[string]any{"schema_version": 1, "scope_id": "06fc4894-1bfa-4f99-94ad-0dcf2d11f1ee", "synthetic_only": true, "production_or_supplier_execution": false, "source_binding": "Root must bind final full source commit independently; this is an actual in-process Go/router recording", "quote_unknown_rate": exchange(http.MethodPost, "/v1/media-v2/quotes", unknownRequest, unknownResponse, unknownCounters), "cached_old_policy_quote": exchange(http.MethodPost, "/v1/media-v2/quotes", cachedRequest, cachedQuoteResponse, cachedCounters), "cached_old_policy_task": exchange(http.MethodPost, "/v1/media-v2/tasks", cachedSubmit, cachedTaskResponse, cachedCounters), "accepted_original_get_without_new_policy": exchange(http.MethodGet, "/v1/media-v2/tasks/"+taskID, nil, acceptedOriginalGET, map[string]any{"supplier_invokes": invokes.Load(), "supplier_polls": polls.Load(), "funding_requests": len(funding), "consume_rows": logCounts[model.LogTypeConsume], "refund_rows": logCounts[model.LogTypeRefund]}), "accepted_replay_without_new_policy": exchange(http.MethodPost, "/v1/media-v2/tasks", submit, replay, map[string]any{"supplier_invokes": invokes.Load(), "supplier_polls": polls.Load(), "funding_requests": len(funding)}), "reserve_quota": quote.ReserveQuota, "actual_quota": finished.Quota, "refund_quota": int(quote.ReserveQuota) - finished.Quota, "frozen_cost_fx": frozen.StrictMargin.CNYPerUSD, "all_statements_limited_to_synthetic_case": true}
+		raw, e := common.Marshal(proof)
+		require.NoError(t, e)
+		file, e := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		require.NoError(t, e)
+		_, e = file.Write(append(raw, '\n'))
+		require.NoError(t, e)
+		require.NoError(t, file.Sync())
+		require.NoError(t, file.Close())
+	}
+	// The accepted-order proof above deliberately changed current FX. New
+	// synthetic display evidence below explicitly uses FX7.3 and must be current.
+	operation_setting.USDExchangeRate = 7.3
+	// Read the immutable historical75 file only as a schema/legacy-route seed.
+	// Rebind a NEW in-memory synthetic SQL-shape fixture to today's canonical
+	// contracts below; none of its hashes are supplier qualification evidence.
+	// This creates no operation and calls no supplier.
 	candidateRaw, err := os.ReadFile("../deploy/reviews/yc-full-native-20261129.json")
 	require.NoError(t, err)
 	require.Equal(t, "761aca71a2aac4827822d076f0909e0fc6533134c6508fc3052fb747c73eed11", fmt.Sprintf("%x", sha256.Sum256(candidateRaw)))
@@ -358,16 +533,51 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	require.NoError(t, common.Unmarshal(candidateRaw, &candidate))
 	require.Equal(t, "0a8d7977-1006-43b2-b6fe-fe8e625533b2", candidate.RequestID)
 	require.Len(t, candidate.Definitions, 75)
+	rebound := 0
+	for i := range candidate.Definitions {
+		def := &candidate.Definitions[i]
+		current, exists := ycapi.LookupMediaContract(def.ModelName)
+		require.True(t, exists)
+		e := def.MediaExecution
+		require.NotNil(t, e)
+		contractSHA := service.MediaGenerationDigest(current)
+		if e.ContractSHA256 != contractSHA {
+			rebound++
+		}
+		def.Source = "NEW06fc SYNTHETIC SQL-shape fixture only; not supplier or paid qualification"
+		e.ContractSHA256, e.QualificationSHA256, e.CheckedAt = contractSHA, service.MediaGenerationDigest([]string{"06fc synthetic fixture only", def.ModelName, contractSHA}), "2026-11-30"
+		if e.RetailPolicy != nil && e.RetailPolicy.Policy != "disabled" {
+			e.RetailPolicy.ContractSHA256, e.RetailPolicy.QualificationSHA256, e.RetailPolicy.CheckedAt = contractSHA, e.QualificationSHA256, e.CheckedAt
+			e.RetailPolicy.EvidenceSHA256 = service.MediaGenerationDigest([]string{"synthetic retail shape only", def.ModelName})
+		}
+		if e.BatchPolicy != nil && e.BatchPolicy.Policy != "disabled" {
+			e.BatchPolicy.ContractSHA256, e.BatchPolicy.QualificationSHA256, e.BatchPolicy.CheckedAt = contractSHA, e.QualificationSHA256, e.CheckedAt
+			e.BatchPolicy.EvidenceSHA256 = service.MediaGenerationDigest([]string{"synthetic whole-order shape only", def.ModelName})
+		}
+		if e.PriceExamples != nil && len(e.PriceExamples.Rows) > 0 {
+			p := e.PriceExamples
+			p.ContractSHA256, p.QualificationSHA256, p.CheckedAt = contractSHA, e.QualificationSHA256, e.CheckedAt
+			currentSchema, _ := plugin.Meta.UsageForModels(def.ModelName)
+			p.MetadataSHA256 = service.MediaGenerationPriceExampleMetadataSHA(*def, currentSchema)
+			p.CostConversion = &model.ModelMediaPriceCostConversion{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", CNYPerUSD: "7.3", BalanceEvidenceSHA256: service.MediaGenerationDigest([]string{"synthetic balance conversion only", def.ModelName})}
+			for j := range p.Rows {
+				row := &p.Rows[j]
+				row.QuoteRequestSHA256 = service.MediaGenerationDigest([]any{"synthetic quote request only", def.ModelName, row.Parameters})
+				row.QuoteResponseSHA256 = service.MediaGenerationDigest([]any{"synthetic quote facts only", def.ModelName, row.UsageFacts})
+			}
+		}
+	}
+	require.Equal(t, 4, rebound, "only the four actual canonical contract changes differ from the immutable seed")
 	names := make([]string, 0, len(candidate.Definitions))
 	for _, def := range candidate.Definitions {
 		names = append(names, def.ModelName)
 	}
 	candidateBase := "https://ycapi.token6688.com"
-	candidateChannel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Key: "new-synthetic-candidate-provider", Name: "New0a8d candidate validation only", Models: strings.Join(names, ","), Group: "default,product", Status: common.ChannelStatusEnabled, BaseURL: &candidateBase}
+	candidateChannel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Key: "new-synthetic-candidate-provider", Name: "New06fc synthetic candidate validation only", Models: strings.Join(names, ","), Group: "default,product", Status: common.ChannelStatusEnabled, BaseURL: &candidateBase}
 	candidateChannel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
 	require.NoError(t, candidateChannel.Insert())
 	model.InitChannelCache()
-	outside := model.ModelConfiguration{ModelName: "dbqa-outside-0a8d", Kind: "text", DisplayName: "Synthetic outside-scope sentinel", Enabled: false, Source: "New0a8d normal configuration preservation sentinel", Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("outside", p * 0.1 + c * 0.2)`}}
+	outside := model.ModelConfiguration{ModelName: "dbqa-outside-0a8d", Kind: "text", DisplayName: "Synthetic outside-scope sentinel", Enabled: false, Source: "New06fc normal configuration preservation sentinel", Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("outside", p * 0.1 + c * 0.2)`}}
 	snapshot, err = model.GetModelConfigurationSnapshot(outside.ModelName)
 	require.NoError(t, err)
 	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, outside))
@@ -459,7 +669,7 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	assert.Equal(t, 74, pricedModels)
 	assert.Equal(t, 74, priceRows)
 	assert.Equal(t, []string{"ycapi-grok-imagine-1-5-7tu-special"}, gray, "only the documented graylist omits price rows")
-	t.Logf("new synthetic actual-Go catalog75 kind31/44 quantity72 price74/gray1 sha256=%x", sha256.Sum256(catalog.Body.Bytes()))
+	t.Logf("new synthetic actual-Go catalog models%d image%d video%d quantity%d price%d gray%d sha256=%x", len(catalogEnvelope.Data.Models), kinds["image"], kinds["video"], quantityModels, pricedModels, len(gray), sha256.Sum256(catalog.Body.Bytes()))
 	legacyCatalogRequest := httptest.NewRequest(http.MethodGet, "/v1/media-v2/models", nil)
 	legacyCatalogRequest.Header.Set("Authorization", "Bearer sk-h3routermember")
 	legacyCatalogRequest.Header.Set(service.MediaGenerationBatchClientVersionHeader, "1")
@@ -496,8 +706,13 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	require.Equal(t, 200, originalOperation.Code, originalOperation.Body.String())
 	assert.Contains(t, originalOperation.Body.String(), taskID)
 	assert.EqualValues(t, 1, invokes.Load())
-	assert.EqualValues(t, 1, polls.Load())
-	assert.EqualValues(t, 2, estimates.Load(), "admin validation/publish does not quote or invoke75models")
+	assert.EqualValues(t, 2, polls.Load())
+	assert.EqualValues(t, 6, estimates.Load(), "only three explicit cases quote; admin/rejected cache/accepted reads do not")
+	assert.EqualValues(t, 3, dryRuns.Load())
+	assert.EqualValues(t, 3, balances.Load())
+	var finalTaskCount int64
+	require.NoError(t, f.db.Model(&model.Task{}).Where("user_id = ?", 792).Count(&finalTaskCount).Error)
+	assert.EqualValues(t, 1, finalTaskCount)
 	require.NoError(t, f.db.Where("user_id = ?", 792).Find(&funding).Error)
 	assert.Equal(t, fundingBefore, service.MediaGenerationDigest(funding))
 	walletFinal, tokenFinal = mediaGenerationMemberBalance(t, f)
@@ -506,7 +721,7 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	profitAfterCandidate, err := model.GetModelProfits(t.Context(), model.ModelProfitFilter{Start: time.Now().Add(-time.Minute).Unix(), End: time.Now().Add(time.Minute).Unix(), ModelName: contract.ID})
 	require.NoError(t, err)
 	require.NotNil(t, profitAfterCandidate.Summary.UpstreamCostCNY)
-	assert.InDelta(t, 7.2, *profitAfterCandidate.Summary.UpstreamCostCNY, 0.000001, "new candidate costs cannot overwrite the original measured supplier bill")
+	assert.InDelta(t, 7.3, *profitAfterCandidate.Summary.UpstreamCostCNY, 0.000001, "new candidate costs cannot overwrite the original measured supplier bill")
 }
 
 func TestMediaGenerationV2UploadOwnsBodyLimitAndEncoding(t *testing.T) {
@@ -2649,4 +2864,339 @@ func mediaGenerationMemberBalance(t *testing.T, f *h3RouterFixture) (int, int) {
 	require.NoError(t, f.db.First(&user, 792).Error)
 	require.NoError(t, f.db.First(&token, 792).Error)
 	return user.Quota, token.RemainQuota
+}
+
+// This explicitly opted-in06fc recording imports reviewed definitions unchanged
+// into a new synthetic SQLite environment. Producer envelopes are never reused
+// as controller responses, and no generation or task submission is made.
+func TestMediaGenerationV2Current06fcReviewedCatalogController(t *testing.T) {
+	input, output := os.Getenv("YC_06FC_CURRENT_CATALOG_INPUT"), os.Getenv("YC_06FC_CURRENT_CATALOG_OUTPUT")
+	if input == "" && output == "" {
+		t.Skip("requires explicit new06fc reviewed input and unused controller recording directory")
+	}
+	require.True(t, filepath.IsAbs(input) && filepath.IsAbs(output))
+	require.True(t, strings.HasSuffix(filepath.Dir(output), "/yunshu-release-20261130/review-config-r01"))
+	runNumber, parseErr := strconv.Atoi(strings.TrimPrefix(filepath.Base(output), "controller-r"))
+	require.NoError(t, parseErr)
+	require.True(t, len(filepath.Base(output)) == len("controller-r01") && runNumber >= 1 && runNumber <= 99)
+	info, err := os.Stat(input)
+	require.NoError(t, err)
+	require.LessOrEqual(t, info.Size(), int64(8<<20))
+	raw, err := os.ReadFile(input)
+	require.NoError(t, err)
+	const inputSHA = "6c1d471afd244bdf6cb89b00d45795d818d6169d4c3ba2e885a5038f21853bb7"
+	require.Equal(t, inputSHA, fmt.Sprintf("%x", sha256.Sum256(raw)))
+	var reviewed struct {
+		RequestID           string                     `json:"request_id"`
+		ReviewOnly          bool                       `json:"review_only"`
+		CanApply            bool                       `json:"can_apply"`
+		PaidSubmissions     int                        `json:"new_paid_submissions"`
+		ProductionMutations int                        `json:"production_mutations"`
+		Definitions         []model.ModelConfiguration `json:"definitions"`
+	}
+	require.NoError(t, common.Unmarshal(raw, &reviewed))
+	require.Equal(t, "06fc4894-1bfa-4f99-94ad-0dcf2d11f1ee", reviewed.RequestID)
+	require.True(t, reviewed.ReviewOnly)
+	require.False(t, reviewed.CanApply)
+	require.Zero(t, reviewed.PaidSubmissions)
+	require.Zero(t, reviewed.ProductionMutations)
+	require.Len(t, reviewed.Definitions, 75)
+	require.Empty(t, os.Getenv("TEST_H3_SQL_DSN"), "this new catalog recording uses only its own default SQLite")
+	require.Empty(t, os.Getenv("TEST_H3_LOG_SQL_DSN"))
+	require.NoError(t, os.Mkdir(output, 0700), "never overwrite an earlier recording")
+	writeEvidence := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(output, name)
+		file, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		require.NoError(t, e)
+		_, e = file.Write(data)
+		require.NoError(t, e)
+		require.NoError(t, file.Sync())
+		require.NoError(t, file.Close())
+		return fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	f := newH3RouterFixture(t, 0)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	t.Setenv("MEDIA_ASSET_STORAGE_DIR", t.TempDir())
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(50<<20))
+	oldFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() { operation_setting.USDExchangeRate = oldFX })
+	f.engine = gin.New()
+	f.engine.Use(middleware.RequestId())
+	SetRouter(f.engine, WebAssets{})
+	source, err := plugins.Source("ycapi")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	require.Equal(t, "1.0.6", plugin.Meta.Version)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	var outbound atomic.Int64
+	var syntheticQuoteHTTP func(*http.Request) (*http.Response, error)
+	deny := imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		outbound.Add(1)
+		if syntheticQuoteHTTP != nil {
+			return syntheticQuoteHTTP(r)
+		}
+		return nil, fmt.Errorf("new06fc catalog fixture denies every supplier request")
+	})
+	clients := map[*http.Client]http.RoundTripper{}
+	for _, client := range []*http.Client{service.GetHttpClient(), service.GetSSRFProtectedHTTPClient(), http.DefaultClient} {
+		if _, exists := clients[client]; !exists {
+			clients[client] = client.Transport
+			client.Transport = deny
+		}
+	}
+	oldDefaultTransport := http.DefaultTransport
+	http.DefaultTransport = deny
+	t.Cleanup(func() {
+		for client, transport := range clients {
+			client.Transport = transport
+		}
+		http.DefaultTransport = oldDefaultTransport
+	})
+	names, expected, legacy := []string{}, map[string]string{}, map[string]bool{}
+	for _, def := range reviewed.Definitions {
+		require.NotContains(t, expected, def.ModelName)
+		require.NotNil(t, def.MediaExecution)
+		require.NotNil(t, def.MediaExecution.PriceExamples)
+		require.NotNil(t, def.MediaExecution.PriceExamples.CostConversion)
+		require.Equal(t, "7.2", def.MediaExecution.PriceExamples.CostConversion.PerUSD)
+		require.Equal(t, "7.3", def.MediaExecution.PriceExamples.CostConversion.CNYPerUSD)
+		for _, route := range def.Routes {
+			require.Equal(t, 46, route.ChannelID)
+			require.Contains(t, []string{"default", "product"}, route.Group)
+		}
+		names = append(names, def.ModelName)
+		expected[def.ModelName] = service.MediaGenerationDigest(def)
+		if def.MediaExecution.LegacyPolicy == "preserve" {
+			legacy[def.ModelName] = true
+		}
+	}
+	require.Len(t, legacy, 16)
+	base := "https://ycapi.token6688.com"
+	channel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Key: "placeholder06fc-catalog-only-no-vendor-access", Name: "New06fc synthetic controller catalog only", Models: strings.Join(names, ","), Group: "default,product", Status: common.ChannelStatusEnabled, BaseURL: &base}
+	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
+	require.NoError(t, channel.Insert())
+	model.InitChannelCache()
+	var revision string
+	for _, def := range reviewed.Definitions {
+		current, e := model.GetModelConfigurationSnapshot(def.ModelName)
+		require.NoError(t, e)
+		require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, def), def.ModelName)
+		saved, e := model.GetModelConfigurationSnapshot(def.ModelName)
+		require.NoError(t, e)
+		require.NotNil(t, saved.Entries[0].Draft)
+		require.Equal(t, expected[def.ModelName], service.MediaGenerationDigest(saved.Entries[0].Draft.Definition), "normal draft preserves the actual reviewed definition unchanged: %s", def.ModelName)
+		revision = saved.Revision
+	}
+	require.NoError(t, model.PublishModelConfigurations(revision, names, ""))
+	records, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	require.Len(t, records, 75)
+	for name, record := range records {
+		require.Equal(t, expected[name], service.MediaGenerationDigest(record.Definition), name)
+	}
+	model.RefreshPricing()
+	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	recordings := []map[string]any{}
+	get := func(name, path, pricingVersion, batchVersion string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer sk-h3routermember")
+		req.Header.Set("X-Yunshu-Media-Pricing-Version", pricingVersion)
+		req.Header.Set(service.MediaGenerationBatchClientVersionHeader, batchVersion)
+		response := httptest.NewRecorder()
+		f.engine.ServeHTTP(response, req)
+		sha := writeEvidence(name+".response.raw.json", response.Body.Bytes())
+		recordings = append(recordings, map[string]any{"method": "GET", "path": path, "request_headers": map[string]string{"X-Yunshu-Media-Pricing-Version": pricingVersion, service.MediaGenerationBatchClientVersionHeader: batchVersion}, "status": response.Code, "body_file": name + ".response.raw.json", "body_sha256": sha, "body_bytes": response.Body.Len(), "response_headers": map[string]string{"Content-Type": response.Header().Get("Content-Type"), "Cache-Control": response.Header().Get("Cache-Control"), common.RequestIdKey: response.Header().Get(common.RequestIdKey)}})
+		require.Equal(t, 200, response.Code, response.Body.String())
+		var body map[string]any
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+		require.Equal(t, true, body["success"])
+		return body
+	}
+	pricing := get("API-PRICING", "/api/pricing", "2", "2")
+	v1 := get("MEDIA-V2-MODELS-P1-B1", "/v1/media-v2/models", "1", "1")
+	v2 := get("MEDIA-V2-MODELS-P2-B2", "/v1/media-v2/models", "2", "2")
+	require.Zero(t, outbound.Load(), "all three controller catalog reads must be pure; no supplier IO")
+	versions := map[string]string{}
+	kinds, priceCount := map[string]int{}, 0
+	for _, item := range v2["data"].(map[string]any)["models"].([]any) {
+		m := item.(map[string]any)
+		id := m["id"].(string)
+		require.Contains(t, expected, id)
+		require.NotContains(t, versions, id)
+		versions[id] = m["model_version"].(string)
+		require.NotEmpty(t, versions[id])
+		kinds[m["kind"].(string)]++
+		rows := m["pricing"].(map[string]any)["specification_rows"].([]any)
+		require.NotEmpty(t, rows, id)
+		priceCount++
+		for _, value := range rows {
+			row := value.(map[string]any)
+			for _, key := range []string{"unit_price_cny", "total_cny"} {
+				amount, e := strconv.ParseFloat(row[key].(string), 64)
+				require.NoError(t, e, id+"."+key)
+				require.Greater(t, amount, float64(0), id+"."+key)
+			}
+		}
+	}
+	require.Len(t, versions, 75)
+	require.Equal(t, map[string]int{"image": 31, "video": 44}, kinds)
+	require.Equal(t, 75, priceCount)
+	oldModels := v1["data"].(map[string]any)["models"].([]any)
+	require.Len(t, oldModels, 75)
+	for _, item := range oldModels {
+		m := item.(map[string]any)
+		id := m["id"].(string)
+		require.Equal(t, versions[id], m["model_version"], id)
+		rows, _ := m["pricing"].(map[string]any)["specification_rows"].([]any)
+		for _, value := range rows {
+			row := value.(map[string]any)
+			require.Contains(t, []string{"per_video", "per_second"}, row["billing_unit"])
+			require.NotContains(t, row, "material_quantities")
+		}
+	}
+	pricingRows := pricing["data"].([]any)
+	require.Len(t, pricingRows, len(legacy), "normal pricing retains only the16 preserved legacy cards in this75-only synthetic DB")
+	for _, value := range pricingRows {
+		row := value.(map[string]any)
+		name := row["model_name"].(string)
+		require.True(t, legacy[name], name)
+		require.Equal(t, versions[name], row["model_config_version"], "same DB native/legacy catalogs share the actual execution version: %s", name)
+	}
+	privateFields := map[string]bool{"cost_conversion": true, "per_usd": true, "cny_per_usd": true, "native_cost_cny_per_usd": true, "balance_evidence_sha256": true, "vendor_cost": true, "vendorCost": true, "maximum_credits": true, "required_freeze_rmb": true, "strict_margin": true, "cost_cny": true}
+	var checkPrivate func(any)
+	checkPrivate = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, child := range value {
+				require.False(t, privateFields[key], "private supplier cost field leaked: %s", key)
+				checkPrivate(child)
+			}
+		case []any:
+			for _, child := range value {
+				checkPrivate(child)
+			}
+		}
+	}
+	for _, body := range []map[string]any{pricing, v1, v2} {
+		checkPrivate(body)
+	}
+	// This negative probe is explicitly synthetic. Only its pinned estimate is
+	// reused from the current free evidence. The dry-run shape and missing rate
+	// are local injections, never claims of a real supplier dry-run response.
+	catalogOutbound := outbound.Load()
+	estimatePath := filepath.Join(filepath.Dir(input), "DERIVED-ESTIMATES-75.json")
+	estimateRaw, err := os.ReadFile(estimatePath)
+	require.NoError(t, err)
+	const estimateSHA = "6dc0a581166b1905ad7b1b5c254558b765377551e6c7ac2b216f37abe6f8ac35"
+	require.Equal(t, estimateSHA, fmt.Sprintf("%x", sha256.Sum256(estimateRaw)))
+	var estimates struct {
+		Results []struct {
+			Model    string         `json:"model"`
+			Estimate map[string]any `json:"estimate"`
+		} `json:"results"`
+	}
+	require.NoError(t, common.Unmarshal(estimateRaw, &estimates))
+	var wanEstimate map[string]any
+	for _, row := range estimates.Results {
+		if row.Model == "wan-3-0" {
+			wanEstimate = row.Estimate
+		}
+	}
+	require.NotNil(t, wanEstimate)
+	var wanDefinition model.ModelConfiguration
+	for _, def := range reviewed.Definitions {
+		if def.ModelName == "ycapi-wan-3-0" {
+			wanDefinition = def
+		}
+	}
+	require.NotNil(t, wanDefinition.MediaExecution)
+	lane := wanDefinition.MediaExecution.PriceExamples.LaneID
+	quoteParameters := maps.Clone(wanDefinition.MediaExecution.PriceExamples.Rows[0].Parameters)
+	quoteParameters["prompt"] = "New06fc synthetic free-quote refusal only; a quiet mountain landscape."
+	var estimateCalls, dryRunCalls, balanceCalls, unexpectedCalls int
+	syntheticQuoteHTTP = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme != "https" || r.URL.Host != "ycapi.token6688.com" {
+			unexpectedCalls++
+			return nil, fmt.Errorf("synthetic quote blocks every unreviewed host")
+		}
+		var body map[string]any
+		switch r.URL.Path {
+		case "/v1/pricing-estimate":
+			estimateCalls++
+			var request map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &request))
+			require.Equal(t, "wan-3-0", request["model"])
+			if pinned, exists := request["pinned_lane_id"]; exists {
+				require.Equal(t, lane, pinned)
+			}
+			for key, selected := range wanDefinition.MediaExecution.PriceExamples.Rows[0].Parameters {
+				require.Equal(t, selected, request["params"].(map[string]any)[key], key)
+			}
+			body = wanEstimate // Pinned evidence is a synthetic scheduler-head input too.
+		case "/api/v1/model-runtime/dry-run":
+			dryRunCalls++
+			var request map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &request))
+			require.Equal(t, lane, request["lane_id"])
+			body = map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": lane, "modality": "video", "wire": map[string]any{"channel_id": lane, "method": "POST", "body": request["params"]}}
+		case "/v1/skills/balance":
+			balanceCalls++
+			body = map[string]any{"credits": map[string]any{"unit": "CREDIT"}}
+		default:
+			unexpectedCalls++
+			return nil, fmt.Errorf("synthetic quote forbids submit and every other endpoint")
+		}
+		encoded, e := common.Marshal(body)
+		require.NoError(t, e)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(encoded)), Request: r}, nil
+	}
+	quoteRequest := service.MediaGenerationRequest{ClientOperationID: uuid.NewString(), Model: "ycapi-wan-3-0", ModelVersion: versions["ycapi-wan-3-0"], Intent: ycapi.MediaIntentText, Parameters: quoteParameters, Assets: map[string][]string{}}
+	quoteRaw, err := common.Marshal(quoteRequest)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/v1/media-v2/quotes", bytes.NewReader(quoteRaw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer sk-h3routermember")
+	req.Header.Set("X-Yunshu-Media-Pricing-Version", "2")
+	req.Header.Set(service.MediaGenerationBatchClientVersionHeader, "2")
+	quoteResponse := httptest.NewRecorder()
+	f.engine.ServeHTTP(quoteResponse, req)
+	quoteResponseSHA := writeEvidence("PRICE-ERROR-R02.response.raw.json", quoteResponse.Body.Bytes())
+	require.Equal(t, 422, quoteResponse.Code, quoteResponse.Body.String())
+	var quoteError map[string]any
+	require.NoError(t, common.Unmarshal(quoteResponse.Body.Bytes(), &quoteError))
+	require.Equal(t, false, quoteError["success"])
+	require.Equal(t, "price_policy_unavailable", quoteError["error"].(map[string]any)["code"])
+	require.Equal(t, "当前模型价格暂不可用，请联系管理员。", quoteError["error"].(map[string]any)["message"])
+	require.NotEmpty(t, quoteError["request_id"])
+	for _, field := range []string{"retryable", "task_accepted", "upstream_called", "rejected_before_billing"} {
+		require.NotContains(t, quoteError, field)
+	}
+	require.Equal(t, 2, estimateCalls)
+	require.Equal(t, 1, dryRunCalls)
+	require.Equal(t, 1, balanceCalls)
+	require.Zero(t, unexpectedCalls)
+	require.EqualValues(t, 4, outbound.Load()-catalogOutbound)
+	checkPrivate(quoteError)
+	for _, table := range []any{&model.Task{}, &model.WalletFundingRequest{}, &model.MediaGenerationQuote{}} {
+		var count int64
+		require.NoError(t, f.db.Model(table).Count(&count).Error)
+		require.Zero(t, count)
+	}
+	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
+	require.Equal(t, walletBefore, walletAfter)
+	require.Equal(t, tokenBefore, tokenAfter)
+	quoteProof := map[string]any{"schema_version": 1, "scope_id": reviewed.RequestID, "classification": "ACTUAL_GO_CONTROLLER_422_FROM_EXPLICIT_SYNTHETIC_FREE_SUPPLIER_RESPONSES_NOT_REAL_DRY_RUN", "method": "POST", "path": "/v1/media-v2/quotes", "request_body": quoteRequest, "request_body_sha256": fmt.Sprintf("%x", sha256.Sum256(quoteRaw)), "status": quoteResponse.Code, "response_body_file": "PRICE-ERROR-R02.response.raw.json", "response_body_sha256": quoteResponseSHA, "response_body": quoteResponse.Body.String(), "pinned_estimate_evidence_file_sha256": estimateSHA, "dry_run": "synthetic exact local shape; not a real supplier response", "balance": "synthetic CREDIT with per_usd deliberately absent", "estimates": estimateCalls, "dry_runs": dryRunCalls, "balance_reads": balanceCalls, "unexpected_http": unexpectedCalls, "actual_supplier_network_requests": 0, "invoke_posts": 0, "new_tasks": 0, "new_funding_requests": 0}
+	quoteProofRaw, err := common.Marshal(quoteProof)
+	require.NoError(t, err)
+	writeEvidence("PRICE-ERROR-R02.json", append(quoteProofRaw, '\n'))
+	manifest := map[string]any{"schema_version": 1, "scope_id": reviewed.RequestID, "classification": "ACTUAL_GO_CONTROLLER_RESPONSES_IN_NEW_SYNTHETIC_SQLITE_NOT_LIVE_NOT_GENERATION", "input_file_sha256": inputSHA, "definitions_imported_unchanged": 75, "plugin_version": plugin.Meta.Version, "assembled_plugin_source_sha256": plugin.SourceHash, "recordings": recordings, "native_models": len(versions), "native_kinds": kinds, "native_v2_priced": priceCount, "legacy_pricing_rows": len(pricingRows), "same_DB_model_versions_match": true, "catalog_supplier_outbound_attempts": catalogOutbound, "synthetic_free_http_interceptions": outbound.Load() - catalogOutbound, "actual_supplier_network_requests": 0, "new_tasks": 0, "new_funding_requests": 0, "new_quotes": 0, "wallet_token_unchanged": true, "free_quote_422_probe": "PRICE-ERROR-R02.json: actual controller result from explicit synthetic dry-run/missing-balance responses; never a real supplier dry-run claim", "producer_embedded_envelopes_not_used_as_controller_bodies": true}
+	encoded, err := common.Marshal(manifest)
+	require.NoError(t, err)
+	writeEvidence("CONTROLLER-RECORDINGS-R01.json", append(encoded, '\n'))
+	t.Logf("new06fc actual controller catalog75 image31/video44 priced75 legacy%d outbound%d", len(pricingRows), catalogOutbound)
 }

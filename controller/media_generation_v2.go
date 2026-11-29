@@ -36,6 +36,12 @@ func mediaV2Success(c *gin.Context, data any) {
 func mediaV2Error(c *gin.Context, err error) {
 	status, code, message := http.StatusUnprocessableEntity, "invalid_parameters", "所选参数或参考素材不可用，请保留原任务后调整。"
 	switch {
+	case errors.Is(err, service.ErrMediaPricePolicyUnavailable):
+		if c.Request != nil && c.Request.Method == http.MethodPost && c.FullPath() == "/v1/media-v2/quotes" {
+			status, code, message = 422, "price_policy_unavailable", "当前模型价格暂不可用，请联系管理员。"
+		} else {
+			status, code, message = 409, "quote_changed", "模型或价格已更新，请按原操作重新确认；不会自动再次生成。"
+		}
 	case errors.Is(err, service.ErrMediaBatchClientUnsupported):
 		status, code, message = 422, "media_batch_client_unsupported", "当前客户端不支持完整接收多产物，请更新客户端后重新确认，未发送生成请求。"
 	case errors.Is(err, service.ErrMediaGenerationUploadCapacity):
@@ -304,7 +310,7 @@ func selectMediaV2Channel(c *gin.Context, name string, quote *model.MediaGenerat
 		common.SetContextKey(c, constant.ContextKeyChannelKey, matched)
 	}
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, name) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, name) {
 		return errors.New("model_not_available")
 	}
 	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Plugin: plugin, Generation: jsplugin.DefaultRegistry.Generation()})

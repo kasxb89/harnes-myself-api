@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/shopspring/decimal"
 )
 
 // ModelMediaExecutionConfiguration adds a qualified native execution binding to
@@ -36,14 +37,40 @@ type ModelMediaExecutionConfiguration struct {
 // Price examples retain private free-quote facts, never a second retail amount.
 // Catalogs evaluate the current expression and publish only its retail result.
 type ModelMediaPriceExamples struct {
-	SchemaVersion       int                      `json:"schema_version"`
-	LaneID              string                   `json:"lane_id,omitempty"`
-	ContractSHA256      string                   `json:"contract_sha256,omitempty"`
-	QualificationSHA256 string                   `json:"qualification_sha256,omitempty"`
-	ExpressionSHA256    string                   `json:"expression_sha256,omitempty"`
-	MetadataSHA256      string                   `json:"metadata_sha256,omitempty"`
-	CheckedAt           string                   `json:"checked_at,omitempty"`
-	Rows                []ModelMediaPriceExample `json:"rows"`
+	SchemaVersion       int                            `json:"schema_version"`
+	LaneID              string                         `json:"lane_id,omitempty"`
+	ContractSHA256      string                         `json:"contract_sha256,omitempty"`
+	QualificationSHA256 string                         `json:"qualification_sha256,omitempty"`
+	ExpressionSHA256    string                         `json:"expression_sha256,omitempty"`
+	MetadataSHA256      string                         `json:"metadata_sha256,omitempty"`
+	CheckedAt           string                         `json:"checked_at,omitempty"`
+	CostConversion      *ModelMediaPriceCostConversion `json:"cost_conversion,omitempty"`
+	Rows                []ModelMediaPriceExample       `json:"rows"`
+}
+
+// ModelMediaPriceCostConversion is private procurement evidence. Supplier
+// CREDIT and platform CNY have independent rates against USD.
+type ModelMediaPriceCostConversion struct {
+	SchemaVersion         int    `json:"schema_version"`
+	Unit                  string `json:"unit"`
+	PerUSD                string `json:"per_usd"`
+	CNYPerUSD             string `json:"cny_per_usd"`
+	BalanceEvidenceSHA256 string `json:"balance_evidence_sha256"`
+}
+
+func ValidateModelMediaPriceCostConversion(conversion *ModelMediaPriceCostConversion) error {
+	if conversion == nil {
+		return nil // Older evidence remains a valid stored document, not CNY proof.
+	}
+	if conversion.SchemaVersion != 1 || conversion.Unit != "CREDIT" || !mediaGenerationQuoteMoney.MatchString(conversion.PerUSD) || !mediaGenerationQuoteMoney.MatchString(conversion.CNYPerUSD) || !mediaGenerationQuoteDigest.MatchString(conversion.BalanceEvidenceSHA256) {
+		return errors.New("Media price examples require a complete frozen supplier-credit and CNY conversion")
+	}
+	rate, rateErr := decimal.NewFromString(conversion.PerUSD)
+	fx, fxErr := decimal.NewFromString(conversion.CNYPerUSD)
+	if rateErr != nil || fxErr != nil || !rate.IsPositive() || !fx.IsPositive() || rate.GreaterThan(decimal.NewFromInt(math.MaxInt32)) {
+		return errors.New("Media price example conversions must contain positive bounded rates")
+	}
+	return nil
 }
 
 type ModelMediaPriceExample struct {
@@ -64,6 +91,9 @@ func validateModelMediaPriceExamples(p *ModelMediaPriceExamples) error {
 	raw, err := common.Marshal(p)
 	if err != nil || len(raw) > 32<<10 || p.SchemaVersion != 1 || len(p.Rows) > 32 {
 		return errors.New("Media price examples require a supported bounded evidence document")
+	}
+	if err := ValidateModelMediaPriceCostConversion(p.CostConversion); err != nil {
+		return err
 	}
 	if len(p.Rows) == 0 {
 		return nil // An explicit empty wrapper clears examples; omission preserves them.

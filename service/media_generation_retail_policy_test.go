@@ -1,9 +1,11 @@
 package service
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"math"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,8 +15,10 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,8 +53,8 @@ func TestMediaGenerationOfficialRateReferencesExactWanNoMaterialAggregate(t *tes
 			_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
 			require.NoError(t, err)
 			proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, nil, expression, decimal.NewFromInt(2000), retail, 1)
-			require.NoError(t, err, "a same-SKU official loss follows the verified aggregate meter for every supported duration/count")
-			assert.Equal(t, MediaGenerationDigest(policy), proof)
+			require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable, "official reference arithmetic cannot authorize a below-cost charge")
+			assert.Empty(t, proof)
 		}
 	}
 	params := map[string]any{"mode": "text-to-video", "duration": "5", "count": float64(1), "resolution": "480p", "aspect_ratio": "16:9"}
@@ -61,8 +65,9 @@ func TestMediaGenerationOfficialRateReferencesExactWanNoMaterialAggregate(t *tes
 	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
 	_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
 	require.NoError(t, err)
-	_, err = validateMediaGenerationRetailCost(def, contract, params, facts, nil, expression, decimal.NewFromInt(2), retail, 1)
-	require.NoError(t, err, "the new reviewed rate explicitly covers same-model scheduler selection")
+	proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, nil, expression, decimal.NewFromInt(2), retail, 1)
+	require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable, "a scheduler does not grant an official below-cost exception")
+	assert.Empty(t, proof)
 	for _, change := range []func(map[string]any, map[string]any){
 		func(p, _ map[string]any) { p["quality"] = "unreviewed-premium-SKU" },
 		func(p, _ map[string]any) { p["images"] = []string{"asset:original"} },
@@ -138,18 +143,17 @@ func TestMediaGenerationReviewedOfficialSpecificationExcludesOnlyProcurementAmou
 	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
 	_, retail, _, err := mediaGenerationRetail(expression, facts, 1)
 	require.NoError(t, err)
+	reviewedSHA := policy.Rules[0].SpecificationSHA256
 	for _, cost := range []string{"0.3", "1", "9"} {
 		facts["vendor_credits"] = decimal.RequireFromString(cost).InexactFloat64()
-		proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expression, decimal.RequireFromString(cost), retail, 1)
-		require.NoError(t, err, "the reviewed official user price remains valid even if procurement cost changes")
-		assert.Equal(t, MediaGenerationDigest(policy), proof)
+		assert.Equal(t, reviewedSHA, MediaGenerationReviewedOfficialSpecificationSHA(contract, params, facts, metadata), "procurement changes do not alter the public selection reference")
 	}
+	proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expression, decimal.RequireFromString("9"), retail, 1)
+	require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable, "a stable official reference cannot authorize a loss")
+	assert.Empty(t, proof)
 	changed := maps.Clone(facts)
 	changed["input_image_count"] = float64(2)
-	_, err = validateMediaGenerationRetailCost(def, contract, params, changed, metadata, expression, decimal.RequireFromString("9"), retail, 1)
-	require.Error(t, err, "reference quantities cannot borrow another official specification")
-	_, err = validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expression, decimal.RequireFromString("9"), retail, 0.5)
-	require.Error(t, err, "the official exception cannot enable an unapproved discounted/zero-ratio group")
+	assert.NotEqual(t, reviewedSHA, MediaGenerationReviewedOfficialSpecificationSHA(contract, params, changed, metadata), "reference quantities remain part of the public selection reference")
 }
 
 func TestMediaGenerationSchedulerCannotBorrowFixedOfficialEvidence(t *testing.T) {
@@ -243,7 +247,7 @@ func TestMediaGenerationReviewPlanPricingEvidenceAndMissingBaseline(t *testing.T
 	plan, err = PrepareMediaGenerationReviewPlan(input)
 	require.NoError(t, err)
 	assert.Equal(t, "verified_official", plan.Candidates[0].Rows[0].Decision)
-	assert.Equal(t, "0.5", plan.Candidates[0].Rows[0].RetailTotalCNY, "reviewed official below-cost total remains a proposal requiring exact execution evidence")
+	assert.Equal(t, "0.5", plan.Candidates[0].Rows[0].RetailTotalCNY, "reviewed official reference remains a review-only proposal, not authority to charge below cost")
 	for _, tc := range []struct {
 		name string
 		edit func(*MediaGenerationReviewInput)
@@ -330,80 +334,25 @@ func mediaRetailPolicyFixture(t *testing.T) (model.ModelConfiguration, ycapi.Med
 	return def, contract, params, facts, metadata, expr
 }
 
-func TestMediaGenerationRetailPolicyRequiresExactReviewedOfficialCap(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		modify func(*model.ModelConfiguration, map[string]any, map[string]any, *string)
-		ratio  float64
-		cost   string
-		allow  bool
-		proof  bool
-	}{
-		{name: "same specification knowingly capped below procurement", ratio: 1, cost: "0.3", allow: true, proof: true},
-		{name: "no policy cannot authorize a loss", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) { d.MediaExecution.RetailPolicy = nil }},
-		{name: "explicit disable restores the default guard", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.RetailPolicy = &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "disabled"}
-		}},
-		{name: "different resolution has no wildcard exception", ratio: 1, cost: "0.3", modify: func(_ *model.ModelConfiguration, p, _ map[string]any, _ *string) { p["resolution"] = "2K" }},
-		{name: "different count facts have no wildcard exception", ratio: 1, cost: "0.6", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ *string) { f["image_count"] = float64(2) }},
-		{name: "an unmetered native format still belongs to the specification", ratio: 1, cost: "0.3", modify: func(_ *model.ModelConfiguration, p, _ map[string]any, _ *string) { p["output_format"] = "png" }},
-		{name: "different actual provider expression cannot borrow evidence", ratio: 1, cost: "0.3", modify: func(_ *model.ModelConfiguration, _, _ map[string]any, e *string) { *e += " + 0" }},
-		{name: "changed draft expression invalidates old evidence", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, e *string) {
-			*e += " + 0"
-			d.Pricing["billing_setting.billing_expr"] = *e
-		}},
-		{name: "changed supplier lane invalidates old evidence", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.LaneID += ":changed"
-		}},
-		{name: "changed native contract invalidates old evidence", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.ContractSHA256 = strings.Repeat("c", 64)
-		}},
-		{name: "changed execution qualification invalidates old evidence", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.QualificationSHA256 = strings.Repeat("c", 64)
-		}},
-		{name: "another official model is not same-model evidence", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.RetailPolicy.Rules[0].OfficialModel = "another-model"
-		}},
-		{name: "below official is not the approved official cap", ratio: 1, cost: "0.4", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.RetailPolicy.Rules[0].OfficialTotalCNY = "0.3"
-		}},
-		{name: "group discount cannot authorize an extra loss", ratio: 0.5, cost: "0.3"},
-		{name: "a nonloss tariff needs no policy exception", ratio: 1, cost: "0.1", allow: true},
-		{name: "group markup retains original expression and rounding", ratio: 2, cost: "0.3", allow: true},
-		{name: "markup still below procurement uses only reviewed base cap", ratio: 1.1, cost: "0.4", allow: true, proof: true},
-		{name: "missing official evidence is not invented", ratio: 1, cost: "0.3", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.RetailPolicy.Rules[0].OfficialTotalCNY = ""
-		}},
-		{name: "oversized official amount cannot overflow into acceptance", ratio: 1, cost: "1000000000000000000", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ *string) {
-			d.MediaExecution.RetailPolicy.Rules[0].OfficialTotalCNY = "999999999999999999"
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			def, contract, params, facts, metadata, expr := mediaRetailPolicyFixture(t)
-			if tc.modify != nil {
-				tc.modify(&def, params, facts, &expr)
-			}
-			before, err := common.Marshal(def)
-			require.NoError(t, err)
-			_, retail, _, err := mediaGenerationRetail(expr, facts, tc.ratio)
-			require.NoError(t, err)
-			proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expr, decimal.RequireFromString(tc.cost), retail, tc.ratio)
-			if tc.allow {
-				require.NoError(t, err)
-				if tc.proof {
-					assert.Equal(t, MediaGenerationDigest(def.MediaExecution.RetailPolicy), proof)
-				} else {
-					assert.Empty(t, proof)
-				}
-			} else {
-				require.EqualError(t, err, "model_price_unavailable")
-				assert.Empty(t, proof)
-			}
-			after, err := common.Marshal(def)
-			require.NoError(t, err)
-			assert.Equal(t, string(before), string(after), "admission never rewrites prices, cost evidence, or execution configuration")
-		})
-	}
+func TestMediaGenerationRetailPolicyCannotOverrideStrictCostGuard(t *testing.T) {
+	def, contract, params, facts, metadata, expr := mediaRetailPolicyFixture(t)
+	before := MediaGenerationDigest([]any{def, params, facts, metadata})
+	_, retail, _, err := mediaGenerationRetail(expr, facts, 1)
+	require.NoError(t, err)
+	proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expr, decimal.RequireFromString("0.3"), retail, 1)
+	require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable, "exact official evidence cannot authorize a loss")
+	assert.Empty(t, proof)
+	_, err = validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expr, retail, retail, 1)
+	require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable, "equality is not a positive margin")
+	proof, err = validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expr, decimal.RequireFromString("0.1"), retail, 1)
+	require.NoError(t, err)
+	assert.Empty(t, proof, "a profitable tariff requires no official exception")
+	_, markup, _, err := mediaGenerationRetail(expr, facts, 2)
+	require.NoError(t, err)
+	proof, err = validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expr, decimal.RequireFromString("0.3"), markup, 2)
+	require.NoError(t, err, "a profitable group markup retains its original expression and rounding")
+	assert.Empty(t, proof)
+	assert.Equal(t, before, MediaGenerationDigest([]any{def, params, facts, metadata}), "admission never rewrites prices, cost evidence, execution configuration or measured assets")
 }
 
 func TestMediaGenerationRetailPolicyEvidenceValidationAndPrivateSpecification(t *testing.T) {
@@ -457,15 +406,8 @@ func TestMediaGenerationRetailPolicyEvidenceValidationAndPrivateSpecification(t 
 		changed["extra"] = "opaque supplier extension"
 		assert.Empty(t, MediaGenerationRetailSpecificationSHA(contract, changed, facts, changedMetadata), "unknown opaque controls cannot borrow a reviewed specification")
 	})
-	t.Run("missing or changed input measurements cannot authorize a loss", func(t *testing.T) {
-		def, contract, params, facts, metadata, expr := mediaRetailPolicyFixture(t)
-		_, retail, _, err := mediaGenerationRetail(expr, facts, 1)
-		require.NoError(t, err)
-		for _, measurements := range []map[string]ycapi.MediaAssetMetadata{nil, {"asset:synthetic-image": {Kind: "image", MIMEType: "image/png", Width: 1024, Height: 512}}} {
-			proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, measurements, expr, decimal.RequireFromString("0.3"), retail, 1)
-			require.EqualError(t, err, "model_price_unavailable")
-			assert.Empty(t, proof)
-		}
+	t.Run("reference measurements and order remain part of the specification", func(t *testing.T) {
+		_, contract, params, facts, metadata, _ := mediaRetailPolicyFixture(t)
 		second := metadata["asset:synthetic-image"]
 		second.Width = 1024
 		metadata["asset:second-image"] = second
@@ -507,108 +449,163 @@ func TestMediaGenerationRetailPolicyEvidenceValidationAndPrivateSpecification(t 
 	})
 }
 
-func TestMediaGenerationRetailPolicyPreservesExactLegacySingleVideoEvidence(t *testing.T) {
+func TestMediaGenerationRetailSpecificationKeepsLegacyAndAggregateFactsDistinct(t *testing.T) {
+	contract, ok := ycapi.LookupMediaContract("ycapi-seedance-2-5")
+	require.True(t, ok)
+	metadata := map[string]ycapi.MediaAssetMetadata{"asset:synthetic-image": {Kind: "image", MIMEType: "image/png", Width: 512, Height: 512, Bytes: 1234}}
+	params, err := ycapi.ValidateMediaContractParams(contract.ID, map[string]any{"mode": "first-frame", "prompt": "Synthetic blue cup", "duration": "5", "images": []string{"asset:synthetic-image"}}, metadata)
+	require.NoError(t, err)
+	legacyFacts := mediaGenerationUsage(contract, params, metadata, ycapi.MediaIntentFrames)
+	require.NotContains(t, legacyFacts, "output_count")
+	require.NotContains(t, legacyFacts, "total_output_seconds")
+	legacySHA := MediaGenerationRetailSpecificationSHA(contract, params, legacyFacts, metadata)
+	require.NotEmpty(t, legacySHA)
+	facts := maps.Clone(legacyFacts)
+	facts["output_count"], facts["total_output_seconds"] = float64(1), float64(0)
+	assert.NotEqual(t, legacySHA, MediaGenerationRetailSpecificationSHA(contract, params, facts, metadata), "public specification hashing keeps all current facts")
+	delete(facts, "output_count")
+	delete(facts, "total_output_seconds")
+	assert.Equal(t, legacySHA, MediaGenerationRetailSpecificationSHA(contract, params, facts, metadata), "unchanged legacy facts keep their original specification identity")
+}
+
+func TestMediaGenerationStrictMarginFrozenWholeOrderPolicy(t *testing.T) {
+	oldFX, oldQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQuota })
+	vendor := &MediaGenerationVendorCost{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", MaximumCredits: "2", QuoteSHA256: strings.Repeat("a", 64), BalanceRateSHA256: MediaGenerationDigest([]any{"CREDIT", "7.2"})}
 	for _, tc := range []struct {
-		name   string
-		allow  bool
-		modify func(*model.ModelConfiguration, map[string]any, map[string]any, map[string]ycapi.MediaAssetMetadata, *string)
+		name, expr, policy string
+		ratio              float64
 	}{
-		{name: "host aggregate defaults retain the original single video rule", allow: true},
-		{name: "current exact specification remains valid", allow: true, modify: func(d *model.ModelConfiguration, p, f map[string]any, m map[string]ycapi.MediaAssetMetadata, _ *string) {
-			c, _ := ycapi.LookupMediaContract(d.ModelName)
-			d.MediaExecution.RetailPolicy.Rules[0].SpecificationSHA256 = MediaGenerationRetailSpecificationSHA(c, p, f, m)
-		}},
-		{name: "an explicit disabled batch policy remains single", allow: true, modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			d.MediaExecution.BatchPolicy = &model.ModelMediaBatchPolicy{SchemaVersion: 1, Policy: "disabled"}
-		}},
-		{name: "changed resolution cannot borrow old evidence", modify: func(_ *model.ModelConfiguration, p, _ map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			p["resolution"] = "720p"
-		}},
-		{name: "changed measured image cannot borrow old evidence", modify: func(_ *model.ModelConfiguration, _, _ map[string]any, m map[string]ycapi.MediaAssetMetadata, _ *string) {
-			image := m["asset:synthetic-image"]
-			image.Width = 1024
-			m["asset:synthetic-image"] = image
-		}},
-		{name: "changed reference quantity stays bound", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			f["input_image_count"] = float64(2)
-		}},
-		{name: "all other facts remain bound", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			f["generate_audio"] = true
-		}},
-		{name: "unknown facts are not stripped", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			f["new_unreviewed_fact"] = true
-		}},
-		{name: "output count two cannot inherit a single rule", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			f["output_count"] = float64(2)
-		}},
-		{name: "native count two cannot inherit a single rule", modify: func(_ *model.ModelConfiguration, p, _ map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			p["count"] = float64(2)
-		}},
-		{name: "a known aggregate duration is not the host zero default", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			f["total_output_seconds"] = float64(5)
-		}},
-		{name: "missing only one aggregate fact is not the host pair", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			delete(f, "output_count")
-		}},
-		{name: "strings are not host numeric defaults", modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			f["output_count"] = "1"
-		}},
-		{name: "legacy facts without either new key still match directly", allow: true, modify: func(_ *model.ModelConfiguration, _, f map[string]any, _ map[string]ycapi.MediaAssetMetadata, _ *string) {
-			delete(f, "output_count")
-			delete(f, "total_output_seconds")
-		}},
-		{name: "the new aggregate seconds meter cannot inherit old evidence", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ map[string]ycapi.MediaAssetMetadata, e *string) {
-			*e += ` + u("total_output_seconds") * 0.01`
-			d.Pricing["billing_setting.billing_expr"] = *e
-			d.MediaExecution.RetailPolicy.ExpressionSHA256 = billingexpr.ExprHashString(*e)
-		}},
-		{name: "a new meter cannot inherit the old facts", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ map[string]ycapi.MediaAssetMetadata, e *string) {
-			*e = fmt.Sprintf(`tier("reviewed", u("output_count") * (0.2 / %g))`, operation_setting.USDExchangeRate)
-			d.Pricing["billing_setting.billing_expr"] = *e
-			d.MediaExecution.RetailPolicy.ExpressionSHA256 = billingexpr.ExprHashString(*e)
-		}},
-		{name: "an active qualified batch cannot inherit the old facts", modify: func(d *model.ModelConfiguration, _, _ map[string]any, _ map[string]ycapi.MediaAssetMetadata, e *string) {
-			*e = fmt.Sprintf(`tier("reviewed", u("output_count") * (0.2 / %g))`, operation_setting.USDExchangeRate)
-			d.Pricing["billing_setting.billing_expr"] = *e
-			d.MediaExecution.RetailPolicy.ExpressionSHA256 = billingexpr.ExprHashString(*e)
-			v := d.MediaExecution
-			v.BatchPolicy = &model.ModelMediaBatchPolicy{SchemaVersion: 1, Policy: "qualified_native_batch", MaxCount: 2, Meter: "output_count", Modes: []string{"first-frame"}, AdmissionUnit: "native_operation", DurationBasis: "unmetered", OutputContract: "ordered_unique_video_payloads_v1", ExpressionSHA256: billingexpr.ExprHashString(*e), LaneID: v.LaneID, ContractSHA256: v.ContractSHA256, QualificationSHA256: v.QualificationSHA256, EvidenceSHA256: strings.Repeat("c", 64), CheckedAt: "2026-11-27"}
-		}},
+		{"profitable fixed price unchanged", `tier("fixed", 0.5)`, "preserve", 1},
+		{"profitable 1.5 coefficient preserved", `tier("profit", u("vendor_credits") * 1.5 / 7.2)`, "preserve_with_margin", 1},
+		{"discounted loss replaced", `tier("discount", u("vendor_credits") * 1.5 / 7.2)`, "cost_plus20_margin", .5},
+		{"zero group cannot sell at zero", `tier("free", u("vendor_credits") * 1.5 / 7.2)`, "cost_plus20_margin", 0},
+		{"equality replaced", `tier("equal", u("vendor_credits") / 7.2)`, "cost_plus20_margin", 1},
+		{"crossing price selected before quote", `tier("cross", u("vendor_credits") * 2 / 7.2 - 0.1)`, "cost_plus20_margin", 1},
+		{"floating cancellation cannot prove profitability", `(tier("cancel", u("vendor_credits") * 1.5 / 7.2 + 1000000000000000)) - 1000000000000000`, "cost_plus20_margin", 1},
+		{"versioned profitable coefficient preserved", `v1:tier("profit", u("vendor_credits") * 1.5 / 7.2)`, "preserve_with_margin", 1},
+		{"negative constant addition cannot prove profitability", `tier("add_cancel", (u("vendor_credits") + 10000000000000000) + (-10000000000000000))`, "cost_plus20_margin", 1},
+		{"subnormal intermediate cannot prove profitability", `tier("underflow", u("vendor_credits") * 2 * 1e-323 / 1e-323)`, "cost_plus20_margin", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			contract, ok := ycapi.LookupMediaContract("ycapi-seedance-2-5")
-			require.True(t, ok)
-			metadata := map[string]ycapi.MediaAssetMetadata{"asset:synthetic-image": {Kind: "image", MIMEType: "image/png", Width: 512, Height: 512, Bytes: 1234}}
-			params, err := ycapi.ValidateMediaContractParams(contract.ID, map[string]any{"mode": "first-frame", "prompt": "Synthetic blue cup", "duration": "5", "images": []string{"asset:synthetic-image"}}, metadata)
+			facts := map[string]any{"spec": "media-v2", "vendor_credits": float64(2), "seconds": float64(30), "output_count": float64(50)}
+			policy, quota, retail, err := buildMediaGenerationStrictMargin(tc.expr, facts, tc.ratio, vendor)
 			require.NoError(t, err)
-			legacyFacts := mediaGenerationUsage(contract, params, metadata, ycapi.MediaIntentFrames)
-			require.NotContains(t, legacyFacts, "output_count")
-			require.NotContains(t, legacyFacts, "total_output_seconds")
-			expr := fmt.Sprintf(`tier("reviewed", u("seconds") * (0.04 / %g))`, operation_setting.USDExchangeRate)
-			execution := &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic:legacy", Intents: []string{"frames"}, QualificationSHA256: strings.Repeat("a", 64), ContractSHA256: MediaGenerationDigest(contract), CheckedAt: "2026-11-27"}
-			oldSHA := MediaGenerationRetailSpecificationSHA(contract, params, legacyFacts, metadata)
-			require.NotEmpty(t, oldSHA)
-			execution.RetailPolicy = &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "official_cap", ExpressionSHA256: billingexpr.ExprHashString(expr), LaneID: execution.LaneID, ContractSHA256: execution.ContractSHA256, QualificationSHA256: execution.QualificationSHA256, EvidenceSHA256: strings.Repeat("b", 64), CheckedAt: "2026-11-27", Rules: []model.ModelMediaRetailPolicyRule{{SpecificationSHA256: oldSHA, OfficialTotalCNY: "0.2", OfficialModel: contract.NativeID, SourceURL: "https://example.com/synthetic-official-prices"}}}
-			def := model.ModelConfiguration{ModelName: contract.ID, Kind: "video", MediaExecution: execution, Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expr}}
-			facts := maps.Clone(legacyFacts)
-			facts["output_count"], facts["total_output_seconds"] = float64(1), float64(0)
-			require.NotEqual(t, oldSHA, MediaGenerationRetailSpecificationSHA(contract, params, facts, metadata), "public specification hashing keeps all current facts")
-			if tc.modify != nil {
-				tc.modify(&def, params, facts, metadata, &expr)
+			assert.Equal(t, tc.policy, policy.Policy)
+			assert.True(t, mediaGenerationStrictMoney(quota, decimal.NewFromInt(2), vendor, policy))
+			if tc.policy == "preserve" {
+				assert.Equal(t, 250000, quota)
+				assert.Equal(t, tc.expr, policy.Expression)
+				assert.Equal(t, 0, policy.MinimumMarginQuota)
 			}
-			require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def), "negative cases must have otherwise valid evidence/configuration")
-			before := MediaGenerationDigest([]any{def, params, facts, metadata})
-			_, retail, _, err := mediaGenerationRetail(expr, facts, 1)
-			require.NoError(t, err)
-			proof, err := validateMediaGenerationRetailCost(def, contract, params, facts, metadata, expr, decimal.RequireFromString("0.3"), retail, 1)
-			if tc.allow {
+			if tc.policy == "preserve_with_margin" {
+				_, body := billingexpr.ParseExprVersion(tc.expr)
+				assert.Contains(t, policy.Expression, body)
+				assert.Equal(t, tc.ratio, policy.EffectiveGroupRatio)
+			}
+			if tc.policy == "cost_plus20_margin" {
+				assert.Equal(t, float64(1), policy.EffectiveGroupRatio)
+			}
+			frozen := MediaGenerationFrozen{Facts: facts, StrictMargin: policy, VendorCost: vendor, RetailPolicySHA256: MediaGenerationDigest(policy), CostCNY: decimal.NewFromInt(2).Mul(decimal.RequireFromString("7.3")).DivRound(decimal.RequireFromString("7.2"), 24).String()}
+			q := model.MediaGenerationQuote{CostCNY: frozen.CostCNY, Model: "ycapi-muse-video", ChannelID: 42, CredentialDigest: common.GenerateHMAC("media-v2-key:synthetic-key"), ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
+			require.NoError(t, validateMediaGenerationStrictQuote(&q, frozen, tc.expr))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set(mediaGenerationPrivateContextKey, mediaGenerationContext{q, frozen})
+			info := &relaycommon.RelayInfo{OriginModelName: q.Model, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: q.ChannelID, ApiKey: "synthetic-key"}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tc.expr, ExprHash: billingexpr.ExprHashString(tc.expr), GroupRatio: tc.ratio, QuotaPerUnit: common.QuotaPerUnit, TaskUsageBilling: true, UsageFacts: facts}}
+			require.NoError(t, ValidateMediaGenerationQuotedPrice(c, info))
+			assert.Equal(t, quota, info.PriceData.Quota)
+			for _, actual := range []float64{0, .00000001, .000002, .01, .49, .5, 1, 2} {
+				result, usage, err := EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, map[string]any{"vendor_credits": actual})
 				require.NoError(t, err)
-				assert.Equal(t, MediaGenerationDigest(def.MediaExecution.RetailPolicy), proof)
-			} else {
-				require.EqualError(t, err, "model_price_unavailable")
-				assert.Empty(t, proof)
+				assert.True(t, mediaGenerationStrictMoney(result.ActualQuotaAfterGroup, decimal.NewFromFloat(actual), vendor, policy), "actual credits %g", actual)
+				assert.LessOrEqual(t, result.ActualQuotaAfterGroup, quota, "completion never exceeds the original quote")
+				assert.Equal(t, float64(50), usage["output_count"])
+				assert.Equal(t, float64(30), usage["seconds"])
 			}
-			assert.Equal(t, before, MediaGenerationDigest([]any{def, params, facts, metadata}), "admission cannot rewrite old rules, prices, facts or measured assets")
+			changed := maps.Clone(facts)
+			changed["seconds"], changed["output_count"] = float64(900), float64(1)
+			if tc.policy == "cost_plus20_margin" {
+				other, _, err := mediaGenerationStrictPrice(policy, changed)
+				require.NoError(t, err)
+				assert.Equal(t, quota, other, "whole order money is never multiplied by seconds/count")
+			}
+		})
+	}
+}
+
+func TestMediaGenerationStrictMarginRejectsUnknownAndStaleQuotes(t *testing.T) {
+	oldFX, oldQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 9, 500000
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQuota })
+	expression := `tier("retail", u("vendor_credits") * 1.5 / 7.2)`
+	vendor := &MediaGenerationVendorCost{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", MaximumCredits: "2", QuoteSHA256: strings.Repeat("a", 64), BalanceRateSHA256: MediaGenerationDigest([]any{"CREDIT", "7.2"})}
+	facts := map[string]any{"spec": "media-v2", "vendor_credits": float64(2)}
+	policy, quota, retail, err := buildMediaGenerationStrictMargin(expression, facts, 1, vendor)
+	require.NoError(t, err)
+	// CREDIT=7.2/USD and platform CNY=9/USD deliberately differ.
+	assert.True(t, mediaGenerationStrictMoney(quota, decimal.NewFromInt(2), vendor, policy))
+	frozen := MediaGenerationFrozen{Facts: facts, VendorCost: vendor, StrictMargin: policy, RetailPolicySHA256: MediaGenerationDigest(policy), CostCNY: "2.5"}
+	q := &model.MediaGenerationQuote{CostCNY: frozen.CostCNY, ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
+	require.NoError(t, validateMediaGenerationStrictQuote(q, frozen, expression))
+	without := frozen
+	without.StrictMargin = nil
+	require.EqualError(t, validateMediaGenerationStrictQuote(q, without, expression), "quote_changed", "unaccepted old quotes require explicit repricing")
+	changed := *policy
+	changed.EffectiveGroupRatio = .5
+	bad := frozen
+	bad.StrictMargin = &changed
+	require.EqualError(t, validateMediaGenerationStrictQuote(q, bad, expression), "quote_changed", "stored policy cannot be weakened after quote")
+	operation_setting.USDExchangeRate = 8
+	require.EqualError(t, validateMediaGenerationStrictQuote(q, frozen, expression), "quote_changed", "current conversion changes require a fresh explicit quote")
+	operation_setting.USDExchangeRate = math.NaN()
+	require.EqualError(t, validateMediaGenerationStrictQuote(q, frozen, expression), "quote_changed", "unknown FX refuses without panic")
+	operation_setting.USDExchangeRate = 9
+	for _, change := range []func(*MediaGenerationVendorCost){
+		func(v *MediaGenerationVendorCost) { v.PerUSD = "" }, func(v *MediaGenerationVendorCost) { v.Unit = "CNY" }, func(v *MediaGenerationVendorCost) { v.MaximumCredits = "NaN" }, func(v *MediaGenerationVendorCost) { v.MaximumCredits = "2147483647" },
+	} {
+		v := *vendor
+		change(&v)
+		_, _, _, err := buildMediaGenerationStrictMargin(expression, facts, 1, &v)
+		require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable)
+	}
+	_, _, _, err = buildMediaGenerationStrictMargin(expression, facts, 1, nil)
+	require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable)
+}
+
+func TestMediaGenerationNativeTariffLogIsAdminOnly(t *testing.T) {
+	expression := `tier("strict_margin_v1", u("vendor_credits") * (1.2 / 7.2) + 0.000002)`
+	encoded := base64.StdEncoding.EncodeToString([]byte(expression))
+	for _, spec := range []string{"media-v2", "legacy-video"} {
+		t.Run(spec, func(t *testing.T) {
+			snapshot := &billingexpr.BillingSnapshot{ExprString: expression, UsageFacts: map[string]any{"spec": spec, "vendor_credits": float64(.5)}}
+			immediate := model.NewLogOther()
+			setTaskBillingExpression(immediate, snapshot)
+			setTaskUsageFacts(immediate, snapshot.UsageFacts)
+			task := &model.Task{PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{TieredSnapshot: snapshot}}}
+			polling := taskBillingOther(task)
+			for _, other := range []*model.LogOther{immediate, polling} {
+				var stored map[string]any
+				require.NoError(t, common.UnmarshalJsonStr(other.JSONString(), &stored), "exercise actual LogOther serialization")
+				if spec == "media-v2" {
+					assert.NotContains(t, stored, "expr_b64", "native private literals never enter the owner-visible top level")
+					admin, ok := stored["admin_info"].(map[string]any)
+					require.True(t, ok)
+					assert.Equal(t, encoded, admin["expr_b64"])
+					usage, ok := stored["usage_facts"].(map[string]any)
+					require.True(t, ok)
+					assert.NotContains(t, usage, "vendor_credits")
+					logs := []*model.Log{{Type: model.LogTypeConsume, Other: other.JSONString()}}
+					model.FormatAdminLogs(logs)
+					var projected map[string]any
+					require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &projected))
+					admin, ok = projected["admin_info"].(map[string]any)
+					require.True(t, ok)
+					assert.Equal(t, encoded, admin["expr_b64"], "administrator audit retains the exact applied tariff")
+				} else {
+					assert.Equal(t, encoded, stored["expr_b64"], "legacy task tariff visibility remains unchanged")
+				}
+			}
 		})
 	}
 }

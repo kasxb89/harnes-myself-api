@@ -804,10 +804,10 @@ func modelProfitTaskEvents(ctx context.Context, keys map[profitTaskKey]struct{},
 	return events, nil
 }
 
-// New native operations retain the supplier's integer micro-USD measurement
-// and the account conversion captured by their original quote. A current flat
-// legacy cost rule cannot price different native resolutions or input media.
-// Historical tasks without this private quote evidence keep their old rules.
+// New native operations retain the supplier's integer micro-USD measurement,
+// account-credit ceiling and frozen platform CNY conversion. Credit amounts
+// never become CNY amounts. Native tasks missing that evidence stay unknown;
+// only historical non-native tasks retain their legacy cost rules.
 func modelProfitNativeActualCost(task Task, modelName string) (float64, bool, bool) {
 	var state struct {
 		Native       bool   `json:"mediaGenerationV2"`
@@ -827,6 +827,9 @@ func modelProfitNativeActualCost(task Task, modelName string) (float64, bool, bo
 		} `json:"vendorBilling"`
 	}
 	if common.Unmarshal(task.PrivateData.PluginState, &state) != nil || !state.Native || state.VendorCost == nil {
+		if state.Native {
+			return 0, true, false
+		}
 		// A malformed new private state must not fall through to an unrelated
 		// historical tariff merely because its actual bill cannot be decoded.
 		if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
@@ -842,14 +845,20 @@ func modelProfitNativeActualCost(task Task, modelName string) (float64, bool, bo
 	if task.Status != TaskStatusSuccess || state.GatewayModel != modelName || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil || task.PrivateData.Execution.TaskPlugin.Key != "ycapi" || cost.SchemaVersion != 1 || cost.Unit != "CREDIT" || !mediaGenerationQuoteDigest.MatchString(cost.QuoteSHA256) || cost.BalanceRateSHA256 != modelConfigurationDigest([]any{"CREDIT", cost.PerUSD}) || bill == nil || bill.Status != "measured" || bill.Basis != "micro_usd_times_frozen_credits_per_usd" || bill.MicroUSD == nil || *bill.MicroUSD < 0 || *bill.MicroUSD > 9007199254740991 {
 		return 0, true, false
 	}
+	bc := task.PrivateData.BillingContext
+	if bc == nil || bc.TieredSnapshot == nil || !mediaGenerationQuoteMoney.MatchString(bc.TieredSnapshot.NativeCostCNYPerUSD) {
+		return 0, true, false
+	}
+	fx, fxErr := decimal.NewFromString(bc.TieredSnapshot.NativeCostCNYPerUSD)
 	rate, rateErr := decimal.NewFromString(cost.PerUSD)
 	maximum, maxErr := decimal.NewFromString(cost.Maximum)
-	if rateErr != nil || maxErr != nil || !rate.IsPositive() || !maximum.IsPositive() || rate.GreaterThan(decimal.NewFromInt(math.MaxInt32)) || maximum.GreaterThan(decimal.NewFromInt(math.MaxInt32)) {
+	if fxErr != nil || !fx.IsPositive() || rateErr != nil || maxErr != nil || !rate.IsPositive() || !maximum.IsPositive() || rate.GreaterThan(decimal.NewFromInt(math.MaxInt32)) || maximum.GreaterThan(decimal.NewFromInt(math.MaxInt32)) {
 		return 0, true, false
 	}
-	actual := decimal.NewFromInt(*bill.MicroUSD).Mul(rate).Div(decimal.NewFromInt(1000000))
-	if actual.GreaterThan(maximum) {
+	actualUSD := decimal.NewFromInt(*bill.MicroUSD).Div(decimal.NewFromInt(1000000))
+	actualCredits := actualUSD.Mul(rate)
+	if actualCredits.GreaterThan(maximum) {
 		return 0, true, false
 	}
-	return actual.InexactFloat64(), true, true
+	return actualUSD.Mul(fx).InexactFloat64(), true, true
 }

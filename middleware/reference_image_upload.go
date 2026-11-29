@@ -115,7 +115,7 @@ func PrepareReferenceImageUpload() gin.HandlerFunc {
 		binding, routed := generation.LookupDeclaredRoute(http.MethodPost, "/toapis/v1/images/generations")
 		if pluginKey == "ycapi" {
 			endpoint, found := generation.LookupEndpoint(http.MethodPost, "/v1/images/generations", upload.Model)
-			routed = found && plugin != nil && endpoint.Plugin == plugin && slices.Contains([]string{"1.0.3", "1.0.4", "1.0.5"}, plugin.Meta.Version)
+			routed = found && plugin != nil && endpoint.Plugin == plugin && slices.Contains([]string{"1.0.3", "1.0.4", "1.0.5", "1.0.6"}, plugin.Meta.Version)
 		} else {
 			routed = routed && binding.Plugin == plugin && binding.Route.Type == jsplugin.RouteTypeSubmit &&
 				(len(binding.Route.Models) == 0 || slices.Contains(binding.Route.Models, upload.Model))

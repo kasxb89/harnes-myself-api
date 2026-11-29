@@ -85,6 +85,9 @@ type BillingSnapshot struct {
 	ExprVersion               int            `json:"expr_version"`
 	TaskUsageBilling          bool           `json:"task_usage_billing,omitempty"`
 	UsageFacts                map[string]any `json:"usage_facts,omitempty"`
+	// NativeCostCNYPerUSD freezes the platform conversion for private native
+	// supplier-cost reporting. Missing historical evidence remains unknown.
+	NativeCostCNYPerUSD string `json:"native_cost_cny_per_usd,omitempty"`
 }
 
 // TieredResult holds everything needed after running tiered settlement.

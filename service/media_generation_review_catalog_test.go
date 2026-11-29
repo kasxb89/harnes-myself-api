@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -164,21 +165,27 @@ func TestMediaGenerationConfiguredPriceExamplesAreEvidenceBoundRetailOnly(t *tes
 	require.NoError(t, err)
 	plugin, err := jsplugin.DefaultRegistry.RegisterFactory(source, jsplugin.Options{Key: "ycapi"})
 	require.NoError(t, err)
-	originalFX := operation_setting.USDExchangeRate
-	operation_setting.USDExchangeRate = 7.3
-	t.Cleanup(func() { operation_setting.USDExchangeRate = originalFX })
+	originalFX, originalUnit := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = originalFX, originalUnit })
 	contract, ok := ycapi.LookupMediaContract("ycapi-gpt-image-2.6-flare")
 	require.True(t, ok)
 	params := map[string]any{"mode": "text-to-image", "resolution": "1K", "quality": "low", "aspect_ratio": "1:1", "count": float64(2), "output_format": "png"}
 	facts := mediaGenerationUsage(contract, params, nil, ycapi.MediaIntentText)
 	facts["vendor_credits"] = float64(2)
 	expression := `tier("retail", u("vendor_credits") * 1.2 / 7.3)`
-	def := model.ModelConfiguration{ModelName: contract.ID, Kind: contract.Kind,
+	def := model.ModelConfiguration{ModelName: contract.ID, Kind: contract.Kind, Enabled: true,
 		Pricing:        model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression},
 		MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic-price:only", Intents: []string{"text"}, QualificationSHA256: strings.Repeat("a", 64), ContractSHA256: MediaGenerationDigest(contract), CheckedAt: "2026-11-29", ParameterPolicy: "reviewed_contract"}}
 	schema, _ := plugin.Meta.UsageForModels(contract.ID)
 	def.MediaExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, LaneID: def.MediaExecution.LaneID, ContractSHA256: def.MediaExecution.ContractSHA256, QualificationSHA256: def.MediaExecution.QualificationSHA256, ExpressionSHA256: billingexpr.ExprHashString(expression), MetadataSHA256: MediaGenerationPriceExampleMetadataSHA(def, schema), CheckedAt: "2026-11-29",
 		Rows: []model.ModelMediaPriceExample{{ID: "synthetic-base", Parameters: params, UsageFacts: facts, BillingUnit: "per_image", Quantity: 2, QuoteRequestSHA256: strings.Repeat("b", 64), QuoteResponseSHA256: strings.Repeat("c", 64)}}}
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+	legacy, err := mediaGenerationSpecificationPricing(def, contract, expression, 1, true)
+	require.NoError(t, err)
+	assert.Nil(t, legacy, "old private credit examples stay valid but do not invent a static CNY price")
+	assert.Nil(t, MediaGenerationAdminPricebookQuote(model.PublishedModelConfiguration{Definition: def}, expression))
+	def.MediaExecution.PriceExamples.CostConversion = &model.ModelMediaPriceCostConversion{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", CNYPerUSD: "7.3", BalanceEvidenceSHA256: strings.Repeat("e", 64)}
 	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
 	v1, err := mediaGenerationSpecificationPricing(def, contract, expression, 1, false)
 	require.NoError(t, err)
@@ -188,13 +195,34 @@ func TestMediaGenerationConfiguredPriceExamplesAreEvidenceBoundRetailOnly(t *tes
 	require.NotNil(t, v2)
 	rows := v2["specification_rows"].([]map[string]any)
 	require.Len(t, rows, 1)
-	_, expected, _, err := mediaGenerationRetail(expression, facts, 1)
+	vendor := &MediaGenerationVendorCost{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", MaximumCredits: "2", QuoteSHA256: strings.Repeat("c", 64), BalanceRateSHA256: MediaGenerationDigest([]any{"CREDIT", "7.2"})}
+	_, _, expected, err := buildMediaGenerationStrictMargin(expression, facts, 1, vendor)
 	require.NoError(t, err)
-	assert.Equal(t, expected.String(), rows[0]["total_cny"], "the live tariff is the sole retail amount, charged once for both images")
+	assert.Equal(t, expected.String(), rows[0]["total_cny"], "static retail uses the same whole-order strict guard as live quotes")
 	assert.Equal(t, expected.Div(decimal.NewFromInt(2)).String(), rows[0]["unit_price_cny"])
+	admin := MediaGenerationAdminPricebookQuote(model.PublishedModelConfiguration{Definition: def}, expression)
+	require.NotNil(t, admin)
+	require.Len(t, admin.Prices, 1)
+	assert.InDelta(t, 2*7.3/7.2/2, admin.Prices[0].ProcurementCNY, 1e-12, "CREDIT is converted to CNY before dividing the whole order by quantity once")
+	require.NotNil(t, admin.Prices[0].RetailCNY)
+	assert.InDelta(t, expected.Div(decimal.NewFromInt(2)).InexactFloat64(), *admin.Prices[0].RetailCNY, 1e-12)
+	for _, ratio := range []float64{0, 0.01} {
+		guarded, err := mediaGenerationSpecificationPricing(def, contract, expression, ratio, true)
+		require.NoError(t, err)
+		require.NotNil(t, guarded)
+		_, _, total, err := buildMediaGenerationStrictMargin(expression, facts, ratio, vendor)
+		require.NoError(t, err)
+		assert.Equal(t, total.String(), guarded["specification_rows"].([]map[string]any)[0]["total_cny"], "a group discount cannot expose the pre-guard loss price")
+	}
+	operation_setting.USDExchangeRate = 9.1
+	staleFX, err := mediaGenerationSpecificationPricing(def, contract, expression, 1, true)
+	require.NoError(t, err)
+	assert.Nil(t, staleFX, "a current FX change requires a fresh quote, not silent reinterpretation of the old evidence")
+	assert.Nil(t, MediaGenerationAdminPricebookQuote(model.PublishedModelConfiguration{Definition: def}, expression))
+	operation_setting.USDExchangeRate = 7.3
 	public, err := common.Marshal(v2)
 	require.NoError(t, err)
-	for _, private := range []string{"vendor_credits", "usage_facts", "quote_request_sha256", strings.Repeat("b", 64), "@synthetic-price:only"} {
+	for _, private := range []string{"vendor_credits", "usage_facts", "quote_request_sha256", strings.Repeat("b", 64), "@synthetic-price:only", "cost_conversion", "per_usd", "cny_per_usd", "balance_evidence_sha256", strings.Repeat("e", 64)} {
 		assert.NotContains(t, string(public), private)
 	}
 	for _, mutate := range []func(*model.ModelMediaPriceExamples){
@@ -255,14 +283,33 @@ func TestMediaGenerationConfiguredPriceExamplesAreEvidenceBoundRetailOnly(t *tes
 		require.Error(t, model.ValidateModelMediaExecutionConfiguration(def))
 		def.MediaExecution.PriceExamples = prior
 	}
+	for _, change := range []func(*model.ModelMediaPriceCostConversion){
+		func(c *model.ModelMediaPriceCostConversion) { c.SchemaVersion = 2 },
+		func(c *model.ModelMediaPriceCostConversion) { c.Unit = "CNY" },
+		func(c *model.ModelMediaPriceCostConversion) { c.PerUSD = "" },
+		func(c *model.ModelMediaPriceCostConversion) { c.PerUSD = "0" },
+		func(c *model.ModelMediaPriceCostConversion) { c.CNYPerUSD = "-7.3" },
+		func(c *model.ModelMediaPriceCostConversion) { c.CNYPerUSD = "NaN" },
+		func(c *model.ModelMediaPriceCostConversion) { c.BalanceEvidenceSHA256 = "" },
+	} {
+		conversion := *def.MediaExecution.PriceExamples.CostConversion
+		change(&conversion)
+		prior := def.MediaExecution.PriceExamples.CostConversion
+		def.MediaExecution.PriceExamples.CostConversion = &conversion
+		require.Error(t, model.ValidateModelMediaExecutionConfiguration(def))
+		assert.Nil(t, mediaGenerationConfiguredPriceExamples(def, contract, expression, 1, true))
+		def.MediaExecution.PriceExamples.CostConversion = prior
+	}
 	def.MediaExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, Rows: []model.ModelMediaPriceExample{}}
 	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def), "an explicit empty wrapper is the normal clear operation")
 }
 
 func TestMediaGenerationConfiguredPriceExamplesKeepInstalledV1Grammar(t *testing.T) {
-	previousRegistry, previousFX := jsplugin.DefaultRegistry, operation_setting.USDExchangeRate
-	jsplugin.DefaultRegistry, operation_setting.USDExchangeRate = jsplugin.NewRegistry(), 7.3
-	t.Cleanup(func() { jsplugin.DefaultRegistry, operation_setting.USDExchangeRate = previousRegistry, previousFX })
+	previousRegistry, previousFX, previousUnit := jsplugin.DefaultRegistry, operation_setting.USDExchangeRate, common.QuotaPerUnit
+	jsplugin.DefaultRegistry, operation_setting.USDExchangeRate, common.QuotaPerUnit = jsplugin.NewRegistry(), 7.3, 500000
+	t.Cleanup(func() {
+		jsplugin.DefaultRegistry, operation_setting.USDExchangeRate, common.QuotaPerUnit = previousRegistry, previousFX, previousUnit
+	})
 	source, err := builtinplugins.Source("ycapi")
 	require.NoError(t, err)
 	plugin, err := jsplugin.DefaultRegistry.RegisterFactory(source, jsplugin.Options{})
@@ -277,11 +324,15 @@ func TestMediaGenerationConfiguredPriceExamplesKeepInstalledV1Grammar(t *testing
 	def := model.ModelConfiguration{ModelName: contract.ID, Kind: "video", MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic-compat:only", Intents: []string{"text", "reference"}, QualificationSHA256: strings.Repeat("a", 64), ContractSHA256: MediaGenerationDigest(contract), CheckedAt: "2026-11-29", ParameterPolicy: "reviewed_contract"}}
 	schema, _ := plugin.Meta.UsageForModels(contract.ID)
 	def.MediaExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, LaneID: def.MediaExecution.LaneID, ContractSHA256: def.MediaExecution.ContractSHA256, QualificationSHA256: def.MediaExecution.QualificationSHA256, ExpressionSHA256: billingexpr.ExprHashString(expression), MetadataSHA256: MediaGenerationPriceExampleMetadataSHA(def, schema), CheckedAt: "2026-11-29", Rows: []model.ModelMediaPriceExample{{ID: "reviewed-baseline-20261129", Parameters: params, UsageFacts: facts, BillingUnit: "per_video", Quantity: 1, QuoteRequestSHA256: strings.Repeat("b", 64), QuoteResponseSHA256: strings.Repeat("c", 64), MaterialQuantities: map[string]float64{"image_count": 0, "video_count": 0, "audio_count": 0, "video_seconds": 0, "audio_seconds": 0}}}}
+	def.MediaExecution.PriceExamples.CostConversion = &model.ModelMediaPriceCostConversion{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", CNYPerUSD: "7.3", BalanceEvidenceSHA256: strings.Repeat("e", 64)}
 	privateBefore := MediaGenerationDigest(def.MediaExecution.PriceExamples)
 	v1 := mediaGenerationConfiguredPriceExamples(def, contract, expression, 1, false)
+	// Cross a real quote-builder second without adding a product clock override.
+	time.Sleep(1010 * time.Millisecond)
 	v2 := mediaGenerationConfiguredPriceExamples(def, contract, expression, 1, true)
 	require.NotNil(t, v1)
 	require.NotNil(t, v2)
+	assert.Equal(t, v1["policy_revision"], v2["policy_revision"], "static revisions stay stable across wall-clock seconds and negotiated versions")
 	old := v1["specification_rows"].([]map[string]any)[0]
 	newRow := v2["specification_rows"].([]map[string]any)[0]
 	assert.True(t, validMediaReviewDigest(old["id"].(string)))
@@ -294,6 +345,13 @@ func TestMediaGenerationConfiguredPriceExamplesKeepInstalledV1Grammar(t *testing
 	assert.NotContains(t, old, "material_quantities", "even an all-zero wrapper is unknown to the installed reader")
 	assert.Contains(t, newRow, "material_quantities")
 	assert.Equal(t, privateBefore, MediaGenerationDigest(def.MediaExecution.PriceExamples), "public normalization never rewrites the stored evidence")
+	const changedExpression = `tier("new-retail", u("vendor_credits") * 2 / 7.3)`
+	def.MediaExecution.PriceExamples.ExpressionSHA256 = billingexpr.ExprHashString(changedExpression)
+	changed := mediaGenerationConfiguredPriceExamples(def, contract, changedExpression, 1, true)
+	require.NotNil(t, changed)
+	assert.NotEqual(t, v2["policy_revision"], changed["policy_revision"], "a real price change still changes the static revision")
+	assert.NotEqual(t, newRow["total_cny"], changed["specification_rows"].([]map[string]any)[0]["total_cny"])
+	def.MediaExecution.PriceExamples.ExpressionSHA256 = billingexpr.ExprHashString(expression)
 	fixture, err := common.Marshal(v1)
 	require.NoError(t, err)
 	t.Logf("YCAPI_INSTALLED_V1_PRICE_FIXTURE %s", fixture)
@@ -1110,19 +1168,37 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 	require.True(t, filepath.IsAbs(input))
 	require.True(t, filepath.IsAbs(output))
 	var in struct {
-		RequestID         string `json:"request_id"`
-		SnapshotPath      string `json:"snapshot_path"`
-		LegacyPricingPath string `json:"legacy_pricing_path"`
-		RequestPath       string `json:"request_path"`
-		ResponsePath      string `json:"response_path"`
-		MaterialPath      string `json:"material_path"`
-		OfficialSHA       string `json:"official_sha256"`
-		PerUSD            string `json:"credits_per_usd"`
+		RequestID             string                               `json:"request_id"`
+		SnapshotPath          string                               `json:"snapshot_path"`
+		LegacyPricingPath     string                               `json:"legacy_pricing_path"`
+		RequestPath           string                               `json:"request_path"`
+		ResponsePath          string                               `json:"response_path"`
+		MaterialPath          string                               `json:"material_path"`
+		OfficialSHA           string                               `json:"official_sha256"`
+		PerUSD                string                               `json:"credits_per_usd"`
+		CheckedAt             string                               `json:"checked_at,omitempty"`
+		CostConversion        *model.ModelMediaPriceCostConversion `json:"cost_conversion,omitempty"`
+		PerModelQuoteEvidence map[string]struct {
+			RequestSHA256  string `json:"request_sha256"`
+			ResponseSHA256 string `json:"response_sha256"`
+		} `json:"per_model_quote_evidence,omitempty"`
+		CurrentBlockers map[string]string `json:"current_blockers,omitempty"`
 	}
 	inputRaw, err := os.ReadFile(input)
 	require.NoError(t, err)
 	require.NoError(t, common.Unmarshal(inputRaw, &in))
-	require.Equal(t, "0a8d7977-1006-43b2-b6fe-fe8e625533b2", in.RequestID)
+	currentScope := in.RequestID == "06fc4894-1bfa-4f99-94ad-0dcf2d11f1ee"
+	require.True(t, currentScope || in.RequestID == "0a8d7977-1006-43b2-b6fe-fe8e625533b2")
+	reviewDate := "2026-11-29"
+	if currentScope {
+		require.NotNil(t, in.CostConversion, "new CNY review output requires actual retained conversion evidence")
+		require.NoError(t, model.ValidateModelMediaPriceCostConversion(in.CostConversion))
+		require.Equal(t, in.PerUSD, in.CostConversion.PerUSD)
+		date, err := time.Parse(time.DateOnly, in.CheckedAt)
+		require.NoError(t, err)
+		require.Equal(t, date.Format(time.DateOnly), in.CheckedAt)
+		reviewDate = in.CheckedAt
+	}
 	read := func(path string, target any) []byte {
 		require.True(t, filepath.IsAbs(path))
 		raw, e := os.ReadFile(path)
@@ -1181,10 +1257,18 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 		require.True(t, r.Index >= 0 && r.Index < len(requests.Items))
 		require.Equal(t, requests.Items[r.Index].Model, r.Model)
 		require.NotNil(t, r.Estimate)
+		require.NotContains(t, quotes, r.Model)
 		quotes[r.Model] = r.Index
 		estimates[r.Model] = r.Estimate
 	}
-	require.Len(t, quotes, 74)
+	if currentScope {
+		require.True(t, len(quotes) == 74 || len(quotes) == 75, "new scope requires75 priced rows or74 with one precise current blocker")
+		if len(quotes) == 75 || in.PerModelQuoteEvidence != nil {
+			require.Len(t, in.PerModelQuoteEvidence, len(quotes), "derived aggregates require actual per-model HTTP evidence")
+		}
+	} else {
+		require.Len(t, quotes, 74)
+	}
 	originalRegistry := jsplugin.DefaultRegistry
 	jsplugin.DefaultRegistry = jsplugin.NewRegistry()
 	t.Cleanup(func() { jsplugin.DefaultRegistry = originalRegistry })
@@ -1194,6 +1278,11 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 	require.NoError(t, err)
 	fx, unit := operation_setting.USDExchangeRate, common.QuotaPerUnit
 	operation_setting.USDExchangeRate = 7.3
+	if currentScope {
+		conversion, err := decimal.NewFromString(in.CostConversion.CNYPerUSD)
+		require.NoError(t, err)
+		operation_setting.USDExchangeRate = conversion.InexactFloat64()
+	}
 	common.QuotaPerUnit = 500000
 	t.Cleanup(func() { operation_setting.USDExchangeRate = fx; common.QuotaPerUnit = unit })
 	contracts, err := ycapi.MediaContracts()
@@ -1204,31 +1293,63 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 	decisions := []map[string]any{}
 	reviews := []map[string]any{}
 	legacyBindings := []map[string]any{}
+	currentBindings := []map[string]any{}
 	newExpr := `tier("yc_native_cost_plus20", u("vendor_credits") * 1.2 / 7.3)`
 	requestSHA := fmt.Sprintf("%x", sha256.Sum256(requestRaw))
 	responseSHA := fmt.Sprintf("%x", sha256.Sum256(responseRaw))
 	for _, contract := range contracts {
+		rowRequestSHA, rowResponseSHA := requestSHA, responseSHA
+		if currentScope && in.PerModelQuoteEvidence != nil {
+			if _, priced := quotes[contract.NativeID]; priced {
+				proof, found := in.PerModelQuoteEvidence[contract.NativeID]
+				require.True(t, found, contract.NativeID)
+				require.True(t, validMediaReviewDigest(proof.RequestSHA256) && validMediaReviewDigest(proof.ResponseSHA256), contract.NativeID)
+				rowRequestSHA, rowResponseSHA = proof.RequestSHA256, proof.ResponseSHA256
+			}
+		}
 		def := model.ModelConfiguration{ModelName: contract.ID, Kind: contract.Kind, DisplayName: contract.Name, Enabled: true, Routes: []model.ModelConfigurationRoute{{ChannelID: 46, Group: "default", UpstreamModel: contract.ID, Enabled: true}, {ChannelID: 46, Group: "product", UpstreamModel: contract.ID, Enabled: true}}, Pricing: model.PricingValues{}}
 		legacy, hasLegacyAdapter := ycapi.Lookup(contract.ID)
 		legacyExists := legacyNames[contract.ID]
 		if legacyExists {
 			require.True(t, hasLegacyAdapter, contract.ID)
 		}
-		if previous, exists := old[contract.ID]; exists && legacyExists {
+		previous, exists := old[contract.ID]
+		if currentScope {
+			require.True(t, exists, "current scope must preserve every existing native definition: %s", contract.ID)
+		}
+		if exists && (legacyExists || currentScope) {
 			raw, e := common.Marshal(previous)
 			require.NoError(t, e)
 			require.NoError(t, common.Unmarshal(raw, &def))
-			require.Equal(t, contract.Kind, legacy.Kind)
-			legacyBindings = append(legacyBindings, map[string]any{"model": contract.ID, "parameters_sha256": MediaGenerationDigest(previous.Parameters), "old_pricing": previous.Pricing, "original_routes": previous.Routes})
+			if legacyExists {
+				require.Equal(t, contract.Kind, legacy.Kind)
+				legacyBindings = append(legacyBindings, map[string]any{"model": contract.ID, "parameters_sha256": MediaGenerationDigest(previous.Parameters), "old_pricing": previous.Pricing, "original_routes": previous.Routes})
+			}
+			if currentScope {
+				currentBindings = append(currentBindings, map[string]any{"model": contract.ID, "parameters_sha256": MediaGenerationDigest(previous.Parameters), "pricing_sha256": MediaGenerationDigest(previous.Pricing), "routes_sha256": MediaGenerationDigest(previous.Routes)})
+			}
 		}
 		def.Enabled = true
 		def.DisplayName = contract.Name
 		def.Source = "2026-11-29 原生合同与免费估价审核；按后台报价执行，未逐型号收费实测。"
 		expr := newExpr
-		if contract.NativeID == "wan-3-0" {
+		if currentScope {
+			def.DisplayName = previous.DisplayName
+			def.Source = previous.Source + "\n" + reviewDate + " 当前原生合同、免费整单上限及冻结换算复核；仅本地配置候选，实际收费仍须通过运行时毛差规则。"
+			var ok bool
+			expr, ok = previous.Pricing["billing_setting.billing_expr"].(string)
+			require.True(t, ok, contract.ID)
+			require.NotEmpty(t, expr, contract.ID)
+			if variants, ok := previous.Pricing["billing_setting.plugin_billing_expr"].(map[string]any); ok {
+				if override, ok := variants["ycapi"].(string); ok {
+					expr = override
+				}
+			}
+		}
+		if !currentScope && contract.NativeID == "wan-3-0" {
 			expr = `u("input_image_count") == 0 && u("input_video_seconds") == 0 && u("input_audio_seconds") == 0 ? (u("resolution") == "480p" ? tier("wan3_official480", u("total_output_seconds") * 0.3 / 7.3) : (u("resolution") == "720p" ? tier("wan3_official720", u("total_output_seconds") * 0.6 / 7.3) : tier("wan3_official1080", u("total_output_seconds") * 1.2 / 7.3))) : (` + newExpr + `)`
 		}
-		if legacyExists {
+		if legacyExists && !currentScope {
 			oldExpr, ok := def.Pricing["billing_setting.billing_expr"].(string)
 			require.True(t, ok, contract.ID)
 			require.NotEmpty(t, oldExpr)
@@ -1237,32 +1358,60 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 				require.NotContains(t, variants, "ycapi", "handle an existing explicit plugin override before changing this model")
 			}
 		}
-		def.Pricing["billing_setting.billing_mode"] = "tiered_expr"
-		def.Pricing["billing_setting.billing_expr"] = expr
+		if !currentScope {
+			def.Pricing["billing_setting.billing_mode"] = "tiered_expr"
+			def.Pricing["billing_setting.billing_expr"] = expr
+		}
 		review := map[string]any{"request_id": in.RequestID, "model": contract.ID, "native_id": contract.NativeID, "contract_sha256": MediaGenerationDigest(contract), "upstream_openapi_sha256": "6405eba9b29f2227a55218021805392f323f03d13511af6c654acedc80a54a31", "parameter_policy": "reviewed_contract", "lane_policy": "reviewed_model_scheduler", "qualification_basis": "Current source contract, primary protocol, legitimate free estimates; NOT model-by-model paid qualification", "paid_generation_submissions": 0, "ordinary_groups": []string{"default", "product"}, "yunshu_managed_zero_ratio_not_changed": true}
+		if currentScope {
+			review["prior_protocol_reference_sha256"] = review["upstream_openapi_sha256"]
+			delete(review, "upstream_openapi_sha256")
+			review["prior_protocol_reference_note"] = "Historical protocol reference only; not fresh OpenAPI or official-price evidence obtained in this scope"
+		}
 		if index, ok := quotes[contract.NativeID]; ok {
 			review["free_batch_index"] = index
-			review["free_request_sha256"] = requestSHA
-			review["free_response_sha256"] = responseSHA
+			review["free_request_sha256"] = rowRequestSHA
+			review["free_response_sha256"] = rowResponseSHA
+			if currentScope && in.PerModelQuoteEvidence != nil {
+				review["derived_request_manifest_sha256"], review["derived_response_manifest_sha256"] = requestSHA, responseSHA
+			}
 			review["actual_selected_lane"] = requests.Items[index].Lane
 		} else {
-			require.Equal(t, "grok-imagine-1-5-7tu-special", contract.NativeID)
-			review["current_quote_blocker"] = "Upstream graylisted both tested text3s and reference6s; no invented baseline cost, runtime free quote must succeed before any funding"
+			if currentScope {
+				require.NotEmpty(t, in.CurrentBlockers[contract.NativeID], "unpriced current models require precise current evidence: %s", contract.ID)
+				review["current_quote_blocker"] = in.CurrentBlockers[contract.NativeID]
+			} else {
+				require.Equal(t, "grok-imagine-1-5-7tu-special", contract.NativeID)
+				review["current_quote_blocker"] = "Upstream graylisted both tested text3s and reference6s; no invented baseline cost, runtime free quote must succeed before any funding"
+			}
 		}
 		qualification := MediaGenerationDigest(review)
 		legacyPolicy := "native_only"
 		if legacyExists {
 			legacyPolicy = "preserve"
 		}
-		def.MediaExecution = &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LegacyPolicy: legacyPolicy, LanePolicy: "reviewed_model_scheduler", Intents: ycapi.MediaContractIntents(contract), QualificationSHA256: qualification, ContractSHA256: MediaGenerationDigest(contract), CheckedAt: "2026-11-29", ParameterPolicy: "reviewed_contract", RetailPolicy: &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "disabled"}, BatchPolicy: &model.ModelMediaBatchPolicy{SchemaVersion: 1, Policy: "disabled"}}
-		if contract.NativeID == "wan-3-0" {
+		if currentScope {
+			require.NotNil(t, def.MediaExecution, contract.ID)
+			def.MediaExecution.QualificationSHA256, def.MediaExecution.ContractSHA256, def.MediaExecution.CheckedAt = qualification, MediaGenerationDigest(contract), reviewDate
+			if policy := def.MediaExecution.RetailPolicy; policy != nil && policy.Policy != "disabled" {
+				// This new review cannot renew a superseded official-loss grant.
+				// The prospective strict quote policy is the only margin authority.
+				def.MediaExecution.RetailPolicy = &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "disabled"}
+			}
+			if policy := def.MediaExecution.BatchPolicy; policy != nil && policy.Policy != "disabled" {
+				policy.QualificationSHA256, policy.ContractSHA256, policy.ExpressionSHA256 = qualification, MediaGenerationDigest(contract), billingexpr.ExprHashString(expr)
+			}
+		} else {
+			def.MediaExecution = &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LegacyPolicy: legacyPolicy, LanePolicy: "reviewed_model_scheduler", Intents: ycapi.MediaContractIntents(contract), QualificationSHA256: qualification, ContractSHA256: MediaGenerationDigest(contract), CheckedAt: reviewDate, ParameterPolicy: "reviewed_contract", RetailPolicy: &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "disabled"}, BatchPolicy: &model.ModelMediaBatchPolicy{SchemaVersion: 1, Policy: "disabled"}}
+		}
+		if !currentScope && contract.NativeID == "wan-3-0" {
 			rules := []model.ModelMediaOfficialRateRule{}
 			for i, res := range []string{"480p", "720p", "1080p"} {
 				rules = append(rules, model.ModelMediaOfficialRateRule{OfficialModel: contract.NativeID, OfficialSKU: "wan3.0-video", OfficialRegion: "cn-beijing", Currency: "CNY", SourceURL: "https://help.aliyun.com/zh/model-studio/wan3-0-video", Resolution: res, CNYPerSecond: []string{"0.3", "0.6", "1.2"}[i], Meter: "total_output_seconds", AssetPolicy: "none"})
 			}
 			def.MediaExecution.RetailPolicy = &model.ModelMediaRetailPolicy{SchemaVersion: 1, Policy: "reviewed_official_rate", ExpressionSHA256: billingexpr.ExprHashString(expr), ContractSHA256: MediaGenerationDigest(contract), QualificationSHA256: qualification, EvidenceSHA256: in.OfficialSHA, CheckedAt: "2026-11-29", RateRules: rules}
 		}
-		if count, ok := contract.Parameters["count"]; ok {
+		if count, ok := contract.Parameters["count"]; ok && !currentScope {
 			require.NotNil(t, count.Maximum)
 			modes := []string{}
 			for _, v := range contract.Parameters["mode"].Enum {
@@ -1280,6 +1429,9 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 		}
 		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def), contract.ID)
 		decision := map[string]any{"model": contract.ID, "kind": contract.Kind, "formula": "actual original operation supplier CREDIT cost times1.2; private frozen account conversion, bounded by accepted quote", "paid_qualified_this_scope": false, "declared_intents": def.MediaExecution.Intents, "contract_sha256": MediaGenerationDigest(contract), "review_sha256": qualification}
+		if currentScope {
+			decision["formula"] = "Preserve proven profitable raw tariff; otherwise frozen cost-plus20 with required positive quota margin; see exact per-row policy/expression"
+		}
 		if index, ok := quotes[contract.NativeID]; ok {
 			req, estimate := requests.Items[index], estimates[contract.NativeID]
 			params := maps.Clone(req.Params)
@@ -1306,6 +1458,11 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 			facts["vendor_credits"], e = mediaGenerationSemanticNumber(estimate["effective_total_rmb"])
 			require.NoError(t, e)
 			facts["vendor_credits"] = facts["vendor_credits"].(decimal.Decimal).InexactFloat64()
+			if currentScope {
+				maximum, err := decimal.NewFromString(vendor.MaximumCredits)
+				require.NoError(t, err)
+				facts["vendor_credits"] = maximum.InexactFloat64()
+			}
 			_, e = mediaGenerationBatchUsage(def, contract, normalized, facts, expr)
 			require.NoError(t, e, contract.ID)
 			usageSchema, _ := plugin.Meta.UsageForModels(contract.ID)
@@ -1344,8 +1501,15 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 					}
 				}
 			}
-			def.MediaExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, LaneID: req.Lane, ContractSHA256: MediaGenerationDigest(contract), QualificationSHA256: qualification, ExpressionSHA256: billingexpr.ExprHashString(expr), MetadataSHA256: MediaGenerationPriceExampleMetadataSHA(def, usageSchema), CheckedAt: "2026-11-29", Rows: []model.ModelMediaPriceExample{{ID: "reviewed-baseline-20261129", Parameters: selection, BillingUnit: billingUnit, Quantity: quantity, UsageFacts: facts, QuoteRequestSHA256: requestSHA, QuoteResponseSHA256: responseSHA, MaterialQuantities: materialCounts}}}
+			def.MediaExecution.PriceExamples = &model.ModelMediaPriceExamples{SchemaVersion: 1, LaneID: req.Lane, ContractSHA256: MediaGenerationDigest(contract), QualificationSHA256: qualification, ExpressionSHA256: billingexpr.ExprHashString(expr), MetadataSHA256: MediaGenerationPriceExampleMetadataSHA(def, usageSchema), CheckedAt: reviewDate, CostConversion: in.CostConversion, Rows: []model.ModelMediaPriceExample{{ID: "reviewed-baseline-" + strings.ReplaceAll(reviewDate, "-", ""), Parameters: selection, BillingUnit: billingUnit, Quantity: quantity, UsageFacts: facts, QuoteRequestSHA256: rowRequestSHA, QuoteResponseSHA256: rowResponseSHA, MaterialQuantities: materialCounts}}}
 			_, retail, _, e := mediaGenerationRetail(expr, facts, 1)
+			if currentScope {
+				policy, _, total, err := buildMediaGenerationStrictMargin(expr, facts, 1, vendor)
+				require.NoError(t, err, contract.ID)
+				retail, e = total, nil
+				decision["strict_margin_policy"] = policy.Policy
+				decision["retail_raw_expression_preserved"] = MediaGenerationDigest(previous.Pricing) == MediaGenerationDigest(def.Pricing)
+			}
 			require.NoError(t, e)
 			decision["baseline_parameters"] = selection
 			decision["material_quantities"] = materialCounts
@@ -1356,7 +1520,11 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 			decision["billing_unit"] = billingUnit
 			decision["quantity"] = quantity
 		} else {
-			decision["current_blocker"] = "upstream graylisted: no verified current baseline price"
+			if currentScope {
+				decision["current_blocker"] = in.CurrentBlockers[contract.NativeID]
+			} else {
+				decision["current_blocker"] = "upstream graylisted: no verified current baseline price"
+			}
 		}
 		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def), contract.ID)
 		schema, e := mediaGenerationConfiguredSchema(contract, mediaGenerationNativeControls(def), mediaGenerationBatchMaximum(def, contract, expr))
@@ -1367,7 +1535,7 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 		for _, version := range []bool{false, true} {
 			price, e := mediaGenerationSpecificationPricing(def, contract, expr, 1, version)
 			require.NoError(t, e, contract.ID)
-			if _, ok := quotes[contract.NativeID]; ok && version {
+			if _, ok := quotes[contract.NativeID]; ok && version && in.CostConversion != nil {
 				require.NotNil(t, price, contract.ID)
 			}
 			entry := mediaGenerationCatalogEntry(def, contract, MediaGenerationDigest(def), schema, projectedFields, intents, price)
@@ -1394,7 +1562,14 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 	}
 	require.Len(t, defs, 75)
 	require.Len(t, legacyBindings, 16)
+	if currentScope {
+		require.Len(t, currentBindings, 75)
+	}
 	document := map[string]any{"request_id": in.RequestID, "classification": "ACTUAL_GO_REVIEWED_CANDIDATE_CONFIG_AND_ACTUAL_FREE_BASELINE_PRICES_NOT_YET_PUBLISHED_NOT_PAID_QUALIFICATION", "input_sha256": fmt.Sprintf("%x", sha256.Sum256(inputRaw)), "definitions": defs, "decisions": decisions, "review_evidence": reviews, "preserved_legacy_bindings": legacyBindings, "v1": map[string]any{"success": true, "data": map[string]any{"models": publicV1, "capabilities": MediaGenerationCatalogCapabilities(DefaultMediaGenerationMaxUploadBytes)}}, "v2": map[string]any{"success": true, "data": map[string]any{"models": publicV2, "capabilities": MediaGenerationCatalogCapabilities(DefaultMediaGenerationMaxUploadBytes)}}, "actual_free_priced": 74, "currently_graylisted": 1, "new_paid_submissions": 0, "production_mutations": 0}
+	if currentScope {
+		document["review_only"], document["can_apply"], document["preserved_current_bindings"] = true, false, currentBindings
+		document["actual_free_priced"], document["currently_graylisted"] = len(quotes), len(contracts)-len(quotes)
+	}
 	raw, e := common.Marshal(document)
 	require.NoError(t, e)
 	file, e := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -1402,7 +1577,7 @@ func TestMediaGenerationFullActivationReviewedConfigProducer(t *testing.T) {
 	_, e = file.Write(raw)
 	require.NoError(t, e)
 	require.NoError(t, file.Close())
-	t.Logf("reviewed candidate75, price74, graylist1, legacy16; output %s", output)
+	t.Logf("reviewed candidate%d, price%d, unavailable%d, legacy%d; output %s", len(defs), len(quotes), len(contracts)-len(quotes), len(legacyBindings), output)
 }
 
 func TestNativeOnlyCaptureRequiresVerifiedQuoteEvenAfterPreparation(t *testing.T) {

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-11-29T03:16:49.312037+00:00",
-  "source_sha256": "6cf5d2ae1b237b3660b453f7ab8ece6d61edaf6fc3c67b9755c270fa87c2900b",
+  "checked_at": "2026-11-29T17:47:29.552774+00:00",
+  "source_sha256": "2fd32201ab072ec6f9dd6b5d599a1b82bce03bdb354243f6e4681c1de2a0421a",
   "sources": [
     {
       "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
@@ -40,6 +40,20 @@
       "bytes": 336205,
       "sha256": "e4beced9b43fd6f0c6a2165101d5f0034133d8787f3e1192452e15d66400f5af",
       "checked_at": "2026-11-29T03:16:49.312037+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 175229,
+      "sha256": "400f70ce81091641d5f5eb8f1dd93a97de43c07909c6682cb14c53409532b3ec",
+      "checked_at": "2026-11-29T17:47:29.462483+00:00",
+      "server_date": "Sun, 29 Nov 2026 17:47:29 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 336648,
+      "sha256": "c3fdcbad12c963e456ef01d7215f6ff5ac0e65e34b3dce84113058ca063fbab8",
+      "checked_at": "2026-11-29T17:47:29.552774+00:00",
+      "server_date": "Sun, 29 Nov 2026 17:47:29 GMT"
     }
   ],
   "models": [
@@ -14492,67 +14506,33 @@
               "value": "9:16"
             },
             {
+              "available": false,
               "description": "传统竖版比例",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
-              "lane_coverage": {
-                "supported": 1,
-                "total": 2
-              },
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "3:4"
             },
             {
+              "available": false,
               "description": "传统电视比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
-              "lane_coverage": {
-                "supported": 1,
-                "total": 2
-              },
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "4:3"
             },
             {
+              "available": false,
               "description": "适合社交方图",
               "label": "方形 1:1",
               "label_en": "1:1 Square",
-              "lane_coverage": {
-                "supported": 1,
-                "total": 2
-              },
+              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "1:1"
             }
           ],
           "required": false,
           "type": "enum",
           "ui_widget": "dropdown"
-        },
-        "audios": {
-          "accept_formats": [
-            "mp3",
-            "wav"
-          ],
-          "affects_l2": false,
-          "description": "参考音频 (≤5 个, 合计总时长 ≤15 秒, 可单独使用, 也可与图 / 视频搭配). 成片会直接用音频原声作人物台词; 想让人物原样说出音频内容, prompt 写「人物说话的声音和内容完全使用@音频1」. prompt 用 @音频1~@音频5 引用.",
-          "label": {
-            "en": "Reference audio",
-            "zh": "参考音频"
-          },
-          "lane_coverage": {
-            "supported": 1,
-            "total": 2
-          },
-          "max_bytes": 15728640,
-          "max_items": 5,
-          "max_items_by_mode": {
-            "first-frame": 0,
-            "reference": 5,
-            "text-to-video": 0
-          },
-          "max_total_duration_sec": 15,
-          "min_duration_sec": 1,
-          "required": false,
-          "type": "upload",
-          "ui_widget": "upload"
         },
         "count": {
           "affects_l2": false,
@@ -14634,10 +14614,10 @@
             "en": "Reference images",
             "zh": "参考图片"
           },
-          "max_items": 10,
+          "max_items": 9,
           "max_items_by_mode": {
-            "first-frame": 10,
-            "reference": 10,
+            "first-frame": 9,
+            "reference": 9,
             "text-to-video": 0
           },
           "min_edge_px": 240,
@@ -14723,10 +14703,10 @@
             "zh": "参考视频"
           },
           "max_edge_px": 4096,
-          "max_items": 5,
+          "max_items": 3,
           "max_items_by_mode": {
             "first-frame": 0,
-            "reference": 5,
+            "reference": 3,
             "text-to-video": 0
           },
           "max_ref_plus_output_sec": 30,
@@ -15582,35 +15562,27 @@
               "value": "1:1"
             },
             {
-              "available": false,
               "description": "传统屏幕比例",
               "label": "横屏 4:3",
               "label_en": "4:3 Landscape",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "4:3"
             },
             {
-              "available": false,
               "description": "海报/小红书竖图",
               "label": "竖屏 3:4",
               "label_en": "3:4 Portrait",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "3:4"
             },
             {
-              "available": false,
               "description": "相机原生比例",
               "label": "横屏 3:2",
               "label_en": "3:2 Landscape",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "3:2"
             },
             {
-              "available": false,
               "description": "竖版相机比例",
               "label": "竖屏 2:3",
               "label_en": "2:3 Portrait",
-              "unavailable_reason": "支持该选项的渠道暂不可用",
               "value": "2:3"
             }
           ],
@@ -15707,11 +15679,11 @@
             "zh": "参考图（最多 14 张，可不传）"
           },
           "max_bytes": 5242880,
-          "max_items": 7,
+          "max_items": 14,
           "max_items_by_mode": {
-            "first-frame": 7,
+            "first-frame": 14,
             "first-last": 2,
-            "reference": 7,
+            "reference": 14,
             "text-to-video": 0
           },
           "required": false,
@@ -18122,13 +18094,13 @@
           "max_clip_duration_sec_by_mode": {
             "reference": 3
           },
-          "max_items": 3,
+          "max_items": 1,
           "max_items_by_mode": {
             "edit": 1,
             "extend": 1,
             "first-frame": 0,
             "first-last": 0,
-            "reference": 3,
+            "reference": 1,
             "text-to-video": 0
           },
           "max_total_duration_sec": 15,
@@ -21570,6 +21542,7 @@
         "url": {
           "affects_l2": false,
           "description": "需要去字幕的视频 URL（≤1GB，分辨率不超过 4K，横竖屏都可）；费用按视频时长与分辨率计算",
+          "direct_upload": "baiduvod",
           "label": {
             "en": "Source video",
             "zh": "源视频"

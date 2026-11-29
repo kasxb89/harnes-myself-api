@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/modelpricebook"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 )
 
@@ -320,6 +321,9 @@ func mediaGenerationConfiguredPriceExamples(def model.ModelConfiguration, contra
 	if !ok || p == nil || len(p.Rows) == 0 || p.SchemaVersion != 1 || p.ContractSHA256 != mediaGenerationContractSHA(contract) || p.ContractSHA256 != def.MediaExecution.ContractSHA256 || p.QualificationSHA256 != def.MediaExecution.QualificationSHA256 || p.ExpressionSHA256 != billingexpr.ExprHashString(expression) {
 		return nil
 	}
+	if p.CostConversion == nil || model.ValidateModelMediaPriceCostConversion(p.CostConversion) != nil {
+		return nil // Old account-credit evidence cannot become a static CNY fee.
+	}
 	if mediaGenerationUsesScheduler(def) {
 		if !strings.HasPrefix(p.LaneID, contract.NativeID+"@") || len(p.LaneID) <= len(contract.NativeID)+1 {
 			return nil
@@ -340,7 +344,11 @@ func mediaGenerationConfiguredPriceExamples(def model.ModelConfiguration, contra
 		if !pricingV2 && (row.BillingUnit == "per_video" && row.Quantity != 1 || slices.ContainsFunc(slices.Collect(maps.Values(row.MaterialQuantities)), func(quantity float64) bool { return quantity != 0 })) {
 			continue // V1 cannot describe reference quantities or multiple videos.
 		}
-		_, total, version, err := mediaGenerationRetail(expression, row.UsageFacts, ratio)
+		vendor, err := mediaGenerationPriceExampleVendorCost(p, row)
+		if err != nil {
+			continue
+		}
+		policy, _, total, err := buildMediaGenerationStrictMargin(expression, row.UsageFacts, ratio, vendor)
 		if err != nil {
 			continue
 		}
@@ -353,7 +361,9 @@ func mediaGenerationConfiguredPriceExamples(def model.ModelConfiguration, contra
 			item["material_quantities"] = maps.Clone(row.MaterialQuantities)
 		}
 		items = append(items, item)
-		versions = append(versions, version)
+		staticPolicy := *policy
+		staticPolicy.BillingTime = 0
+		versions = append(versions, MediaGenerationDigest([]any{staticPolicy, total.String()}))
 	}
 	if len(items) == 0 {
 		return nil
@@ -363,6 +373,19 @@ func mediaGenerationConfiguredPriceExamples(def model.ModelConfiguration, contra
 		item["policy_revision"] = policy
 	}
 	return map[string]any{"currency": "CNY", "policy_revision": policy, "specification_rows": items}
+}
+
+// Price examples use the same original whole-order credit bound as live quotes.
+// Frozen conversion evidence stays private and is never an upload/route grant.
+func mediaGenerationPriceExampleVendorCost(p *model.ModelMediaPriceExamples, row model.ModelMediaPriceExample) (*MediaGenerationVendorCost, error) {
+	if p == nil || p.CostConversion == nil || model.ValidateModelMediaPriceCostConversion(p.CostConversion) != nil || operation_setting.USDExchangeRate <= 0 || math.IsNaN(operation_setting.USDExchangeRate) || math.IsInf(operation_setting.USDExchangeRate, 0) || p.CostConversion.CNYPerUSD != decimal.NewFromFloat(operation_setting.USDExchangeRate).String() || !validMediaReviewDigest(row.QuoteResponseSHA256) {
+		return nil, ErrMediaPricePolicyUnavailable
+	}
+	credits, err := mediaGenerationCreditAmount(row.UsageFacts["vendor_credits"])
+	if err != nil {
+		return nil, err
+	}
+	return &MediaGenerationVendorCost{SchemaVersion: 1, Unit: "CREDIT", PerUSD: p.CostConversion.PerUSD, MaximumCredits: credits.String(), QuoteSHA256: row.QuoteResponseSHA256, BalanceRateSHA256: MediaGenerationDigest([]any{"CREDIT", p.CostConversion.PerUSD})}, nil
 }
 
 // MediaGenerationAdminPricebookQuote projects private reviewed free-quote
@@ -375,7 +398,7 @@ func MediaGenerationAdminPricebookQuote(record model.PublishedModelConfiguration
 		return nil
 	}
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, contract.ID) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, contract.ID) {
 		return nil
 	}
 	schema, _ := plugin.Meta.UsageForModels(contract.ID)
@@ -390,15 +413,18 @@ func MediaGenerationAdminPricebookQuote(record model.PublishedModelConfiguration
 	for _, row := range def.MediaExecution.PriceExamples.Rows {
 		byID[MediaGenerationDigest([]any{contract.ID, row.ID, row.QuoteRequestSHA256, row.QuoteResponseSHA256})] = row
 	}
-	quote := &modelpricebook.Quote{ModelName: contract.ID, Name: contract.Name, Provider: "YCAPI", Basis: "account_credit_snapshot", Currency: "CNY", CheckedAt: def.MediaExecution.PriceExamples.CheckedAt,
-		RetailCheckedAt: def.MediaExecution.PriceExamples.CheckedAt, Source: "当前原生基线：已审核的免费账号整单报价示例，采购按账号积分报价展示，零售价由当前收费表达式计算；只对应列出的具体规格，其他参数须重新免费报价，旧接口原价保留；不代表已付费生成验收。", Prices: []modelpricebook.Price{}}
+	quote := &modelpricebook.Quote{ModelName: contract.ID, Name: contract.Name, Provider: "YCAPI", Basis: "frozen_credit_to_cny", Currency: "CNY", CheckedAt: def.MediaExecution.PriceExamples.CheckedAt,
+		RetailCheckedAt: def.MediaExecution.PriceExamples.CheckedAt, Source: "当前原生基线：已审核的免费整单报价及冻结换算，采购上限折算为人民币，用户价与收费前毛差规则一致；仅对应列出的规格，其他参数须重新免费报价，旧接口原价保留；不代表已付费生成验收。", Prices: []modelpricebook.Price{}}
 	for _, item := range projection["specification_rows"].([]map[string]any) {
 		row := byID[item["id"].(string)]
-		credits, err := mediaGenerationCreditAmount(row.UsageFacts["vendor_credits"])
+		vendor, err := mediaGenerationPriceExampleVendorCost(def.MediaExecution.PriceExamples, row)
 		retail, retailErr := decimal.NewFromString(item["unit_price_cny"].(string))
-		if err != nil || !credits.IsPositive() || retailErr != nil {
+		if err != nil || retailErr != nil {
 			continue
 		}
+		credits, _ := decimal.NewFromString(vendor.MaximumCredits)
+		rate, _ := decimal.NewFromString(vendor.PerUSD)
+		fx, _ := decimal.NewFromString(def.MediaExecution.PriceExamples.CostConversion.CNYPerUSD)
 		unit := map[string]string{"per_call": "CNY / request", "per_image": "CNY / image", "per_video": "CNY / video", "per_second": "CNY / second"}[row.BillingUnit]
 		if unit == "" {
 			continue
@@ -408,7 +434,7 @@ func MediaGenerationAdminPricebookQuote(record model.PublishedModelConfiguration
 			direction = "request"
 		}
 		value := retail.InexactFloat64()
-		quote.Prices = append(quote.Prices, modelpricebook.Price{Params: maps.Clone(row.Parameters), Direction: direction, Unit: unit, ProcurementCNY: credits.Div(decimal.NewFromFloat(row.Quantity)).InexactFloat64(), RetailCNY: &value, LaneID: def.MediaExecution.PriceExamples.LaneID})
+		quote.Prices = append(quote.Prices, modelpricebook.Price{Params: maps.Clone(row.Parameters), Direction: direction, Unit: unit, ProcurementCNY: credits.Mul(fx).Div(rate).Div(decimal.NewFromFloat(row.Quantity)).InexactFloat64(), RetailCNY: &value, LaneID: def.MediaExecution.PriceExamples.LaneID})
 	}
 	if len(quote.Prices) == 0 {
 		return nil

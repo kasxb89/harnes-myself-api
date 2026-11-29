@@ -39,6 +39,18 @@ func setTaskUsageFacts(other *model.LogOther, facts map[string]any) {
 	}
 }
 
+// Native effective tariffs can contain captured supplier conversion literals.
+// Keep those new log fields in the existing administrator-only scope. Stored
+// historical logs and other task families retain their original representation.
+func setTaskBillingExpression(other *model.LogOther, snapshot *billingexpr.BillingSnapshot) {
+	value := base64.StdEncoding.EncodeToString([]byte(snapshot.ExprString))
+	if snapshot.UsageFacts["spec"] == "media-v2" {
+		other.SetAdmin("expr_b64", value)
+	} else {
+		other.SetPublic("expr_b64", value)
+	}
+}
+
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
@@ -85,7 +97,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	}
 	if snap := info.TieredBillingSnapshot; snap != nil {
 		other.SetPublic("billing_mode", "tiered_expr")
-		other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
+		setTaskBillingExpression(other, snap)
 		other.SetPublic("matched_tier", snap.EstimatedTier)
 		if len(snap.UsageFacts) > 0 {
 			setTaskUsageFacts(other, snap.UsageFacts)
@@ -249,7 +261,7 @@ func taskBillingOther(task *model.Task, funding ...*model.WalletFundingAmounts) 
 		}
 		if snap := bc.TieredSnapshot; snap != nil {
 			other.SetPublic("billing_mode", "tiered_expr")
-			other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
+			setTaskBillingExpression(other, snap)
 			other.SetPublic("matched_tier", snap.EstimatedTier)
 			if len(snap.UsageFacts) > 0 {
 				setTaskUsageFacts(other, snap.UsageFacts)

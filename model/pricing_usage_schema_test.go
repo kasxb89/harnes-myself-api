@@ -103,7 +103,7 @@ func TestBillingOptionUpdateReleasesConfigLockBeforePricingInvalidation(t *testi
 }
 
 func TestYcapiRecoveryDeclarationFollowsExecutingPluginVersion(t *testing.T) {
-	for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5"} {
+	for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
 		t.Run(version, func(t *testing.T) {
 			parameters := taskPluginParameterSchema("ycapi", version, "ycapi-flux-kontext")
 			require.NotNil(t, parameters)
@@ -117,27 +117,34 @@ func TestYcapiRecoveryDeclarationFollowsExecutingPluginVersion(t *testing.T) {
 			assert.Equal(t, version != "1.0.0", recovery, "old installed overrides cannot certify the fixed parser")
 			branches := parameters["oneOf"].([]any)
 			size := branches[0].(map[string]any)["properties"].(map[string]any)["size"].(map[string]any)["enum"].([]string)
-			if version == "1.0.2" || version == "1.0.3" || version == "1.0.4" || version == "1.0.5" {
+			if version == "1.0.2" || version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6" {
 				assert.Contains(t, size, "16:9")
 			} else {
 				assert.Equal(t, []string{"1:1"}, size, "new host code cannot advertise shapes an old override still rejects")
 			}
 			_, editing := parameters["x-image-edit"]
 			_, asynchronous := parameters["x-image-task-submit"]
-			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5", editing)
-			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5", asynchronous)
+			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6", editing)
+			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6", asynchronous)
 		})
 	}
-	for _, name := range []string{"ycapi-grok-imagine-video", "ycapi-flux-kontext", "ycapi-gemini-3-pro-image"} {
-		previous := taskPluginParameterSchema("ycapi", "1.0.4", name)
-		current := taskPluginParameterSchema("ycapi", "1.0.5", name)
-		require.NotNil(t, previous, name)
-		require.NotNil(t, current, name)
-		delete(previous, "x-task-plugin-runtime")
-		delete(current, "x-task-plugin-runtime")
-		assert.Equal(t, previous, current, "new executing runtime preserves the full legacy parameter/reference/recovery grammar: %s", name)
+	models, err := ycapi.Models()
+	require.NoError(t, err)
+	require.NotEmpty(t, models)
+	for _, legacy := range models {
+		for _, version := range []string{"1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
+			previous := taskPluginParameterSchema("ycapi", "1.0.5", legacy.ID)
+			current := taskPluginParameterSchema("ycapi", version, legacy.ID)
+			for _, parameters := range []map[string]any{previous, current} {
+				if runtime, exists := parameters["x-task-plugin-runtime"].(map[string]any); exists {
+					runtime["version"] = "comparison-only"
+				}
+			}
+			assert.Equal(t, previous, current, "only runtime.version may differ; full legacy schema/reference/recovery preserved for %s/%s", legacy.ID, version)
+		}
 	}
-	assert.Nil(t, taskPluginParameterSchema("ycapi", "1.0.6", "ycapi-flux-kontext"))
+	assert.Nil(t, taskPluginParameterSchema("ycapi", "1.0.7", "ycapi-flux-kontext"))
+	assert.Nil(t, taskPluginParameterSchema("ycapi", "2.0.0", "ycapi-flux-kontext"))
 }
 
 func TestPricingYcapiImagePricesFollowExecutingOverride(t *testing.T) {
@@ -145,15 +152,24 @@ func TestPricingYcapiImagePricesFollowExecutingOverride(t *testing.T) {
 	insertPricingEndpointChannel(t, 917, constant.ChannelTypeTaskPlugin, dto.ChannelOtherSettings{})
 	insertPricingEndpointAbility(t, 917, "ycapi-flux-kontext")
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
-	for _, version := range []string{"1.0.1", "1.0.2", "1.0.4", "1.0.5"} {
+	models, err := ycapi.Models()
+	require.NoError(t, err)
+	ids := make([]string, 0, len(models))
+	for _, legacy := range models {
+		ids = append(ids, legacy.ID)
+	}
+	idsJSON, err := common.Marshal(ids)
+	require.NoError(t, err)
+	var previousPrices map[string][]map[string]any
+	for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
 		source := fmt.Sprintf(`
 export const meta = {apiVersion: 1, key: "ycapi", name: "YCAPI", version: %q, author: {name: "Test"},
-  models: ["ycapi-flux-kontext"], fetchMode: "per_task", usageSchema: {}};
+  models: %s, fetchMode: "per_task", usageSchema: {}};
 export function buildSubmitRequest() {return {};}
 export function parseSubmitResponse() {return {};}
 export function buildQueryRequest() {return {};}
 export function parseTaskResult() {return {};}
-`, version)
+`, version, string(idsJSON))
 		_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 		require.NoError(t, err)
 		InvalidatePricingCache()
@@ -163,6 +179,21 @@ export function parseTaskResult() {return {};}
 		} else {
 			assert.Equal(t, ycapi.ClientPrices(row.ModelName), row.RetailPriceRows)
 			assert.Greater(t, len(row.RetailPriceRows), len(ycapi.LegacyClientPrices(row.ModelName)))
+		}
+		currentPrices := map[string][]map[string]any{}
+		for _, id := range ids {
+			_, prices := YcapiRuntimeCatalog(jsplugin.DefaultRegistry.Generation(), id)
+			if version == "1.0.1" || version == "1.0.4" {
+				assert.Equal(t, ycapi.LegacyClientPrices(id), prices, "historical price branch remains frozen: %s/%s", id, version)
+			} else {
+				assert.Equal(t, ycapi.ClientPrices(id), prices, "all supported price/reference/ratio rows remain intact: %s/%s", id, version)
+			}
+			currentPrices[id] = prices
+		}
+		if version == "1.0.5" {
+			previousPrices = currentPrices
+		} else if version == "1.0.6" {
+			assert.Equal(t, previousPrices, currentPrices, "1.0.6 preserves every legacy retail amount and row from1.0.5")
 		}
 	}
 }

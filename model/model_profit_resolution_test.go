@@ -2,11 +2,13 @@ package model
 
 import (
 	"fmt"
-	"github.com/QuantumNous/new-api/common"
 	"math"
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -127,16 +129,71 @@ func TestNativeSupplierCostUsesOriginalPrivateWholeOrderBill(t *testing.T) {
 		state := map[string]any{"mediaGenerationV2": true, "gatewayModel": "ycapi-muse-video", "vendorCost": map[string]any{"schema_version": 1, "unit": "CREDIT", "per_usd": "7.2", "maximum_credits": "2", "quote_sha256": strings.Repeat("a", 64), "balance_rate_sha256": modelConfigurationDigest([]any{"CREDIT", "7.2"})}, "vendorBilling": map[string]any{"status": "measured", "basis": "micro_usd_times_frozen_credits_per_usd", "actual_cost_micro_usd": 250000, "vendor_credits": 1.8}}
 		raw, err := common.Marshal(state)
 		require.NoError(t, err)
-		return Task{Status: TaskStatusSuccess, PrivateData: TaskPrivateData{PluginState: raw, Execution: &TaskExecutionSnapshot{TaskPlugin: &TaskPluginSnapshot{Key: "ycapi", Version: "1.0.5"}}}}
+		return Task{Status: TaskStatusSuccess, PrivateData: TaskPrivateData{PluginState: raw, Execution: &TaskExecutionSnapshot{TaskPlugin: &TaskPluginSnapshot{Key: "ycapi", Version: "1.0.5"}}, BillingContext: &TaskBillingContext{TieredSnapshot: &billingexpr.BillingSnapshot{NativeCostCNYPerUSD: "7.3"}}}}
 	}
 	cost, native, known := modelProfitNativeActualCost(original(), "ycapi-muse-video")
 	require.True(t, native)
 	require.True(t, known)
-	require.InDelta(t, 1.8, cost, 1e-12)
+	require.InDelta(t, 1.825, cost, 1e-12, "supplier CREDIT rate7.2 is not the frozen platform CNY rate7.3")
+	t.Run("approved ceiling remains in supplier credits", func(t *testing.T) {
+		task := original()
+		var state map[string]any
+		require.NoError(t, common.Unmarshal(task.PrivateData.PluginState, &state))
+		state["vendorCost"].(map[string]any)["maximum_credits"] = "1.8"
+		raw, err := common.Marshal(state)
+		require.NoError(t, err)
+		task.PrivateData.PluginState = raw
+		cost, native, known := modelProfitNativeActualCost(task, "ycapi-muse-video")
+		require.True(t, native)
+		require.True(t, known, "actual1.8 supplier credits meets the1.8 ceiling even though actual CNY is1.825")
+		assert.InDelta(t, 1.825, cost, 1e-12)
+	})
+	t.Run("current global FX cannot rewrite a frozen bill", func(t *testing.T) {
+		previous := operation_setting.USDExchangeRate
+		t.Cleanup(func() { operation_setting.USDExchangeRate = previous })
+		operation_setting.USDExchangeRate = 99
+		cost, native, known := modelProfitNativeActualCost(original(), "ycapi-muse-video")
+		require.True(t, native)
+		require.True(t, known)
+		assert.InDelta(t, 1.825, cost, 1e-12)
+	})
+	for _, fx := range []string{"", "0", "-7.3", "NaN", "+Inf", "invalid", "1e1000000000"} {
+		t.Run("unavailable frozen FX "+fx, func(t *testing.T) {
+			task := original()
+			task.PrivateData.BillingContext.TieredSnapshot.NativeCostCNYPerUSD = fx
+			before, err := common.Marshal(task.PrivateData)
+			require.NoError(t, err)
+			_, native, known := modelProfitNativeActualCost(task, "ycapi-muse-video")
+			require.True(t, native)
+			assert.False(t, known, "native tasks without valid frozen CNY conversion cannot use current FX or a flat historical tariff")
+			after, err := common.Marshal(task.PrivateData)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "a report must not backfill old private state")
+			if fx == "" {
+				assert.NotContains(t, string(after), "native_cost_cny_per_usd", "old snapshots omit the new optional field")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Task)
+	}{
+		{"missing billing context", func(task *Task) { task.PrivateData.BillingContext = nil }},
+		{"missing tiered snapshot", func(task *Task) { task.PrivateData.BillingContext.TieredSnapshot = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := original()
+			tc.change(&task)
+			_, native, known := modelProfitNativeActualCost(task, "ycapi-muse-video")
+			require.True(t, native)
+			assert.False(t, known)
+		})
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
 	}{
+		{"missing native quote cost", func(s map[string]any) { delete(s, "vendorCost") }},
 		{"missing actual bill", func(s map[string]any) { delete(s, "vendorBilling") }},
 		{"unconfirmed actual bill", func(s map[string]any) { s["vendorBilling"].(map[string]any)["status"] = "review" }},
 		{"above approved ceiling", func(s map[string]any) { s["vendorCost"].(map[string]any)["maximum_credits"] = "1" }},
