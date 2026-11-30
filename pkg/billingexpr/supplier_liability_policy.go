@@ -59,6 +59,7 @@ type SupplierLiabilityDomain struct {
 	RetailExpressionSHA256 string                            `json:"retail_expression_sha256"`
 	SettlementUsagePolicy  string                            `json:"settlement_usage_policy,omitempty"`
 	Token                  *SupplierTokenLiability           `json:"token,omitempty"`
+	TaskUsage              *SupplierTaskUsageLiability       `json:"task_usage,omitempty"`
 }
 
 // Token rates are reviewed maxima over the declared request domain, in the
@@ -120,7 +121,9 @@ func ValidateSupplierLiabilityPolicy(p *SupplierLiabilityPolicy) error {
 		}
 		return nil
 	}
-	if p.Policy != "reviewed_domains" || !supplierLiabilityDigest.MatchString(p.EvidenceSHA256) || p.EffectiveFrom <= 0 || p.EffectiveUntil <= p.EffectiveFrom || p.EffectiveUntil > 253402300799 || len(p.Routes) < 1 || len(p.Routes) > 32 || len(p.Domains) < 1 || len(p.Domains) > 128 {
+	// Unavailable evidence must retain the funding fence. It is an explicit
+	// route-bound refusal, never an empty reviewed tariff or a disabled guard.
+	if p.Policy != "reviewed_domains" && p.Policy != "cost_unavailable" || !supplierLiabilityDigest.MatchString(p.EvidenceSHA256) || p.EffectiveFrom <= 0 || p.EffectiveUntil <= p.EffectiveFrom || p.EffectiveUntil > 253402300799 || len(p.Routes) < 1 || len(p.Routes) > 32 || len(p.Domains) > 128 || p.Policy == "reviewed_domains" && len(p.Domains) < 1 || p.Policy == "cost_unavailable" && len(p.Domains) != 0 {
 		return bad()
 	}
 	if _, err := SupplierLiabilityDecimal(p.CNYPerUSD, true); err != nil {
@@ -182,7 +185,7 @@ func ValidateSupplierLiabilityPolicy(p *SupplierLiabilityPolicy) error {
 		}
 		switch d.Kind {
 		case "task_fixed", "image_fixed":
-			if d.Token != nil || d.SettlementUsagePolicy != "retail_invariant" && d.SettlementUsagePolicy != "retained_exact" {
+			if d.Token != nil || d.TaskUsage != nil || d.SettlementUsagePolicy != "retail_invariant" && d.SettlementUsagePolicy != "retained_exact" {
 				return bad()
 			}
 			if _, err := SupplierLiabilityDecimal(d.MaximumAmount, true); err != nil {
@@ -190,7 +193,7 @@ func ValidateSupplierLiabilityPolicy(p *SupplierLiabilityPolicy) error {
 			}
 		case "token_affine":
 			t := d.Token
-			if t == nil || d.MaximumAmount != "" || d.SettlementUsagePolicy != "" || t.Units != 1000000 || t.MaximumTokens <= 0 || t.MaximumTokens > math.MaxInt32 || t.RateScope != "maximum_reviewed_domain" || t.InputSemantic != "openai_includes_cache" && t.InputSemantic != "anthropic_excludes_cache" || t.CacheMode != "none" && t.CacheMode != "read" && t.CacheMode != "write" && t.CacheMode != "write_ttl" {
+			if t == nil || d.TaskUsage != nil || d.MaximumAmount != "" || d.SettlementUsagePolicy != "" || t.Units != 1000000 || t.MaximumTokens <= 0 || t.MaximumTokens > math.MaxInt32 || t.RateScope != "maximum_reviewed_domain" || t.InputSemantic != "openai_includes_cache" && t.InputSemantic != "anthropic_excludes_cache" || t.CacheMode != "none" && t.CacheMode != "read" && t.CacheMode != "write" && t.CacheMode != "write_ttl" {
 				return bad()
 			}
 			if t.CacheMode != "none" && t.CacheReadAmount == "" || (t.CacheMode == "write" || t.CacheMode == "write_ttl") && t.CacheWriteAmount == "" || t.CacheMode == "write_ttl" && t.CacheWrite1HAmount == "" {
@@ -207,6 +210,10 @@ func ValidateSupplierLiabilityPolicy(p *SupplierLiabilityPolicy) error {
 						return bad()
 					}
 				}
+			}
+		case "task_usage":
+			if err := ValidateSupplierTaskUsageDomain(d); err != nil {
+				return bad()
 			}
 		default:
 			return bad()

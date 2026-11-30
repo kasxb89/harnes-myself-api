@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -154,6 +155,21 @@ func PrepareSupplierTextLiability(c *gin.Context, req *http.Request, info *relay
 		return reviewedTextCostError()
 	}
 	protocol := supplierTokenProtocol(req.URL.Path)
+	var object map[string]any
+	if common.Unmarshal(body, &object) != nil {
+		return reviewedTextCostError()
+	}
+	usageProtocol := protocol
+	if req.URL.Path == "/api/v1/model-runtime/invoke" {
+		var valid bool
+		object, valid = supplierYCTextEnvelope(info, object)
+		if !valid {
+			return reviewedTextCostError()
+		}
+		protocol, usageProtocol = "ycapi_fixed_lane", "openai"
+	} else if object["model"] != info.UpstreamModelName {
+		return reviewedTextCostError()
+	}
 	prepared := &billingexpr.SupplierLiabilityPreparedRequest{Method: req.Method, URL: req.URL.String(), Protocol: protocol, BodyType: "application/json", BodySHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Body: body, Headers: map[string]string{}, HeaderValues: req.Header.Clone()}
 	for key := range req.Header {
 		prepared.Headers[key] = req.Header.Get(key)
@@ -170,17 +186,13 @@ func PrepareSupplierTextLiability(c *gin.Context, req *http.Request, info *relay
 	if err != nil {
 		return reviewedTextCostError()
 	}
-	var object map[string]any
-	if common.Unmarshal(body, &object) != nil || object["model"] != info.UpstreamModelName {
-		return reviewedTextCostError()
-	}
 	var matched *billingexpr.SupplierLiabilityDomain
 	for i := range p.Domains {
 		d := &p.Domains[i]
 		if d.RouteID != route.ID || d.Kind != "token_affine" || d.Token == nil || len(d.UsageExact) != 0 || len(d.UsageBounds) != 0 || !supplierTokenParamsMatch(object, d.ParamsExact) || !supplierTokenRootFields(object, d.ParamsExact) {
 			continue
 		}
-		if !supplierOrdinaryTokenBody(object, protocol, d.Token) || !supplierTokenCapacityBound(c, info, object, protocol, d.Token) {
+		if !supplierOrdinaryTokenBody(object, usageProtocol, d.Token) || !supplierTokenCapacityBound(c, info, object, usageProtocol, d.Token) {
 			continue
 		}
 		if matched != nil {
@@ -193,6 +205,57 @@ func PrepareSupplierTextLiability(c *gin.Context, req *http.Request, info *relay
 	}
 	info.SupplierLiabilitySnapshot = &supplierTextLiabilitySnapshot{DomainID: matched.ID, BodySHA256: prepared.BodySHA256, ModelVersion: CapturedModelConfigurationVersion(c), GroupRatio: b.GroupRatio, BillingTime: b.BillingTime, EvidenceSHA256: p.EvidenceSHA256, Proof: "reviewed_token_upper_bound_expression_only"}
 	return nil
+}
+
+// The existing YC adaptor has already built this fixed-lane envelope. Inspect
+// an owned token view, without rebuilding or changing the actual request. The
+// three envelope price coordinates remain mandatory exact policy selectors.
+func supplierYCTextEnvelope(info *relaycommon.RelayInfo, body map[string]any) (map[string]any, bool) {
+	if info == nil || info.ChannelMeta == nil || len(body) != 6 {
+		return nil, false
+	}
+	entry, ok := YCAPITextModel(info)
+	if !ok || entry.Kind != "text" || len(entry.Prices) != 2 || entry.Prices[0].LaneID == "" || entry.Prices[0].LaneID != entry.Prices[1].LaneID || info.UpstreamModelName != entry.ID && info.UpstreamModelName != entry.UpstreamID {
+		return nil, false
+	}
+	for _, key := range []string{"model_id", "modality", "lane_id", "messages", "stream", "params"} {
+		if _, present := body[key]; !present {
+			return nil, false
+		}
+	}
+	if body["model_id"] != entry.UpstreamID || body["modality"] != "chat" || body["lane_id"] != entry.Prices[0].LaneID {
+		return nil, false
+	}
+	messages, ok := body["messages"].([]any)
+	if !ok || len(messages) == 0 {
+		return nil, false
+	}
+	if _, ok := body["stream"].(bool); !ok {
+		return nil, false
+	}
+	params, ok := body["params"].(map[string]any)
+	if !ok || params["max_tokens"] == nil {
+		return nil, false
+	}
+	for _, key := range []string{"model", "model_id", "modality", "lane_id", "messages", "stream", "params", "parameters", "operation", "attachments", "lane_ids", "pinned_lane_id", "pinned_lane_ids", "extra_body"} {
+		if _, present := params[key]; present {
+			return nil, false
+		}
+	}
+	// These nested YC controls have no reviewed ordinary-token accounting
+	// contract here. Do not inherit the standard OpenAI metadata allowlist or
+	// interpret an opaque vendor extension as a free default.
+	for _, key := range []string{"metadata", "store", "audio", "modalities", "video", "web_search_options"} {
+		if _, present := params[key]; present {
+			return nil, false
+		}
+	}
+	view := maps.Clone(params)
+	view["model"], view["messages"], view["stream"] = info.UpstreamModelName, messages, body["stream"]
+	for _, key := range []string{"model_id", "modality", "lane_id"} {
+		view[key] = body[key]
+	}
+	return view, true
 }
 
 func supplierTokenProtocol(path string) string {

@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -54,6 +56,7 @@ func BindCapturedTextRoutes(c *gin.Context, info *relaycommon.RelayInfo) {
 // request-local for every legacy family. Sticky funding/attempt fences are not
 // cleared when a later route or fallback omits its policy.
 func BindCapturedSupplierLiability(c *gin.Context, info *relaycommon.RelayInfo) {
+	legacyRequired := info.SupplierLiabilityPolicy != nil || info.SupplierLiabilitySnapshot != nil || info.SupplierLiabilityFundingRequired || info.SupplierLiabilityProviderAttempted
 	info.SupplierLiabilityPolicy = nil
 	info.SupplierLiabilitySnapshot = nil
 	value, ok := c.Get(modelConfigurationCaptureKey)
@@ -62,6 +65,9 @@ func BindCapturedSupplierLiability(c *gin.Context, info *relaycommon.RelayInfo) 
 	}
 	capture := value.(modelConfigurationCapture)
 	if capture.Record != nil {
+		if !legacyRequired && capturedNativeSupplierPolicyScope(c, info, capture) {
+			return
+		}
 		// Captured published definitions are immutable; guards never mutate it.
 		// Explicit disable is absence for a fresh request. Sticky request flags
 		// still prevent a later fallback from shedding an earlier active policy.
@@ -69,6 +75,27 @@ func BindCapturedSupplierLiability(c *gin.Context, info *relaycommon.RelayInfo) 
 			info.SupplierLiabilityPolicy = policy
 		}
 	}
+}
+
+// Native quotes own an independently frozen, strictly checked whole-order
+// tariff. Only AttachMediaGenerationQuote installs both this private typed
+// context and the authenticated operation binding. JSON/spec/header markers
+// cannot opt a legacy request out, nor can a fallback shed a sticky fence.
+func capturedNativeSupplierPolicyScope(c *gin.Context, info *relaycommon.RelayInfo, capture modelConfigurationCapture) bool {
+	if c == nil || c.Request == nil || info == nil || info.ChannelMeta == nil || info.Billing != nil || info.TextCostProviderAttempted || capture.Record == nil || capture.Record.Definition.MediaExecution == nil || capture.Version == "" {
+		return false
+	}
+	value, exists := c.Get(mediaGenerationPrivateContextKey)
+	private, typed := value.(mediaGenerationContext)
+	if !exists || !typed || private.Quote.QuoteID == "" || private.Quote.OperationKey == "" || private.Quote.TaskID != "" || private.Quote.ExpiresAt <= time.Now().Unix() || private.Quote.Model != capture.Name || private.Quote.ModelConfigVersion != capture.Version || private.Frozen.Request.Model != capture.Name || private.Frozen.Request.ModelVersion != capture.Version || info.OriginModelName != capture.Name || info.UserId != private.Quote.UserID || info.TokenId != private.Quote.TokenID || info.ChannelId != private.Quote.ChannelID || common.GenerateHMAC("media-v2-key:"+info.ApiKey) != private.Quote.CredentialDigest {
+		return false
+	}
+	binding, bound := model.MediaGenerationQuoteBindingFromContext(c.Request.Context())
+	if !bound || binding != MediaGenerationBinding(&private.Quote) {
+		return false
+	}
+	expression, priced := billing_setting.ResolveTaskBillingExpr("ycapi", capture.Name, capture.Name)
+	return priced && validateMediaGenerationStrictQuote(&private.Quote, private.Frozen, expression) == nil
 }
 
 // An explicit binding chooses the existing host adapter, independently of the

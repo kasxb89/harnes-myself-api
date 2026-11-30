@@ -419,7 +419,7 @@ func validateModelSupplierLiabilityPolicy(def ModelConfiguration) error {
 		}
 	}
 	for _, domain := range p.Domains {
-		if domain.Kind == "token_affine" && def.Kind != "text" || domain.Kind == "task_fixed" && def.Kind == "text" || domain.Kind == "image_fixed" && def.Kind != "image" {
+		if domain.Kind == "token_affine" && def.Kind != "text" || (domain.Kind == "task_fixed" || domain.Kind == "task_usage") && def.Kind == "text" || domain.Kind == "image_fixed" && def.Kind != "image" {
 			return errors.New("Supplier liability domain does not match the model kind")
 		}
 		if !expressions[domain.RetailExpressionSHA256] {

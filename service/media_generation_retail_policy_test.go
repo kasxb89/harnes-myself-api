@@ -1,15 +1,21 @@
 package service
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -630,6 +636,19 @@ func TestSupplierLiabilityWholeOrderGuard(t *testing.T) {
 		p.CNYPerUSD = "7.3"
 		require.Error(t, billingexpr.ValidateSupplierLiabilityPolicy(p))
 	})
+	t.Run("unavailable cost retains the funding fence without fabricated domains", func(t *testing.T) {
+		p := &billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "cost_unavailable", EvidenceSHA256: strings.Repeat("a", 64), EffectiveFrom: 1, EffectiveUntil: 253402300799, CNYPerUSD: "7.3", QuotaPerUSD: "500000",
+			Routes: []billingexpr.SupplierLiabilityRoute{{ID: "actual-unavailable-route", ChannelID: 1, ChannelConfigSHA256: strings.Repeat("b", 64), CredentialSHA256: strings.Repeat("c", 64), UpstreamModel: "synthetic", Protocol: "task_plugin", Method: "POST", Origin: "https://synthetic.invalid", Path: "/generation"}}}
+		require.NoError(t, billingexpr.ValidateSupplierLiabilityPolicy(p))
+		info := &relaycommon.RelayInfo{SupplierLiabilityPolicy: p}
+		assert.True(t, DeferSupplierLiabilityFunding(info))
+		assert.ErrorIs(t, supplierLiabilityPolicyCurrent(info), ErrSupplierLiabilityUnavailable)
+		p.Domains = []billingexpr.SupplierLiabilityDomain{{ID: "not-a-reviewed-tariff"}}
+		require.Error(t, billingexpr.ValidateSupplierLiabilityPolicy(p))
+		p.Domains = nil
+		p.Policy = "reviewed_domains"
+		require.Error(t, billingexpr.ValidateSupplierLiabilityPolicy(p))
+	})
 	t.Run("account and priced headers require exact reviewed metadata", func(t *testing.T) {
 		e := &billingexpr.SupplierLiabilityPreparedRequest{Headers: map[string]string{"Authorization": "Bearer synthetic"}, HeaderValues: map[string][]string{"Authorization": {"Bearer synthetic"}, "Content-Type": {"application/json"}}}
 		assert.True(t, supplierLiabilityHeadersMatch(nil, e))
@@ -786,4 +805,242 @@ func TestMediaGenerationNativeTariffLogIsAdminOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCurrentSupplierPolicyOfflineReview reviews private configuration data, not
+// an actual supplier request or an HTTP/funding qualification. The ordinary
+// service TestMain still owns its existing ephemeral in-memory SQLite harness.
+func TestCurrentSupplierPolicyOfflineReview(t *testing.T) {
+	inputPath := os.Getenv("SUPPLIER_POLICY_REVIEW_INPUT")
+	inputSHA := os.Getenv("SUPPLIER_POLICY_REVIEW_INPUT_SHA256")
+	outputPath := os.Getenv("SUPPLIER_POLICY_REVIEW_OUTPUT")
+	if inputPath == "" && inputSHA == "" && outputPath == "" {
+		t.Skip("private source-bound offline review input not supplied")
+	}
+	require.True(t, filepath.IsAbs(inputPath) && filepath.IsAbs(outputPath) && inputPath != outputPath, "absolute distinct input/output paths required")
+	require.Regexp(t, `^[a-f0-9]{64}$`, inputSHA)
+	info, err := os.Lstat(inputPath)
+	require.NoError(t, err)
+	require.True(t, info.Mode().IsRegular() && info.Mode().Perm() == 0600 && info.Size() > 0 && info.Size() <= 8<<20, "bounded regular0600 input required")
+	raw, err := os.ReadFile(inputPath)
+	require.NoError(t, err)
+	require.Equal(t, inputSHA, fmt.Sprintf("%x", sha256.Sum256(raw)), "exact private input bytes must match")
+	type reviewDefinition struct {
+		Model       string                   `json:"model"`
+		Kind        string                   `json:"kind"`
+		GroupRatios map[string]string        `json:"group_ratios"`
+		Definition  model.ModelConfiguration `json:"definition"`
+	}
+	var input struct {
+		SchemaVersion       int                `json:"schema_version"`
+		ExpectedDefinitions int                `json:"expected_definitions"`
+		Definitions         []reviewDefinition `json:"definitions"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	require.NoError(t, decoder.Decode(&input))
+	require.ErrorIs(t, decoder.Decode(&struct{}{}), io.EOF)
+	require.Equal(t, 1, input.SchemaVersion)
+	require.True(t, input.ExpectedDefinitions > 0 && input.ExpectedDefinitions <= 512)
+	require.Len(t, input.Definitions, input.ExpectedDefinitions, "never silently omit candidate definitions")
+	if _, err := os.Lstat(outputPath); !os.IsNotExist(err) {
+		t.Fatal("review output must be a new file")
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(outputPath))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Clean(filepath.Dir(outputPath)), parent, "output parent must not resolve through symlinks")
+
+	// Resolve only values present in this complete definition. No global tariff,
+	// provider key, cache or database is read and no missing rate defaults to zero.
+	expressionFor := func(def model.ModelConfiguration, route billingexpr.SupplierLiabilityRoute) (string, bool) {
+		if route.PluginKey != "" {
+			if rawOverrides, present := def.Pricing["billing_setting.plugin_billing_expr"]; present {
+				overrides, ok := rawOverrides.(map[string]any)
+				if !ok {
+					return "", false
+				}
+				// Complete model drafts scope overrides by plugin key. The
+				// normal model storage layer flattens plugin::model later.
+				if value, present := overrides[route.PluginKey]; present {
+					expression, ok := value.(string)
+					return expression, ok && expression != ""
+				}
+			}
+		}
+		mode, _ := def.Pricing["billing_setting.billing_mode"].(string)
+		expression, ok := def.Pricing["billing_setting.billing_expr"].(string)
+		return expression, mode == "tiered_expr" && ok && expression != ""
+	}
+	rows := []map[string]any{}
+	definitions := []map[string]any{}
+	counts := map[string]int{"static_margin_only": 0, "UNAVAILABLE": 0, "UNSUPPORTED": 0, "INVALID": 0}
+	seen := map[string]bool{}
+	expectedRows := 0
+	reviewUnix := time.Now().Unix()
+	for _, item := range input.Definitions {
+		def := item.Definition
+		require.True(t, item.Model != "" && len(item.Model) <= 256 && !seen[item.Model] && item.Model == def.ModelName && item.Kind == def.Kind, "unique exact definition identity required")
+		seen[item.Model] = true
+		require.True(t, len(item.GroupRatios) > 0 && len(item.GroupRatios) <= 32, "effective group ratios must be explicit, never assumed1")
+		groups := make([]string, 0, len(item.GroupRatios))
+		for group, ratio := range item.GroupRatios {
+			require.True(t, group != "" && len(group) <= 128)
+			_, err := billingexpr.SupplierLiabilityDecimal(ratio, false)
+			require.NoError(t, err, "bounded exact group ratio required")
+			groups = append(groups, group)
+		}
+		sort.Strings(groups)
+		policy := def.SupplierLiabilityPolicy
+		policyErr := billingexpr.ValidateSupplierLiabilityPolicy(policy)
+		domains := []billingexpr.SupplierLiabilityDomain{{}}
+		if policy != nil && len(policy.Domains) > 0 {
+			domains = policy.Domains
+		}
+		expectedRows += len(domains) * len(groups)
+		require.LessOrEqual(t, expectedRows, 32768, "bounded review row count")
+		actualDomains := 0
+		if policy != nil {
+			actualDomains = len(policy.Domains)
+		}
+		definitionResult := map[string]any{"model": item.Model, "kind": item.Kind, "policy_validation_ok": policyErr == nil, "actual_policy_domain_count": actualDomains, "review_domain_slots": len(domains), "group_count": len(groups), "ready": false}
+		if policyErr != nil {
+			definitionResult["policy_validation_error"] = policyErr.Error()
+		}
+		definitions = append(definitions, definitionResult)
+		for _, domain := range domains {
+			for _, group := range groups {
+				row := map[string]any{"model": item.Model, "kind": item.Kind, "domain_id": domain.ID, "domain_kind": domain.Kind, "route_id": domain.RouteID, "group": group, "group_ratio": item.GroupRatios[group], "classification": "UNSUPPORTED", "ready": false, "HTTP_supplier_qualification": false}
+				status, reason := "UNSUPPORTED", "no_private_supplier_policy_dedicated_policy_requires_separate_review"
+				if policy != nil {
+					row["policy"] = policy.Policy
+					row["explicit_cost_unavailable_refusal"] = policy.Policy == "cost_unavailable"
+				}
+				classify := func() {
+					if policyErr != nil {
+						status, reason = "INVALID", "actual_policy_validation_failed"
+						return
+					}
+					if policy == nil || policy.Policy == "disabled" {
+						return
+					}
+					if reviewUnix < policy.EffectiveFrom || reviewUnix >= policy.EffectiveUntil {
+						status, reason = "UNAVAILABLE", "policy_not_effective_at_actual_review_time"
+						return
+					}
+					if policy.Policy == "cost_unavailable" {
+						status, reason = "UNAVAILABLE", "explicit_route_bound_refusal_not_profitability"
+						return
+					}
+					groupDecimal, _ := billingexpr.SupplierLiabilityDecimal(item.GroupRatios[group], false)
+					groupRatio, _ := groupDecimal.Float64()
+					if !def.Enabled || groupRatio <= 0 {
+						reason = "disabled_or_nonbillable_group_preserved_not_made_paid"
+						return
+					}
+					var route billingexpr.SupplierLiabilityRoute
+					for _, candidate := range policy.Routes {
+						if candidate.ID == domain.RouteID {
+							route = candidate
+						}
+					}
+					expression, ok := expressionFor(def, route)
+					if !ok {
+						reason = "complete_definition_has_no_supported_frozen_expression"
+						return
+					}
+					row["expression_sha256"] = billingexpr.ExprHashString(expression)
+					if domain.RetailExpressionSHA256 != billingexpr.ExprHashString(expression) {
+						status, reason = "INVALID", "domain_expression_hash_mismatch"
+						return
+					}
+					qpuDecimal, err := billingexpr.SupplierLiabilityDecimal(policy.QuotaPerUSD, true)
+					if err != nil {
+						status, reason = "INVALID", "invalid_locked_quota_conversion"
+						return
+					}
+					qpu, _ := qpuDecimal.Float64()
+					version, _ := billingexpr.ParseExprVersion(expression)
+					snapshot := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprVersion: version, ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: groupRatio, QuotaPerUnit: qpu, UsageFacts: maps.Clone(domain.UsageExact)}
+					if version != 1 {
+						reason = "unreviewed_expression_version"
+						return
+					}
+					switch domain.Kind {
+					case "token_affine":
+						row["proof_function"] = "supplierTokenMarginProven"
+						row["billing_unit_semantics"] = "token_output_divided_by1000000"
+						if domain.Token.InputSemantic == "openai_includes_cache" && (domain.Token.CacheMode == "write" || domain.Token.CacheMode == "write_ttl") {
+							reason = "current_ordinary_OpenAI_cachewrite_body_semantics_unsupported_even_if_AST_margin_would_pass"
+							return
+						}
+						if !supplierTokenMarginProven(expression, groupRatio, &domain, policy) {
+							reason = "token_affine_margin_not_proven"
+							return
+						}
+					case "task_usage":
+						row["proof_function"] = "supplierH3UsageMarginProven"
+						row["billing_unit_semantics"] = "whole_task_USD_no_token_division"
+						snapshot.TaskUsageBilling = true
+						if snapshot.UsageFacts == nil {
+							snapshot.UsageFacts = map[string]any{}
+						}
+						if !supplierH3UsageMarginProven(snapshot, domain, policy) {
+							reason = "bounded_task_component_margin_not_proven"
+							return
+						}
+					case "task_fixed", "image_fixed":
+						row["proof_function"] = "supplierLiabilityRetailInvariant+ComputeTieredQuotaWithRequest+AssertSupplierLiabilityQuota"
+						retained := domain.SettlementUsagePolicy == "retained_exact"
+						row["declared_retained_fact_assumption"] = retained
+						row["actual_retention_capability_verified"] = false
+						if !supplierLiabilityRetailInvariant(expression, retained, domain.UsageExact, domain) {
+							reason = "retail_not_invariant_over_declared_exact_facts"
+							return
+						}
+						if route.Protocol == "task_plugin" {
+							snapshot.TaskUsageBilling = true
+							row["billing_unit_semantics"] = "whole_task_USD_no_token_division"
+						} else if route.Protocol == "openai_image" {
+							row["billing_unit_semantics"] = "HTTP_image_normal_token_engine_conversion"
+						} else {
+							reason = "unreviewed_fixed_carrier_conversion"
+							return
+						}
+						result, err := billingexpr.ComputeTieredQuotaWithRequest(snapshot, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: domain.UsageExact})
+						if err != nil || result.Clamp != nil || AssertSupplierLiabilityQuota(result.ActualQuotaAfterGroup, domain.MaximumAmount, domain.Currency, domain.PerUSD, policy.CNYPerUSD, policy.QuotaPerUSD) != nil {
+							reason = "fixed_whole_order_margin_not_proven_by_actual_quota_conversion"
+							return
+						}
+					default:
+						reason = "unreviewed_domain_kind"
+						return
+					}
+					status, reason = "static_margin_only", "actual_source_math_over_declared_domain_not_HTTP_vendor_or_route_qualification"
+				}
+				classify()
+				row["classification"], row["reason"] = status, reason
+				counts[status]++
+				rows = append(rows, row)
+			}
+		}
+	}
+	require.Len(t, rows, expectedRows, "every input domain/group or explicit no-domain refusal must be classified")
+	for _, row := range rows {
+		require.Equal(t, false, row["ready"], "static arithmetic cannot assert executable qualification")
+		if row["classification"] == "static_margin_only" {
+			require.NotEqual(t, "cost_unavailable", row["policy"], "unknown cost must never become a profitable sale")
+		}
+	}
+	output := map[string]any{"schema_version": 1, "status": "OFFLINE_SOURCE_BOUND_CLASSIFICATION_ONLY", "input_sha256": inputSHA, "review_unix": reviewUnix, "expected_definitions": input.ExpectedDefinitions, "reviewed_definitions": len(definitions), "expected_rows": expectedRows, "reviewed_rows": len(rows), "classification_counts": counts, "definitions": definitions, "rows": rows, "forbidden_unsupported_as_ready": 0, "HTTP_supplier_qualification": false, "network_or_persistent_DB_operations_by_helper": 0, "existing_service_TestMain_ephemeral_SQLite_not_removed": true}
+	encoded, err := json.MarshalIndent(output, "", "  ")
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(encoded), 16<<20)
+	file, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	require.NoError(t, err)
+	_, writeErr := file.Write(append(encoded, '\n'))
+	syncErr, closeErr := file.Sync(), file.Close()
+	require.NoError(t, writeErr)
+	require.NoError(t, syncErr)
+	require.NoError(t, closeErr)
+	t.Logf("offline supplier-policy review classified %d definitions/%d rows; no runtime qualification", len(definitions), len(rows))
 }

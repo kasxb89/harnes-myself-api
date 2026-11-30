@@ -29,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/ycapi"
 	"github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
@@ -2120,6 +2121,9 @@ func TestUnifiedSupplierMediaLiabilityGuard(t *testing.T) {
 		name, body string
 		alter      func(*billingexpr.SupplierLiabilityPolicy)
 	}{
+		{"explicit-unavailable-cost", `{"model":"ycapi-doubao-seedream-5-0-pro","prompt":"synthetic","resolution":"1k","size":"1:1","n":1}`, func(p *billingexpr.SupplierLiabilityPolicy) {
+			p.Policy, p.Domains = "cost_unavailable", nil
+		}},
 		{"wrong-public-model", `{"model":"synthetic-unregistered-image","prompt":"synthetic","n":1}`, nil},
 		{"wrong-native-identity", `{"model":"ycapi-doubao-seedream-5-0-pro","prompt":"synthetic","resolution":"1k","size":"1:1","n":1}`, func(p *billingexpr.SupplierLiabilityPolicy) {
 			p.Domains[0].ParamsExact["model_id"] = "different-unreviewed-native"
@@ -2206,4 +2210,263 @@ func TestUnifiedSupplierMediaLiabilityGuard(t *testing.T) {
 	afterWallet, afterToken := f.balance(t)
 	require.Equal(t, beforeWallet, afterWallet)
 	require.Equal(t, beforeToken, afterToken)
+}
+
+// This exercises normal configuration persistence only. The private route,
+// evidence digest and tariff are synthetic; no provider or admission proof is
+// created by storing them, and no model request is submitted.
+func TestUnifiedSupplierTaskUsagePolicyPersistence(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	const name = "MiniMax-H3"
+	base := "https://supplier-task-policy.invalid"
+	channel := model.Channel{Id: 1173, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "Synthetic task policy storage", Models: name, Group: "default", Key: "synthetic-policy-storage-key", BaseURL: &base}
+	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "hailuo"})
+	require.NoError(t, channel.Insert())
+	plugin, ok := jsplugin.DefaultRegistry.Get("hailuo")
+	require.True(t, ok)
+	expression := `tier("synthetic_policy_storage", u("seconds") * 0.1)`
+	now := time.Now().Unix()
+	policy := &billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "reviewed_domains", EvidenceSHA256: strings.Repeat("a", 64), EffectiveFrom: now - 60, EffectiveUntil: now + 3600, CNYPerUSD: "7.3", QuotaPerUSD: "500000",
+		Routes:  []billingexpr.SupplierLiabilityRoute{{ID: "synthetic-h3-storage", ChannelID: channel.Id, ChannelConfigSHA256: model.CapacityChannelConfigHash(&channel), CredentialSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(channel.Key))), UpstreamModel: name, Protocol: "task_plugin", Method: "POST", Origin: base, Path: "/v2/video_generation", PluginKey: "hailuo", PluginVersion: plugin.Meta.Version, PluginSourceSHA256: plugin.SourceHash, HeadersExact: map[string]string{"x-policy-fixture": "storage-only"}}},
+		Domains: []billingexpr.SupplierLiabilityDomain{{ID: "synthetic-usage-storage", RouteID: "synthetic-h3-storage", Kind: "task_usage", Currency: "CNY", RetailExpressionSHA256: billingexpr.ExprHashString(expression), SettlementUsagePolicy: "bounded_components", ParamsExact: map[string]any{"model": name, "ratio": "16:9", "context_ir_enabled": false, "fast_mode": false}, UsageExact: map[string]any{"long_video": false}, TaskUsage: &billingexpr.SupplierTaskUsageLiability{Profile: "hailuo_h3", AllowedMaterials: []string{"image", "video"}}}}}
+	for _, rate := range []struct{ resolution, amount string }{{"480P", "0.06000236"}, {"768P", "0.0897396"}, {"1080P", "0.13997618"}, {"2K", "0.149566"}} {
+		maximum := "30"
+		if rate.resolution == "2K" {
+			maximum = "15"
+		}
+		policy.Domains[0].TaskUsage.Variants = append(policy.Domains[0].TaskUsage.Variants, billingexpr.SupplierTaskUsageVariant{UsageExact: map[string]any{"resolution": rate.resolution, "long_video": false}, Multiplier: "1",
+			UsageBounds: map[string]billingexpr.SupplierLiabilityBound{"seconds": {Min: "4", Max: maximum}, "input_images": {Min: "0", Max: "9"}, "input_video_seconds": {Min: "0", Max: "15"}},
+			Components:  []billingexpr.SupplierTaskUsageComponent{{UsageKey: "seconds", Unit: "second", Amount: rate.amount, FreeQuantity: "0"}, {UsageKey: "input_video_seconds", Unit: "second", Amount: rate.amount, FreeQuantity: "0"}, {UsageKey: "input_images", Unit: "count", Amount: "0.0501486", FreeQuantity: "5"}}})
+	}
+	readStored := func() (model.ModelConfigurationDocument, string) {
+		var option model.Option
+		require.NoError(t, f.db.Where(&model.Option{Key: model.ModelConfigurationKey}).First(&option).Error)
+		var document model.ModelConfigurationDocument
+		require.NoError(t, common.UnmarshalJsonStr(option.Value, &document))
+		return document, option.Value
+	}
+	snapshot, err := model.GetModelConfigurationSnapshot(name)
+	require.NoError(t, err)
+	require.Len(t, snapshot.Entries, 1)
+	definition := snapshot.Entries[0].Definition
+	definition.Kind, definition.Enabled = "video", true
+	definition.ContextWindow, definition.MaxOutputTokens, definition.DefaultOutputTokens = nil, nil, nil
+	definition.Parameters = nil
+	definition.Source = "Synthetic private policy JSON persistence; not provider, route or profit qualification"
+	definition.Routes = []model.ModelConfigurationRoute{{ChannelID: channel.Id, Group: "default", UpstreamModel: name, Enabled: true}}
+	definition.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression, "billing_setting.plugin_billing_expr": map[string]any{"hailuo": expression}}
+	definition.SupplierLiabilityPolicy = policy
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, definition))
+	draft, err := model.GetModelConfigurationSnapshot(name)
+	require.NoError(t, err)
+	require.NotNil(t, draft.Entries[0].Draft)
+	require.Equal(t, policy, draft.Entries[0].Draft.Definition.SupplierLiabilityPolicy)
+	stored, _ := readStored()
+	require.Equal(t, policy, stored.Drafts[name].Definition.SupplierLiabilityPolicy, "read the actual dialect JSON document, not just the cache")
+	require.NoError(t, model.PublishModelConfigurations(draft.Revision, []string{name}, ""))
+	stored, beforeRejectedSave := readStored()
+	require.Equal(t, policy, stored.Published[name].Definition.SupplierLiabilityPolicy)
+	_, stillDraft := stored.Drafts[name]
+	require.False(t, stillDraft)
+	current, err := model.GetModelConfigurationSnapshot(name)
+	require.NoError(t, err)
+	require.Equal(t, policy, current.Entries[0].Definition.SupplierLiabilityPolicy)
+	text := current.Entries[0].Definition
+	text.Kind, text.Parameters = "text", nil
+	text.ContextWindow, text.MaxOutputTokens = common.GetPointer(32768), common.GetPointer(4096)
+	text.BudgetField = "max_tokens"
+	err = model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, text)
+	require.ErrorContains(t, err, "Supplier liability domain does not match the model kind")
+	_, afterRejectedSave := readStored()
+	require.Equal(t, beforeRejectedSave, afterRejectedSave, "the rejected text-kind save cannot modify the published policy or add a draft")
+	require.Zero(t, f.posts)
+	for _, table := range []any{&model.Task{}, &model.WalletFundingRequest{}} {
+		var count int64
+		require.NoError(t, f.db.Model(table).Count(&count).Error)
+		require.Zero(t, count)
+	}
+}
+
+func TestUnifiedSupplierPolicySeparatesVerifiedNativeOverlap(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	f.engine = gin.New()
+	f.engine.Use(middleware.RequestId())
+	f.engine.Use(func(c *gin.Context) {
+		if c.GetHeader("X-Test-Untyped-Native") == "1" {
+			c.Set("host_media_generation_v2_quote", map[string]any{"spec": "media-v2"})
+		}
+	})
+	SetRouter(f.engine, WebAssets{})
+	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU })
+	source, err := plugins.Source("ycapi")
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	const name = "ycapi-doubao-seedream-5-0-pro"
+	contract, ok := ycapi.LookupMediaContract(name)
+	require.True(t, ok)
+	legacy, ok := ycapi.Lookup(name)
+	require.True(t, ok, "the same ID must actually support both existing execution families")
+	base, lane := "https://ycapi.token6688.com", contract.NativeID+"@synthetic-overlap:head"
+	channel := model.Channel{Id: 1174, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "Synthetic overlap policy regression", Models: name, Group: "default", Key: "synthetic-overlap-key", BaseURL: &base}
+	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
+	channel.SetOtherSettings(kitdto.ChannelOtherSettings{DisableTaskPollingSleep: true})
+	require.NoError(t, channel.Insert())
+	model.InitChannelCache()
+	expression := `u("spec") == "media-v2" ? tier("native", u("vendor_credits") * 1.2 / 7.2) : tier("legacy", 0.01)`
+	legacySpec := ""
+	for _, offer := range legacy.Offers {
+		if offer.Params["resolution"] == "1k" && offer.Params["size"] == "1:1" {
+			legacySpec = offer.ID
+			break
+		}
+	}
+	require.NotEmpty(t, legacySpec)
+	now := time.Now().Unix()
+	policy := &billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "reviewed_domains", EvidenceSHA256: strings.Repeat("b", 64), EffectiveFrom: now - 60, EffectiveUntil: now + 3600, CNYPerUSD: "7.3", QuotaPerUSD: "500000",
+		Routes:  []billingexpr.SupplierLiabilityRoute{{ID: "legacy-only", ChannelID: channel.Id, ChannelConfigSHA256: model.CapacityChannelConfigHash(&channel), CredentialSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(channel.Key))), UpstreamModel: name, Protocol: "task_plugin", Method: "POST", Origin: base, Path: "/api/v1/model-runtime/invoke", PluginKey: "ycapi", PluginVersion: plugin.Meta.Version, PluginSourceSHA256: plugin.SourceHash}},
+		Domains: []billingexpr.SupplierLiabilityDomain{{ID: "legacy-unprofitable", RouteID: "legacy-only", Kind: "task_fixed", MaximumAmount: "0.02", Currency: "USD", RetailExpressionSHA256: billingexpr.ExprHashString(expression), SettlementUsagePolicy: "retained_exact", UsageExact: map[string]any{"spec": legacySpec, "vendor_credits": float64(0)}, ParamsExact: map[string]any{"model_id": contract.NativeID, "modality": "image", "operation": "generate", "lane_id": legacy.Prices[0].LaneID, "count": float64(1), "mode": "text-to-image", "resolution": "1k", "size": "1:1"}}}}
+	published := publishUnifiedFixture(t, name, func(def *model.ModelConfiguration) {
+		def.Kind, def.Enabled, def.Parameters = "image", true, nil
+		def.ContextWindow, def.MaxOutputTokens, def.DefaultOutputTokens = nil, nil, nil
+		def.Source = "Synthetic overlap namespace regression only; not supplier qualification"
+		def.Routes = []model.ModelConfigurationRoute{{ChannelID: channel.Id, Group: "default", UpstreamModel: name, Enabled: true}}
+		def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression}
+		def.SupplierLiabilityPolicy = policy
+		def.MediaExecution = &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: lane, LegacyPolicy: "preserve", ParameterPolicy: "reviewed_contract", Intents: []string{"text"}, ContractSHA256: service.MediaGenerationDigest(contract), QualificationSHA256: strings.Repeat("c", 64), CheckedAt: "2026-11-30"}
+	})
+	invokes := 0
+	client, oldTransport := service.GetHttpClient(), service.GetHttpClient().Transport
+	t.Cleanup(func() { client.Transport = oldTransport })
+	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "ycapi.token6688.com", r.URL.Host, "all egress is intercepted and synthetic")
+		var reply any
+		switch r.URL.Path {
+		case "/v1/pricing-estimate":
+			reply = map[string]any{"effective_total_rmb": .02, "required_freeze_rmb": .02, "billing_mode": "fixed_amount", "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": lane, "is_delivery_head": true}}}
+		case "/api/v1/model-runtime/dry-run":
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			reply = map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": lane, "modality": "image", "wire": map[string]any{"channel_id": lane, "method": "POST", "body": body["params"]}}
+		case "/v1/skills/balance":
+			reply = map[string]any{"credits": map[string]any{"unit": "CREDIT", "per_usd": 7.2}}
+		case "/api/v1/model-runtime/invoke":
+			invokes++
+			var body map[string]any
+			require.NoError(t, common.DecodeJson(r.Body, &body))
+			require.Equal(t, lane, body["lane_id"], "a native operation must never use the legacy procurement lane")
+			reply = map[string]any{"task_id": "synthetic-overlap-original", "status": "pending", "is_final": false, "model": map[string]any{"public_model": contract.UpstreamPublicID}}
+		default:
+			return nil, fmt.Errorf("overlap fixture denies unexpected outbound %s", r.URL.Path)
+		}
+		raw, err := common.Marshal(reply)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw)), Request: r}, nil
+	})
+	legacyBody := `{"model":"ycapi-doubao-seedream-5-0-pro","prompt":"synthetic legacy","resolution":"1k","size":"1:1","n":1}`
+	for _, header := range []string{"", "X-Test-Untyped-Native", "X-Native-Spec"} {
+		req := httptest.NewRequest("POST", "/v1/images/generations", strings.NewReader(legacyBody))
+		req.Header.Set("Authorization", "Bearer sk-h3routermember")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Prefer", "respond-async")
+		if header != "" {
+			req.Header.Set(header, "1")
+		}
+		response := httptest.NewRecorder()
+		f.engine.ServeHTTP(response, req)
+		require.Equal(t, 400, response.Code, response.Body.String())
+		if header != "X-Test-Untyped-Native" {
+			require.Contains(t, response.Body.String(), "model_price_error")
+		}
+		require.Zero(t, invokes)
+	}
+	var funded int64
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Count(&funded).Error)
+	require.Zero(t, funded)
+	request := service.MediaGenerationRequest{ClientOperationID: "82255011-f6bb-4a29-a00e-b76e8daa06f4", Model: name, ModelVersion: model.ModelExecutionConfigurationVersion(name, published), Intent: ycapi.MediaIntentText, Parameters: map[string]any{"prompt": "synthetic native", "mode": "text-to-image", "resolution": "1k", "size": "1:1", "count": float64(1)}, Assets: map[string][]string{}}
+	raw, err := common.Marshal(request)
+	require.NoError(t, err)
+	quoted := f.request(t, "POST", "/v1/media-v2/quotes", string(raw), "h3routermember")
+	require.Equal(t, 200, quoted.Code, quoted.Body.String())
+	var quoteReply struct {
+		Data service.MediaGenerationQuoteReply `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(quoted.Body.Bytes(), &quoteReply))
+	var quote model.MediaGenerationQuote
+	require.NoError(t, f.db.Where("quote_id = ?", quoteReply.Data.QuoteID).Take(&quote).Error)
+	var frozen service.MediaGenerationFrozen
+	require.NoError(t, common.UnmarshalJsonStr(string(quote.UsageFactsJSON), &frozen))
+	require.NotEqual(t, expression, frozen.StrictMargin.Expression, "the effective positive-step expression must differ, reproducing the duplicate-validation boundary")
+	attached := func() (*gin.Context, *relaycommon.RelayInfo) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest("POST", "/v1/media-v2/tasks", nil)
+		ctx.Set("id", 792)
+		ctx.Set("token_id", 792)
+		ctx.Set("token_key", "h3routermember")
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "default")
+		require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, &channel, name))
+		require.Nil(t, service.CaptureModelConfiguration(ctx, name))
+		require.NoError(t, service.AttachMediaGenerationQuote(ctx, &quote), "normal host attachment verifies the actual saved quote")
+		info := &relaycommon.RelayInfo{UserId: 792, TokenId: 792, OriginModelName: name, UsingGroup: "default", UserGroup: "default", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id, ApiKey: channel.Key}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprVersion: 1, ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), TaskUsageBilling: true, GroupRatio: 1, QuotaPerUnit: 500000, UsageFacts: frozen.Facts}}
+		require.NoError(t, service.ValidateMediaGenerationQuotedPrice(ctx, info))
+		return ctx, info
+	}
+	ctx, info := attached()
+	service.BindCapturedSupplierLiability(ctx, info)
+	require.Nil(t, info.SupplierLiabilityPolicy, "only the verified native namespace avoids the independent legacy policy")
+	for _, condition := range []string{"missing-binding", "untyped", "required", "attempted", "already-bound-legacy"} {
+		ctx, info := attached()
+		switch condition {
+		case "missing-binding":
+			ctx.Request = ctx.Request.WithContext(context.Background())
+		case "untyped":
+			ctx.Set("host_media_generation_v2_quote", map[string]any{"spec": "media-v2"})
+		case "required":
+			info.SupplierLiabilityFundingRequired = true
+		case "attempted":
+			info.SupplierLiabilityProviderAttempted = true
+		case "already-bound-legacy":
+			info.SupplierLiabilityPolicy = policy
+		}
+		service.BindCapturedSupplierLiability(ctx, info)
+		require.NotNil(t, info.SupplierLiabilityPolicy, condition)
+	}
+	submit, err := common.Marshal(map[string]any{"quote_id": quote.QuoteID, "client_operation_id": quote.ClientOpID, "request_sha256": quote.RequestSHA256})
+	require.NoError(t, err)
+	accepted := f.request(t, "POST", "/v1/media-v2/tasks", string(submit), "h3routermember")
+	require.Equal(t, 200, accepted.Code, accepted.Body.String())
+	require.Equal(t, 1, invokes)
+	require.NoError(t, f.db.Where("quote_id = ?", quote.QuoteID).Take(&quote).Error)
+	require.NotEmpty(t, quote.TaskID)
+	original := f.task(t, quote.TaskID)
+	require.EqualValues(t, quote.ReserveQuota, original.Quota)
+	require.Equal(t, frozen.StrictMargin.Expression, original.PrivateData.BillingContext.TieredSnapshot.ExprString)
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Count(&funded).Error)
+	require.EqualValues(t, 1, funded)
+	// Accepted receipt-first remains independent of expiry and current config.
+	current, err := model.GetModelConfigurationSnapshot(name)
+	require.NoError(t, err)
+	changed := current.Entries[0].Definition
+	changed.SupplierLiabilityPolicy.Domains[0].MaximumAmount = "0.03"
+	require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, changed))
+	current, err = model.GetModelConfigurationSnapshot(name)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(current.Revision, []string{name}, ""))
+	require.NoError(t, f.db.Model(&model.MediaGenerationQuote{}).Where("quote_id = ?", quote.QuoteID).Update("expires_at", 1).Error)
+	replayed := f.request(t, "POST", "/v1/media-v2/tasks", string(submit), "h3routermember")
+	require.Equal(t, 200, replayed.Code, replayed.Body.String())
+	require.Contains(t, replayed.Body.String(), quote.TaskID)
+	require.Contains(t, replayed.Body.String(), `"replayed":true`)
+	require.Equal(t, 1, invokes)
+	retained := f.task(t, quote.TaskID)
+	require.Equal(t, original.PrivateData.FundingRequestId, retained.PrivateData.FundingRequestId)
+	require.Equal(t, original.Quota, retained.Quota)
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Count(&funded).Error)
+	require.EqualValues(t, 1, funded)
 }
