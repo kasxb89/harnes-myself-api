@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"mime"
@@ -66,6 +67,36 @@ export const protocols = {openai_video: {
   render: function(ctx, task) { return {id: task.task_id, status: "completed"}; }
 }};
 `
+
+func TestPreparedTaskRequestEvidenceReadsOnlyCachedDescriptor(t *testing.T) {
+	plugin, err := pluginruntime.NewRegistry().Register(mockPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	adaptor := New(plugin)
+	_, err = adaptor.PreparedTaskRequestEvidence()
+	require.Error(t, err, "evidence cannot build a missing descriptor")
+	adaptor.submit = &requestDescriptor{URL: "https://synthetic.invalid/submit", Body: map[string]any{"count": 1}, Headers: map[string]string{"Authorization": "Bearer synthetic"}}
+	evidence, err := adaptor.PreparedTaskRequestEvidence()
+	require.NoError(t, err)
+	assert.Equal(t, "POST", evidence.Method)
+	assert.Equal(t, plugin.SourceHash, evidence.PluginSourceSHA256)
+	assert.Equal(t, `{"count":1}`, string(evidence.Body))
+	assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(evidence.Body)), evidence.BodySHA256)
+	assert.True(t, evidence.HasCompletionUsage)
+	evidence.Body[0] = '!'
+	evidence.Headers["Authorization"] = "changed"
+	again, err := adaptor.PreparedTaskRequestEvidence()
+	require.NoError(t, err)
+	assert.Equal(t, `{"count":1}`, string(again.Body))
+	assert.Equal(t, "Bearer synthetic", again.Headers["Authorization"])
+	// The cached descriptor has no prompt; invoking mockPlugin's submit hook
+	// would throw. Reading evidence above neither invokes that hook nor sends IO.
+	adaptor.submit.Body = map[string]any{"image": map[string]any{"__fileRef": "request_file:image"}}
+	_, err = adaptor.PreparedTaskRequestEvidence()
+	require.Error(t, err, "unresolved file bytes cannot borrow a JSON-only proof")
+	adaptor.submit.BodyType = "multipart"
+	_, err = adaptor.PreparedTaskRequestEvidence()
+	require.Error(t, err)
+}
 
 func TestTaskAdaptorRejectsDeprecatedClientResponse(t *testing.T) {
 	source := strings.Replace(mockPlugin, `taskData: {accepted: true, status: resp.statusCode},`, `taskData: {}, clientResponse: {id: ctx.publicTaskId},`, 1)

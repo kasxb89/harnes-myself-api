@@ -501,6 +501,24 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (_ *TaskSubmit
 	if err := service.ValidateMediaGenerationQuotedPrice(c, info); err != nil {
 		return nil, service.TaskErrorWrapperLocal(err, "quote_changed", http.StatusConflict)
 	}
+	service.BindCapturedSupplierLiability(c, info)
+	if info.SupplierLiabilityPolicy != nil || info.SupplierLiabilityFundingRequired {
+		provider, ok := adaptor.(channel.TaskPreparedRequestEvidenceProvider)
+		if !ok {
+			return nil, service.TaskErrorWrapperLocal(service.ErrSupplierLiabilityUnavailable, "model_price_error", http.StatusBadRequest)
+		}
+		evidence, evidenceErr := provider.PreparedTaskRequestEvidence()
+		if evidenceErr != nil {
+			return nil, service.TaskErrorWrapperLocal(service.ErrSupplierLiabilityUnavailable, "model_price_error", http.StatusBadRequest)
+		}
+		var usage map[string]any
+		if info.TieredBillingSnapshot != nil {
+			usage = info.TieredBillingSnapshot.UsageFacts
+		}
+		if err := service.AssertTaskSupplierLiability(c, info, evidence, usage); err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "model_price_error", http.StatusBadRequest)
+		}
+	}
 	c.Set("model_configuration_billing_started", true)
 	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
 	if info.Billing == nil && !info.PriceData.FreeModel {

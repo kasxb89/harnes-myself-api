@@ -9532,6 +9532,12 @@
     "Select a supported media retail policy": "Sélectionnez une politique de prix média prise en charge",
     "A disabled media retail policy cannot retain an exception": "Une politique de prix média désactivée ne peut conserver aucune exception",
     "Bind the media retail policy to the current price, route, qualification, and reviewed evidence": "Associez la politique de prix média au tarif, au canal, à la qualification et aux justificatifs examinés actuels",
-    "Media retail exceptions require distinct exact specifications and a same-model official total": "Les exceptions de prix média exigent des spécifications exactes distinctes et un montant officiel total pour le même modèle"
+    "Media retail exceptions require distinct exact specifications and a same-model official total": "Les exceptions de prix média exigent des spécifications exactes distinctes et un montant officiel total pour le même modèle",
+    "invalid supplier liability policy": "Politique de coût fournisseur non valide",
+    "Select one prospective supplier liability policy": "Sélectionnez une seule politique de coût fournisseur",
+    "Supplier liability policy does not match an enabled model route": "La politique de coût ne correspond à aucune route de modèle activée",
+    "Supplier liability domain does not match the model kind": "Le périmètre du coût fournisseur ne correspond pas au type du modèle",
+    "Supplier liability policy requires its reviewed retail expression": "La politique de coût exige le tarif utilisateur approuvé",
+    "supplier liability policy unavailable": "Le coût fournisseur de cette spécification doit être vérifié par un administrateur"
   }
 }

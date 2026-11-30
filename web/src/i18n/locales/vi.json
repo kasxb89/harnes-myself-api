@@ -9532,6 +9532,12 @@
     "Select a supported media retail policy": "Chọn chính sách giá bán nội dung đa phương tiện được hỗ trợ",
     "A disabled media retail policy cannot retain an exception": "Chính sách giá bán đã tắt không thể giữ lại ngoại lệ",
     "Bind the media retail policy to the current price, route, qualification, and reviewed evidence": "Liên kết chính sách giá bán với giá, kênh, kết quả xác minh khả năng và bằng chứng đã duyệt hiện tại",
-    "Media retail exceptions require distinct exact specifications and a same-model official total": "Ngoại lệ giá bán cần thông số chính xác riêng biệt và tổng giá chính thức của cùng mẫu"
+    "Media retail exceptions require distinct exact specifications and a same-model official total": "Ngoại lệ giá bán cần thông số chính xác riêng biệt và tổng giá chính thức của cùng mẫu",
+    "invalid supplier liability policy": "Chính sách chi phí nhà cung cấp không hợp lệ",
+    "Select one prospective supplier liability policy": "Chỉ chọn một chính sách chi phí nhà cung cấp",
+    "Supplier liability policy does not match an enabled model route": "Chính sách chi phí không khớp tuyến mô hình đang bật",
+    "Supplier liability domain does not match the model kind": "Phạm vi chi phí không khớp loại mô hình",
+    "Supplier liability policy requires its reviewed retail expression": "Chính sách chi phí yêu cầu mức giá người dùng đã được duyệt",
+    "supplier liability policy unavailable": "Chi phí nhà cung cấp cho cấu hình này chưa được xác minh. Hãy liên hệ quản trị viên"
   }
 }

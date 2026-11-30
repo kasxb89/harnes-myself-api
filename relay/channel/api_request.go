@@ -534,10 +534,13 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// transparent stream retries.
 	relayClient := *client
 	relayClient.CheckRedirect = keepUpstreamRedirectResponse
+	if err := service.PrepareSupplierLiabilityFunding(c, req, info); err != nil {
+		return nil, err
+	}
 	if err := service.PrepareReviewedTextCostFunding(c, req, info); err != nil {
 		return nil, err
 	}
-	if info.TextCostSnapshot != nil {
+	if info.TextCostSnapshot != nil || info.SupplierLiabilitySnapshot != nil {
 		relayClient.CheckRedirect = service.RejectReviewedTextCostRedirect
 	}
 	if common2.DebugEnabled && req != nil && req.URL != nil {
@@ -572,10 +575,11 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// Track every actual provider attempt, but only opted-in requests enforce
 	// the new cap. A nil-policy request never changes its retry behavior.
 	info.TextCostProviderAttempted = true
+	info.SupplierLiabilityProviderAttempted = true
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		var policyError *types.NewAPIError
-		if info.TextCostSnapshot != nil && errors.As(err, &policyError) && policyError.GetErrorCode() == types.ErrorCodeModelPriceError {
+		if (info.TextCostSnapshot != nil || info.SupplierLiabilitySnapshot != nil) && errors.As(err, &policyError) && policyError.GetErrorCode() == types.ErrorCodeModelPriceError {
 			return nil, policyError
 		}
 		logger.LogError(c, common2.LogText("do request failed: %s", err.Error()))

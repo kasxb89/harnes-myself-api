@@ -9532,6 +9532,12 @@
     "Select a supported media retail policy": "請選擇支援的媒體售價政策",
     "A disabled media retail policy cannot retain an exception": "已停用的媒體售價政策不能保留例外規則",
     "Bind the media retail policy to the current price, route, qualification, and reviewed evidence": "請將媒體售價政策綁定至目前價格、渠道、能力驗證及審核證據",
-    "Media retail exceptions require distinct exact specifications and a same-model official total": "媒體售價例外須逐項符合具體規格，並提供同型號官方總價"
+    "Media retail exceptions require distinct exact specifications and a same-model official total": "媒體售價例外須逐項符合具體規格，並提供同型號官方總價",
+    "invalid supplier liability policy": "上游成本准入策略無效",
+    "Select one prospective supplier liability policy": "請選擇一套上游成本准入策略",
+    "Supplier liability policy does not match an enabled model route": "上游成本准入策略與已啟用渠道不符",
+    "Supplier liability domain does not match the model kind": "上游成本適用範圍與模型類型不符",
+    "Supplier liability policy requires its reviewed retail expression": "上游成本准入策略需要使用已審核的用戶價格",
+    "supplier liability policy unavailable": "目前規格的上游成本尚未核准，請聯絡管理員"
   }
 }

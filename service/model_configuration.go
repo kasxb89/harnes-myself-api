@@ -25,6 +25,7 @@ func CheckModelBillingConfiguration(c *gin.Context, name string) *types.NewAPIEr
 }
 
 func BindCapturedTextRoutes(c *gin.Context, info *relaycommon.RelayInfo) {
+	BindCapturedSupplierLiability(c, info)
 	info.TextRouteBindings = nil
 	info.TextCostPolicy = nil
 	info.TextCostSnapshot = nil
@@ -45,6 +46,27 @@ func BindCapturedTextRoutes(c *gin.Context, info *relaycommon.RelayInfo) {
 	for _, route := range capture.Record.Definition.Routes {
 		if route.Enabled {
 			info.TextRouteBindings = append(info.TextRouteBindings, relaycommon.TextRouteBinding{ChannelID: route.ChannelID, Group: route.Group, UpstreamModel: route.UpstreamModel, Protocol: route.TextProtocol})
+		}
+	}
+}
+
+// BindCapturedSupplierLiability keeps prospective cost evidence private and
+// request-local for every legacy family. Sticky funding/attempt fences are not
+// cleared when a later route or fallback omits its policy.
+func BindCapturedSupplierLiability(c *gin.Context, info *relaycommon.RelayInfo) {
+	info.SupplierLiabilityPolicy = nil
+	info.SupplierLiabilitySnapshot = nil
+	value, ok := c.Get(modelConfigurationCaptureKey)
+	if !ok {
+		return
+	}
+	capture := value.(modelConfigurationCapture)
+	if capture.Record != nil {
+		// Captured published definitions are immutable; guards never mutate it.
+		// Explicit disable is absence for a fresh request. Sticky request flags
+		// still prevent a later fallback from shedding an earlier active policy.
+		if policy := capture.Record.Definition.SupplierLiabilityPolicy; policy != nil && policy.Policy != "disabled" {
+			info.SupplierLiabilityPolicy = policy
 		}
 	}
 }

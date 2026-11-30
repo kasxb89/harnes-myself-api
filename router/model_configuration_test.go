@@ -1557,7 +1557,7 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
 	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
 	oldGroups, oldSpecial := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
-	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1,"yunshu-managed":0}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1,"yunshu-managed":0,"Boss":1}`))
 	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
 	t.Cleanup(func() {
 		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU
@@ -1825,5 +1825,385 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 			})
 		}
 	})
+	t.Run("published-official-alias-Boss-group", func(t *testing.T) {
+		bossChannel := model.Channel{Id: 50, Type: constant.ChannelTypeDeepSeek, Status: common.ChannelStatusEnabled, Name: "Synthetic Boss official", Models: "boss-synthetic-flash", Group: "Boss", Key: "synthetic-boss-official-key", BaseURL: &base, ModelMapping: common.GetPointer(`{"boss-synthetic-flash":"deepseek-flash"}`)}
+		require.NoError(t, bossChannel.Insert())
+		aliasPolicy := policy
+		aliasPolicy.ChannelID = 50
+		aliasPolicy.ChannelConfigSHA256 = model.CapacityChannelConfigHash(&bossChannel)
+		publishUnifiedFixture(t, "boss-synthetic-flash", func(def *model.ModelConfiguration) {
+			def.Kind = "text"
+			def.Enabled = true
+			def.Routes = []model.ModelConfigurationRoute{{ChannelID: 50, Group: "Boss", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true}}
+			def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": billingexpr.ReviewedFlashRetailExpression}
+			def.TextCostPolicy = &aliasPolicy
+		})
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		require.Nil(t, service.CaptureModelConfiguration(ctx, "boss-synthetic-flash"))
+		info := &relaycommon.RelayInfo{OriginModelName: "boss-synthetic-flash", UsingGroup: "Boss", UserGroup: "Boss", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 50, ChannelType: constant.ChannelTypeDeepSeek, ApiKey: bossChannel.Key, UpstreamModelName: "deepseek-flash"}, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingTime: now, ExprString: billingexpr.ReviewedFlashRetailExpression, ExprHash: aliasPolicy.RetailExpressionSHA, GroupRatio: 1, QuotaPerUnit: 500000}}
+		service.BindCapturedTextRoutes(ctx, info)
+		req, _ := http.NewRequest("POST", "https://api.deepseek.com/v1/chat/completions", strings.NewReader(`{"model":"deepseek-flash","messages":[{"role":"user","content":"synthetic Boss"}]}`))
+		req.Header.Set("Authorization", "Bearer "+bossChannel.Key)
+		require.NoError(t, service.PrepareReviewedTextCostOutbound(ctx, req, info))
+		require.NotNil(t, info.TextCostSnapshot)
+		info.PriceData.GroupRatioInfo.GroupRatio = .5
+		require.Error(t, service.PrepareReviewedTextCostOutbound(ctx, req, info), "discounted aliases must not borrow the ratio1 proof")
+		require.Nil(t, info.Billing)
+	})
+
 	require.Zero(t, secondHop)
+}
+
+func TestUnifiedSupplierTokenLiabilityGuard(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	oldGroups := ratio_setting.GroupRatio2JSONString()
+	oldSpecial := ratio_setting.GroupGroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1,"yunshu-managed":0}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+	})
+	base := "https://supplier-token.invalid"
+	ch := model.Channel{Id: 1170, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "Synthetic reviewed token", Models: "synthetic-strict-token", Group: "default", Key: "synthetic-token-key", BaseURL: &base, ModelMapping: common.GetPointer(`{"synthetic-strict-token":"synthetic-native-token"}`)}
+	require.NoError(t, ch.Insert())
+	expression := `tier("reviewed", (p+cr+c>0 ? max((p+cr*0.02+c*4)*1.2, p+cr*0.02+c*4+14.6) : 0.0)/7.3)`
+	now := time.Now().Unix()
+	policy := billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "reviewed_domains", EvidenceSHA256: strings.Repeat("d", 64), EffectiveFrom: now - 60, EffectiveUntil: now + 3600, CNYPerUSD: "7.3", QuotaPerUSD: "500000", Routes: []billingexpr.SupplierLiabilityRoute{{ID: "token-route", ChannelID: ch.Id, ChannelConfigSHA256: model.CapacityChannelConfigHash(&ch), CredentialSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(ch.Key))), UpstreamModel: "synthetic-native-token", Protocol: "openai", Method: "POST", Origin: base, Path: "/v1/chat/completions"}}, Domains: []billingexpr.SupplierLiabilityDomain{{ID: "ordinary", RouteID: "token-route", Kind: "token_affine", Currency: "CNY", RetailExpressionSHA256: billingexpr.ExprHashString(expression), Token: &billingexpr.SupplierTokenLiability{InputAmount: "1", OutputAmount: "4", CacheReadAmount: "0.02", CacheWriteAmount: "0", CacheWrite1HAmount: "0", Units: 1000000, CacheMode: "read", InputSemantic: "openai_includes_cache", MaximumTokens: 32768, RateScope: "maximum_reviewed_domain"}}}}
+	publish := func(expr string, p billingexpr.SupplierLiabilityPolicy) string {
+		p.Domains = append([]billingexpr.SupplierLiabilityDomain(nil), p.Domains...)
+		p.Domains[0].RetailExpressionSHA256 = billingexpr.ExprHashString(expr)
+		record := publishUnifiedFixture(t, "synthetic-strict-token", func(def *model.ModelConfiguration) {
+			def.Kind = "text"
+			def.Enabled = true
+			def.Routes = []model.ModelConfigurationRoute{{ChannelID: ch.Id, Group: "default", UpstreamModel: "synthetic-native-token", TextProtocol: "openai", Enabled: true}}
+			def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expr}
+			def.SupplierLiabilityPolicy = &p
+		})
+		return model.ModelExecutionConfigurationVersion("synthetic-strict-token", record)
+	}
+	version := publish(expression, policy)
+	for _, path := range []string{"/api/pricing", "/v1/models"} {
+		public := unifiedRequest(t, f, "GET", path, "", "")
+		require.Equal(t, 200, public.Code, public.Body.String())
+		for _, private := range []string{"supplier_liability_policy", "credential_sha256", "maximum_reviewed_domain", policy.EvidenceSHA256} {
+			require.NotContains(t, public.Body.String(), private)
+		}
+	}
+	snapshot, err := model.GetModelConfigurationSnapshot("synthetic-strict-token")
+	require.NoError(t, err)
+	inherited := snapshot.Entries[0].Definition
+	inherited.DisplayName = "old dashboard preserves private authority"
+	inherited.SupplierLiabilityPolicy = nil
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, inherited))
+	snapshot, err = model.GetModelConfigurationSnapshot("synthetic-strict-token")
+	require.NoError(t, err)
+	require.NotNil(t, snapshot.Entries[0].Draft.Definition.SupplierLiabilityPolicy)
+	posts := 0
+	var expectedFunding int64
+	client := service.GetHttpClient()
+	priorTransport := client.Transport
+	t.Cleanup(func() { client.Transport = priorTransport })
+	client.Transport = imageUploadRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "supplier-token.invalid" {
+			return nil, fmt.Errorf("synthetic egress denied")
+		}
+		posts++
+		var actual int64
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&actual).Error)
+		require.Equal(t, expectedFunding, actual, "one original funding identity exists before provider IO")
+		body := `{"id":"synthetic","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"synthetic answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"prompt_tokens_details":{"cached_tokens":90}}}`
+		if strings.HasSuffix(req.URL.Path, "/embeddings") {
+			body = `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]},{"object":"embedding","index":1,"embedding":[0.2,0.3]}],"model":"synthetic-native-embedding","usage":{"prompt_tokens":100,"total_tokens":100}}`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	for _, tc := range []struct {
+		name, expr, body string
+		max              int64
+		admitted         bool
+	}{
+		{"approved-function", expression, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":"synthetic"}],"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}],"max_tokens":10}`, 32768, true},
+		{"provider-tool", expression, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":"synthetic"}],"tools":[{"type":"web_search"}],"max_tokens":10}`, 32768, false},
+		{"image-domain", expression, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://not-read.invalid/image"}}]}],"max_tokens":10}`, 32768, false},
+		{"capacity-not-short-profile", expression, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":"synthetic"}],"max_tokens":1}`, 100, false},
+		{"equal-not-strict", `tier("equal",(p+cr*0.02+c*4)/7.3)`, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":"synthetic"}],"max_tokens":10}`, 32768, false},
+		{"integer-folding", `tier("retail",(p+cr+c>0 ? (p+cr+c)+((1000000000000*1000000000000)/1000000000000/1000000000000)*4 : 0.0))`, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":"synthetic"}],"max_tokens":10}`, 32768, false},
+		{"max-unsafe-other-branch", `max(tier("reviewed",(p+cr+c>0 ? p+cr*0.02+c*4+14.6 : 0.0)/7.3),tier("unsafe",p*1000000000000))`, `{"model":"synthetic-strict-token","messages":[{"role":"user","content":"synthetic"}],"max_tokens":10}`, 32768, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := policy
+			copy.Domains = append([]billingexpr.SupplierLiabilityDomain(nil), policy.Domains...)
+			token := *policy.Domains[0].Token
+			token.MaximumTokens = tc.max
+			copy.Domains[0].Token = &token
+			version = publish(tc.expr, copy)
+			var beforeFunding int64
+			require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&beforeFunding).Error)
+			expectedFunding = beforeFunding
+			if tc.admitted {
+				expectedFunding++
+			}
+			beforePosts := posts
+			beforeWallet, beforeToken := f.balance(t)
+			r := unifiedRequest(t, f, "POST", "/v1/chat/completions", tc.body, version)
+			var afterFunding int64
+			require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&afterFunding).Error)
+			if tc.admitted {
+				require.Equal(t, 200, r.Code, r.Body.String())
+				require.Equal(t, beforePosts+1, posts)
+				require.Equal(t, beforeFunding+1, afterFunding)
+				var logs []model.Log
+				require.NoError(t, f.logDB.Where("request_id = ? AND type = ?", r.Header().Get(common.RequestIdKey), model.LogTypeConsume).Find(&logs).Error)
+				require.Len(t, logs, 1)
+				require.Greater(t, logs[0].Quota, 0)
+				require.NoError(t, service.AssertSupplierLiabilityQuota(logs[0].Quota, "0.0000198", "CNY", "", "7.3", "500000"))
+			} else {
+				require.Equal(t, 400, r.Code, r.Body.String())
+				require.Contains(t, r.Body.String(), `"code":"model_price_error"`)
+				require.Equal(t, beforePosts, posts)
+				require.Equal(t, beforeFunding, afterFunding)
+				afterWallet, afterToken := f.balance(t)
+				require.Equal(t, beforeWallet, afterWallet)
+				require.Equal(t, beforeToken, afterToken)
+			}
+			require.NotContains(t, r.Body.String(), "supplier_liability_policy")
+			require.NotContains(t, r.Body.String(), `"accepted":false`)
+		})
+	}
+	t.Run("embedding-aggregate-input-only", func(t *testing.T) {
+		embeddingChannel := ch
+		embeddingChannel.Id = 1171
+		embeddingChannel.Type = constant.ChannelTypeAli
+		embeddingChannel.Models = "synthetic-strict-embedding"
+		embeddingChannel.ModelMapping = common.GetPointer(`{"synthetic-strict-embedding":"synthetic-native-embedding"}`)
+		require.NoError(t, embeddingChannel.Insert())
+		embeddingExpression := `tier("embedding",p>0 ? max(p*0.5*1.2,p*0.5+14.6)/7.3 : 0.0)`
+		embeddingPolicy := policy
+		embeddingPolicy.Routes = append([]billingexpr.SupplierLiabilityRoute(nil), policy.Routes...)
+		embeddingPolicy.Domains = append([]billingexpr.SupplierLiabilityDomain(nil), policy.Domains...)
+		embeddingPolicy.Routes[0].ChannelID = 1171
+		embeddingPolicy.Routes[0].ChannelConfigSHA256 = model.CapacityChannelConfigHash(&embeddingChannel)
+		embeddingPolicy.Routes[0].UpstreamModel = "synthetic-native-embedding"
+		embeddingPolicy.Routes[0].Protocol = "embedding"
+		embeddingPolicy.Routes[0].Path = "/compatible-mode/v1/embeddings"
+		embeddingPolicy.Domains[0].RetailExpressionSHA256 = billingexpr.ExprHashString(embeddingExpression)
+		embeddingPolicy.Domains[0].Token = &billingexpr.SupplierTokenLiability{InputAmount: "0.5", OutputAmount: "0", Units: 1000000, CacheMode: "none", InputSemantic: "openai_includes_cache", MaximumTokens: 65536, RateScope: "maximum_reviewed_domain"}
+		record := publishUnifiedFixture(t, "synthetic-strict-embedding", func(def *model.ModelConfiguration) {
+			def.Kind = "text"
+			def.Enabled = true
+			def.Routes = []model.ModelConfigurationRoute{{ChannelID: 1171, Group: "default", UpstreamModel: "synthetic-native-embedding", TextProtocol: "openai", Enabled: true}}
+			def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": embeddingExpression}
+			def.SupplierLiabilityPolicy = &embeddingPolicy
+		})
+		embeddingVersion := model.ModelExecutionConfigurationVersion("synthetic-strict-embedding", record)
+		candidates, err := model.ListClientModelCandidates()
+		require.NoError(t, err)
+		for _, candidate := range candidates {
+			if candidate.ID == "synthetic-strict-embedding" {
+				require.False(t, candidate.ChatEligible, "reviewed token billing does not advertise Chat support")
+			}
+		}
+		var beforeChatFunds int64
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&beforeChatFunds).Error)
+		beforeChatPosts := posts
+		chat := unifiedRequest(t, f, "POST", "/v1/chat/completions", `{"model":"synthetic-strict-embedding","messages":[{"role":"user","content":"not an embedding request"}],"max_tokens":10}`, embeddingVersion)
+		require.Equal(t, 400, chat.Code, chat.Body.String())
+		require.Equal(t, beforeChatPosts, posts)
+		var afterChatFunds int64
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&afterChatFunds).Error)
+		require.Equal(t, beforeChatFunds, afterChatFunds)
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&expectedFunding).Error)
+		expectedFunding++
+		before := posts
+		positive := unifiedRequest(t, f, "POST", "/v1/embeddings", `{"model":"synthetic-strict-embedding","input":["first","second"]}`, embeddingVersion)
+		require.Equal(t, 200, positive.Code, positive.Body.String())
+		var vectors struct {
+			Data []struct {
+				Index     int       `json:"index"`
+				Embedding []float64 `json:"embedding"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(positive.Body.Bytes(), &vectors))
+		require.Len(t, vectors.Data, 2)
+		require.Equal(t, 0, vectors.Data[0].Index)
+		require.Equal(t, 1, vectors.Data[1].Index)
+		require.Equal(t, []float64{0.2, 0.3}, vectors.Data[1].Embedding)
+		require.Equal(t, before+1, posts)
+		negative := unifiedRequest(t, f, "POST", "/v1/embeddings", `{"model":"synthetic-strict-embedding","input":["first","second","third"]}`, embeddingVersion)
+		require.Equal(t, 400, negative.Code, negative.Body.String())
+		require.Contains(t, negative.Body.String(), `"code":"model_price_error"`)
+		require.Equal(t, before+1, posts)
+		var actualFunds int64
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&actualFunds).Error)
+		require.Equal(t, expectedFunding, actualFunds)
+	})
+	t.Run("disabled-is-old-flow-but-cannot-drop-sticky-fence", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{SupplierLiabilityPolicy: &billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "disabled"}}
+		require.False(t, service.DeferSupplierLiabilityFunding(info))
+		info.SupplierLiabilityPolicy = &policy
+		require.True(t, service.DeferSupplierLiabilityFunding(info))
+		info.SupplierLiabilityPolicy = nil
+		require.True(t, service.DeferSupplierLiabilityFunding(info))
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		require.Error(t, service.PrepareSupplierLiabilityFunding(ctx, nil, info))
+	})
+}
+
+func TestUnifiedSupplierMediaLiabilityGuard(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	oldGroups, oldSpecial := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1,"yunshu-managed":0}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+	})
+	source, err := plugins.Source("ycapi")
+	require.NoError(t, err)
+	loaded, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	const name = "ycapi-doubao-seedream-5-0-pro"
+	base := "https://supplier-media.invalid"
+	ch := model.Channel{Id: 1172, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "Synthetic whole-order supplier", Models: name, Group: "default", Key: "synthetic-whole-order-key", BaseURL: &base}
+	ch.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
+	require.NoError(t, ch.Insert())
+	require.NoError(t, model.RefreshMediaConcurrencyPools(context.Background()))
+	expression := `tier("synthetic_whole_order", 0.01)`
+	now := time.Now().Unix()
+	policy := billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "reviewed_domains", EvidenceSHA256: strings.Repeat("e", 64), EffectiveFrom: now - 60, EffectiveUntil: now + 3600, CNYPerUSD: "7.3", QuotaPerUSD: "500000", Routes: []billingexpr.SupplierLiabilityRoute{{ID: "image-task", ChannelID: ch.Id, ChannelConfigSHA256: model.CapacityChannelConfigHash(&ch), CredentialSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(ch.Key))), UpstreamModel: name, Protocol: "task_plugin", Method: "POST", Origin: base, Path: "/api/v1/model-runtime/invoke", PluginKey: "ycapi", PluginVersion: loaded.Meta.Version, PluginSourceSHA256: loaded.SourceHash}}, Domains: []billingexpr.SupplierLiabilityDomain{{ID: "single-square-generation", RouteID: "image-task", Kind: "task_fixed", MaximumAmount: "0.005", Currency: "USD", RetailExpressionSHA256: billingexpr.ExprHashString(expression), SettlementUsagePolicy: "retail_invariant", ParamsExact: map[string]any{"model_id": "doubao-seedream-5-0-pro", "modality": "image", "operation": "generate", "lane_id": "doubao-seedream-5-0-pro@MTK:default", "count": float64(1), "mode": "text-to-image", "resolution": "1k", "size": "1:1"}}}}
+	publish := func(p billingexpr.SupplierLiabilityPolicy) string {
+		record := publishUnifiedFixture(t, name, func(def *model.ModelConfiguration) {
+			def.Kind, def.Enabled = "image", true
+			def.ContextWindow, def.MaxOutputTokens, def.DefaultOutputTokens = nil, nil, nil
+			def.Parameters = map[string]any{"type": "object", "properties": map[string]any{"resolution": map[string]any{"type": "string", "enum": []any{"1k"}}, "n": map[string]any{"type": "integer", "enum": []any{float64(1)}}}}
+			def.Routes = []model.ModelConfigurationRoute{{ChannelID: ch.Id, Group: "default", UpstreamModel: name, Enabled: true}}
+			def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression, "billing_setting.plugin_billing_expr": map[string]any{"ycapi": expression}}
+			def.SupplierLiabilityPolicy = &p
+		})
+		return model.ModelExecutionConfigurationVersion(name, record)
+	}
+	posts, deniedEgress := 0, 0
+	client := service.GetHttpClient()
+	priorTransport := client.Transport
+	t.Cleanup(func() { client.Transport = priorTransport })
+	client.Transport = imageUploadRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "supplier-media.invalid" || req.Method != "POST" || req.URL.Path != "/api/v1/model-runtime/invoke" {
+			deniedEgress++
+			return nil, fmt.Errorf("synthetic egress denied")
+		}
+		posts++
+		var funding int64
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&funding).Error)
+		require.EqualValues(t, 1, funding, "the final task transport retains exactly its original pre-funded identity")
+		var body map[string]any
+		require.NoError(t, common.DecodeJson(req.Body, &body))
+		require.Equal(t, "doubao-seedream-5-0-pro", body["model_id"])
+		require.NotEmpty(t, body["client_request_id"])
+		encoded, err := common.Marshal(map[string]any{"task_id": "synthetic-original-supplier-task", "status": "pending", "is_final": false})
+		require.NoError(t, err)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(encoded)), Request: req}, nil
+	})
+	var ref bytes.Buffer
+	require.NoError(t, png.Encode(&ref, image.NewNRGBA(image.Rect(0, 0, 1, 1))))
+	referenceBody, err := common.Marshal(map[string]any{"model": name, "prompt": "synthetic unreviewed reference", "resolution": "1k", "size": "1:1", "n": 1, "images": []string{"data:image/png;base64," + base64.StdEncoding.EncodeToString(ref.Bytes())}})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, body string
+		alter      func(*billingexpr.SupplierLiabilityPolicy)
+	}{
+		{"wrong-public-model", `{"model":"synthetic-unregistered-image","prompt":"synthetic","n":1}`, nil},
+		{"wrong-native-identity", `{"model":"ycapi-doubao-seedream-5-0-pro","prompt":"synthetic","resolution":"1k","size":"1:1","n":1}`, func(p *billingexpr.SupplierLiabilityPolicy) {
+			p.Domains[0].ParamsExact["model_id"] = "different-unreviewed-native"
+		}},
+		{"reference-not-in-domain", string(referenceBody), nil},
+		{"equal-retail-liability", `{"model":"ycapi-doubao-seedream-5-0-pro","prompt":"synthetic","resolution":"1k","size":"1:1","n":1}`, func(p *billingexpr.SupplierLiabilityPolicy) { p.Domains[0].MaximumAmount = "0.01" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := policy
+			copy.Domains = append([]billingexpr.SupplierLiabilityDomain(nil), policy.Domains...)
+			copy.Domains[0].ParamsExact = maps.Clone(policy.Domains[0].ParamsExact)
+			if tc.alter != nil {
+				tc.alter(&copy)
+			}
+			version := publish(copy)
+			wallet, token := f.balance(t)
+			r := unifiedRequest(t, f, "POST", "/v1/images/generations", tc.body, version)
+			if tc.name == "wrong-public-model" {
+				require.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
+			} else {
+				require.Equal(t, 400, r.Code, r.Body.String())
+				if tc.name == "reference-not-in-domain" {
+					// The existing generation schema rejects this unsupported key
+					// before the cost guard. Preserve its actual classification.
+					require.Contains(t, r.Body.String(), "Unsupported generation parameter: images")
+				} else {
+					require.Contains(t, r.Body.String(), `"code":"model_price_error"`)
+				}
+			}
+			require.Zero(t, posts)
+			var funding int64
+			require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&funding).Error)
+			require.Zero(t, funding)
+			afterWallet, afterToken := f.balance(t)
+			require.Equal(t, wallet, afterWallet)
+			require.Equal(t, token, afterToken)
+		})
+	}
+	version := publish(policy)
+	accepted := unifiedRequest(t, f, "POST", "/v1/images/generations", `{"model":"ycapi-doubao-seedream-5-0-pro","prompt":"one new synthetic whole-order","resolution":"1k","size":"1:1","n":1}`, version)
+	require.Equal(t, 202, accepted.Code, accepted.Body.String())
+	require.Equal(t, 1, posts)
+	id := accepted.Header().Get("X-New-Api-Task-Id")
+	require.NotEmpty(t, id)
+	var original model.Task
+	require.NoError(t, f.db.Where("task_id = ?", id).First(&original).Error)
+	require.Equal(t, "synthetic-original-supplier-task", original.GetUpstreamTaskID())
+	require.NotEmpty(t, original.PrivateData.FundingRequestId)
+	originalBill, err := common.Marshal(original.PrivateData.BillingContext)
+	require.NoError(t, err)
+	require.NotNil(t, original.PrivateData.Execution)
+	require.NotNil(t, original.PrivateData.Execution.TaskPlugin)
+	originalPlugin, err := common.Marshal(original.PrivateData.Execution.TaskPlugin)
+	require.NoError(t, err)
+	beforeWallet, beforeToken := f.balance(t)
+	readBefore := unifiedRequest(t, f, "GET", "/v1/tasks/"+id, "", "")
+	require.Equal(t, 200, readBefore.Code, readBefore.Body.String())
+	changed := policy
+	changed.Domains = append([]billingexpr.SupplierLiabilityDomain(nil), policy.Domains...)
+	changed.Domains[0].MaximumAmount = "0.02"
+	publish(changed)
+	for range 2 {
+		read := unifiedRequest(t, f, "GET", "/v1/tasks/"+id, "", "")
+		require.Equal(t, 200, read.Code, read.Body.String())
+		require.Equal(t, readBefore.Body.String(), read.Body.String())
+	}
+	var restored model.Task
+	require.NoError(t, f.db.First(&restored, original.ID).Error)
+	retainedBill, err := common.Marshal(restored.PrivateData.BillingContext)
+	require.NoError(t, err)
+	require.NotNil(t, restored.PrivateData.Execution)
+	retainedPlugin, err := common.Marshal(restored.PrivateData.Execution.TaskPlugin)
+	require.NoError(t, err)
+	require.Equal(t, originalBill, retainedBill)
+	require.Equal(t, originalPlugin, retainedPlugin)
+	require.Equal(t, original.TaskID, restored.TaskID)
+	require.Equal(t, original.GetUpstreamTaskID(), restored.GetUpstreamTaskID())
+	require.Equal(t, original.PrivateData.FundingRequestId, restored.PrivateData.FundingRequestId)
+	var funding int64
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&funding).Error)
+	require.EqualValues(t, 1, funding)
+	require.Equal(t, 1, posts)
+	require.Zero(t, deniedEgress)
+	afterWallet, afterToken := f.balance(t)
+	require.Equal(t, beforeWallet, afterWallet)
+	require.Equal(t, beforeToken, afterToken)
 }

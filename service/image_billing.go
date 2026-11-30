@@ -71,6 +71,9 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	info.PriceData.QuotaToPreConsume = quota
+	if DeferSupplierLiabilityFunding(info) {
+		return nil
+	}
 	if quota == 0 && info.Billing == nil {
 		return nil
 	}

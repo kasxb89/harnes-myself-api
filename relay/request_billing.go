@@ -87,7 +87,7 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		return apiErr
 	}
 	defer release()
-	if service.DeferReviewedTextCostFunding(info) {
+	if service.DeferReviewedTextCostFunding(info) || service.DeferSupplierLiabilityFunding(info) {
 		return nil
 	}
 	if info.PriceData.FreeModel {
@@ -125,7 +125,7 @@ func ReprepareFallbackBilling(c *gin.Context, info *relaycommon.RelayInfo, model
 		return apiErr
 	}
 	defer release()
-	if service.DeferReviewedTextCostFunding(info) {
+	if service.DeferReviewedTextCostFunding(info) || service.DeferSupplierLiabilityFunding(info) {
 		return nil
 	}
 	if info.PriceData.FreeModel || info.Billing == nil {

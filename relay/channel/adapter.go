@@ -7,6 +7,7 @@ import (
 
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -133,4 +134,10 @@ type TaskValidatedBillingProvider interface {
 // TaskValidatedBillingProvider.
 type TaskValidatedUsageFactsProvider interface {
 	ExtractUsageFactsValidated(c *gin.Context, info *relaycommon.RelayInfo) (map[string]any, error)
+}
+
+// TaskPreparedRequestEvidenceProvider exposes an owned private copy of an
+// already validated submit descriptor. It must not invoke a hook or do IO.
+type TaskPreparedRequestEvidenceProvider interface {
+	PreparedTaskRequestEvidence() (*billingexpr.SupplierLiabilityPreparedRequest, error)
 }

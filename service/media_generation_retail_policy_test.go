@@ -567,6 +567,89 @@ func TestMediaGenerationStrictMarginDoesNotInventPaidFreeOffers(t *testing.T) {
 	}
 }
 
+func TestSupplierLiabilityWholeOrderGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name, amount, currency, perUSD string
+		quota                          int
+		valid                          bool
+	}{
+		{"CNY strictly above", "1.459", "CNY", "", 100000, true},
+		{"CNY equality", "1.46", "CNY", "", 100000, false},
+		{"USD strictly above", "0.199999", "USD", "", 100000, true},
+		{"USD equality", "0.2", "USD", "", 100000, false},
+		{"CREDIT strictly above", "1.439999", "CREDIT", "7.2", 100000, true},
+		{"CREDIT equality", "1.44", "CREDIT", "7.2", 100000, false},
+		{"zero charge is not a strict sale", "1", "CNY", "", 0, false},
+		{"unknown amount is not zero", "", "CNY", "", 100000, false},
+		{"unknown currency", "1", "POINT", "", 100000, false},
+		{"exponent cannot allocate an unbounded decimal", "1e999999999", "CNY", "", 100000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := AssertSupplierLiabilityQuota(tc.quota, tc.amount, tc.currency, tc.perUSD, "7.3", "500000")
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+	t.Run("actual model and all scalar price coordinates remain bound", func(t *testing.T) {
+		params, err := supplierLiabilityMediaParams([]byte(`{"model":"cheap","prompt":"p","n":1}`), false, "cheap")
+		require.NoError(t, err)
+		assert.Equal(t, "cheap", params["model"])
+		_, err = supplierLiabilityMediaParams([]byte(`{"model":"expensive","prompt":"p","n":1}`), false, "cheap")
+		require.Error(t, err, "context metadata cannot approve a different actual upstream model")
+		_, err = supplierLiabilityMediaParams([]byte(`{"model":"cheap","prompt":{"image":"unreviewed"},"n":1}`), false, "cheap")
+		require.Error(t, err)
+		body := `{"model_id":"cheap-native","modality":"image","operation":"generate","lane_id":"lane-1","client_request_id":"task-original","params":{"prompt":"p","count":1}}`
+		original, err := supplierLiabilityMediaParams([]byte(body), true, "alias")
+		require.NoError(t, err)
+		assert.Equal(t, "cheap-native", original["model_id"])
+		assert.Equal(t, "image", original["modality"])
+		d := billingexpr.SupplierLiabilityDomain{ParamsExact: original}
+		changed, err := supplierLiabilityMediaParams([]byte(strings.Replace(body, "cheap-native", "expensive-native", 1)), true, "alias")
+		require.NoError(t, err)
+		assert.False(t, supplierLiabilityDomainMatches(d, changed, nil), "an expensive native override cannot borrow the cheap domain")
+		_, err = supplierLiabilityMediaParams([]byte(strings.Replace(body, `"count":1`, `"count":1,"images":["https://synthetic.invalid/a"]`, 1)), true, "alias")
+		require.Error(t, err, "unmeasured reference arrays are not silently omitted")
+	})
+	t.Run("settlement must actually be invariant", func(t *testing.T) {
+		facts := map[string]any{"image_count": float64(1)}
+		d := billingexpr.SupplierLiabilityDomain{UsageExact: maps.Clone(facts)}
+		assert.True(t, supplierLiabilityRetailInvariant(`tier("fixed", 0.1)`, false, nil, d))
+		assert.False(t, supplierLiabilityRetailInvariant(`tier("image", u("image_count") * 0.1)`, false, facts, d))
+		assert.True(t, supplierLiabilityRetailInvariant(`tier("image", u("image_count") * 0.1)`, true, facts, d), "exact usage is usable only after independent host source capability verification")
+		assert.False(t, supplierLiabilityRetailInvariant(`tier("time", deepseek_peak() ? 0.2 : 0.1)`, true, facts, d))
+		assert.False(t, supplierLiabilityRetailInvariant(`tier("time", now().Unix())`, true, facts, d))
+		assert.False(t, supplierLiabilityRetailInvariant(`tier("mutable", u("seconds") * 0.1)`, true, map[string]any{"seconds": float64(4)}, d))
+		assert.False(t, supplierLiabilityRetailInvariant(`tier("dynamic", u("image_" + "count") * 0.1)`, true, facts, d))
+	})
+	t.Run("disabled policy cannot hide active data", func(t *testing.T) {
+		p := &billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "disabled"}
+		require.NoError(t, billingexpr.ValidateSupplierLiabilityPolicy(p))
+		p.CNYPerUSD = "7.3"
+		require.Error(t, billingexpr.ValidateSupplierLiabilityPolicy(p))
+	})
+	t.Run("account and priced headers require exact reviewed metadata", func(t *testing.T) {
+		e := &billingexpr.SupplierLiabilityPreparedRequest{Headers: map[string]string{"Authorization": "Bearer synthetic"}, HeaderValues: map[string][]string{"Authorization": {"Bearer synthetic"}, "Content-Type": {"application/json"}}}
+		assert.True(t, supplierLiabilityHeadersMatch(nil, e))
+		assert.True(t, supplierLiabilityBearer(e, "synthetic"))
+		e.HeaderValues["Anthropic-Beta"] = []string{"fast-mode"}
+		assert.False(t, supplierLiabilityHeadersMatch(nil, e))
+		exact := map[string]string{"anthropic-beta": "fast-mode"}
+		assert.True(t, supplierLiabilityHeadersMatch(exact, e))
+		e.HeaderValues["Anthropic-Beta"] = []string{"fast-mode", "other-tier"}
+		assert.False(t, supplierLiabilityHeadersMatch(exact, e), "Get must not hide a second charged header value")
+		delete(e.HeaderValues, "Anthropic-Beta")
+		assert.False(t, supplierLiabilityHeadersMatch(exact, e), "an explicitly reviewed field must be present")
+		e.HeaderValues["OpenAI-Project"] = []string{"other-account"}
+		assert.False(t, supplierLiabilityHeadersMatch(nil, e))
+		delete(e.HeaderValues, "OpenAI-Project")
+		e.HeaderValues["X-API-KEY"] = []string{"other-account-key"}
+		assert.False(t, supplierLiabilityBearer(e, "synthetic"), "a second credential header cannot borrow the captured bearer account")
+	})
+}
+
 func TestMediaGenerationCreditStepPreservesZeroAndRejectsOtherBranches(t *testing.T) {
 	for _, tc := range []struct {
 		name, expression string

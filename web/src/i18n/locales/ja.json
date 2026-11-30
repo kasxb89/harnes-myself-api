@@ -9532,6 +9532,12 @@
     "Select a supported media retail policy": "対応するメディア販売価格ポリシーを選択してください",
     "A disabled media retail policy cannot retain an exception": "無効なメディア販売価格ポリシーに例外を残すことはできません",
     "Bind the media retail policy to the current price, route, qualification, and reviewed evidence": "メディア販売価格ポリシーを現在の価格、チャネル、能力検証、審査済みの根拠に紐付けてください",
-    "Media retail exceptions require distinct exact specifications and a same-model official total": "メディア販売価格の例外には、重複しない正確な仕様と同一モデルの公式合計価格が必要です"
+    "Media retail exceptions require distinct exact specifications and a same-model official total": "メディア販売価格の例外には、重複しない正確な仕様と同一モデルの公式合計価格が必要です",
+    "invalid supplier liability policy": "上流コストポリシーが無効です",
+    "Select one prospective supplier liability policy": "上流コストポリシーを1つ選択してください",
+    "Supplier liability policy does not match an enabled model route": "上流コストポリシーが有効なモデル経路と一致しません",
+    "Supplier liability domain does not match the model kind": "上流コストの適用範囲がモデルの種類と一致しません",
+    "Supplier liability policy requires its reviewed retail expression": "上流コストポリシーには確認済みの利用料金が必要です",
+    "supplier liability policy unavailable": "この設定の上流コストは未確認です。管理者に連絡してください"
   }
 }

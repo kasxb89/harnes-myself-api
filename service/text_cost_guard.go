@@ -110,8 +110,8 @@ func PrepareReviewedTextCostOutbound(c *gin.Context, req *http.Request, info *re
 	responses := req != nil && req.URL != nil && req.URL.Path == "/responses"
 	fim := req != nil && req.URL != nil && req.URL.Path == "/beta/completions"
 	if req == nil || req.URL == nil || info.ChannelMeta == nil || b == nil ||
-		info.OriginModelName != "yunshu-flash" || info.UpstreamModelName != "deepseek-flash" || info.ChannelId != p.ChannelID || info.ChannelType != constant.ChannelTypeDeepSeek ||
-		(group != "default" && group != "product") || currentGroupRatio != 1 || info.PriceData.GroupRatioInfo.GroupRatio != 1 || b.GroupRatio != 1 ||
+		info.UpstreamModelName != "deepseek-flash" || info.ChannelId != p.ChannelID || info.ChannelType != constant.ChannelTypeDeepSeek ||
+		currentGroupRatio != 1 || info.PriceData.GroupRatioInfo.GroupRatio != 1 || b.GroupRatio != 1 ||
 		b.QuotaPerUnit != 500000 || common.QuotaPerUnit != 500000 || operation_setting.USDExchangeRate != 7.3 ||
 		!billingexpr.TextCostRetailMatches(p, b.ExprString) || b.ExprHash != p.RetailExpressionSHA ||
 		req.Method != http.MethodPost || req.URL.Scheme != "https" || req.URL.Host != "api.deepseek.com" || req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "" || (!native && !responses && !fim && req.URL.Path != "/v1/chat/completions") ||

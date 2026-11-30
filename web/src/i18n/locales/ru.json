@@ -9532,6 +9532,12 @@
     "Select a supported media retail policy": "Выберите поддерживаемую политику цен на медиа",
     "A disabled media retail policy cannot retain an exception": "Отключённая политика цен на медиа не может содержать исключения",
     "Bind the media retail policy to the current price, route, qualification, and reviewed evidence": "Привяжите политику цен на медиа к текущей цене, каналу, проверке возможностей и рассмотренным доказательствам",
-    "Media retail exceptions require distinct exact specifications and a same-model official total": "Исключения цен на медиа требуют отдельных точных спецификаций и официальной итоговой цены той же модели"
+    "Media retail exceptions require distinct exact specifications and a same-model official total": "Исключения цен на медиа требуют отдельных точных спецификаций и официальной итоговой цены той же модели",
+    "invalid supplier liability policy": "Недопустимая политика стоимости поставщика",
+    "Select one prospective supplier liability policy": "Выберите одну политику стоимости поставщика",
+    "Supplier liability policy does not match an enabled model route": "Политика стоимости не соответствует включённому маршруту модели",
+    "Supplier liability domain does not match the model kind": "Область стоимости поставщика не соответствует типу модели",
+    "Supplier liability policy requires its reviewed retail expression": "Политика стоимости требует проверенного пользовательского тарифа",
+    "supplier liability policy unavailable": "Стоимость поставщика для этих параметров не проверена. Обратитесь к администратору"
   }
 }

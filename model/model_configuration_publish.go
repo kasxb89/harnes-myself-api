@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/tidwall/sjson"
@@ -192,8 +193,11 @@ func applyModelConfigurationRoutes(tx *gorm.DB, def ModelConfiguration, raw stri
 			if (def.Kind == "image" && !nativeImage && !directImage) || (def.Kind == "video" && !nativeVideo && !directVideo) {
 				return raw, errors.New("Integrate a compatible media adapter before enabling this model")
 			}
-		} else if def.Enabled && route.Enabled && def.Kind == "text" && (!clientModelSupportsChat(channel, def.ModelName, nil, map[string]struct{}{}) || len(jsplugin.DefaultRegistry.Generation().PluginsByModel(def.ModelName)) > 0) {
-			return raw, errors.New("A task model cannot be configured as a text model")
+		} else if def.Enabled && route.Enabled && def.Kind == "text" {
+			if len(jsplugin.DefaultRegistry.Generation().PluginsByModel(def.ModelName)) > 0 ||
+				!clientModelSupportsChat(channel, def.ModelName, nil, map[string]struct{}{}) && !reviewedEmbeddingConfigurationRoute(def, channel, route) {
+				return raw, errors.New("A task model cannot be configured as a text model")
+			}
 		}
 		if !slices.Contains(channel.GetModels(), def.ModelName) {
 			if channel.Models != "" {
@@ -297,6 +301,47 @@ func applyModelConfigurationRoutes(tx *gorm.DB, def ModelConfiguration, raw stri
 	document["routes"] = encoded
 	encoded, err = common.Marshal(document)
 	return string(encoded), err
+}
+
+// An explicitly reviewed embedding-only tariff uses token billing without
+// becoming a Chat model. This exception does not change client eligibility,
+// task claims, request admission, or any nil-policy legacy configuration.
+func reviewedEmbeddingConfigurationRoute(def ModelConfiguration, channel Channel, current ModelConfigurationRoute) bool {
+	p := def.SupplierLiabilityPolicy
+	if p == nil || p.Policy != "reviewed_domains" || billingexpr.ValidateSupplierLiabilityPolicy(p) != nil {
+		return false
+	}
+	expectedPath := ""
+	switch channel.Type {
+	case constant.ChannelTypeOpenAI:
+		expectedPath = "/v1/embeddings"
+	case constant.ChannelTypeAli:
+		expectedPath = "/compatible-mode/v1/embeddings"
+	default:
+		return false
+	}
+	matched := false
+	for _, bound := range p.Routes {
+		if bound.Protocol != "embedding" || bound.PluginKey != "" {
+			return false
+		}
+		if bound.ChannelID == current.ChannelID && bound.UpstreamModel == current.UpstreamModel && bound.Path == expectedPath {
+			matched = true
+		}
+	}
+	if !matched {
+		return false
+	}
+	for _, domain := range p.Domains {
+		if domain.Kind != "token_affine" || domain.Token == nil || domain.Token.CacheMode != "none" || domain.Token.InputSemantic != "openai_includes_cache" {
+			return false
+		}
+		output, err := billingexpr.SupplierLiabilityDecimal(domain.Token.OutputAmount, false)
+		if err != nil || !output.IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 func appendModelConfigurationCosts(tx *gorm.DB, def ModelConfiguration) error {

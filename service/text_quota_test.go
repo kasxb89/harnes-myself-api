@@ -33,6 +33,47 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestSupplierTokenLiabilityProofAndBody(t *testing.T) {
+	policy := &billingexpr.SupplierLiabilityPolicy{CNYPerUSD: "7.3", QuotaPerUSD: "500000"}
+	token := &billingexpr.SupplierTokenLiability{InputAmount: "1", OutputAmount: "1", CacheMode: "none", InputSemantic: "openai_includes_cache", Units: 1000000, MaximumTokens: 100, RateScope: "maximum_reviewed_domain"}
+	domain := &billingexpr.SupplierLiabilityDomain{Currency: "USD", Token: token}
+	for _, tc := range []struct {
+		name, expression string
+		allowed          bool
+	}{
+		{"approved-positive-floor", `tier("retail",p+c>0 ? (p+c)*1.2+2.0 : 0.0)`, true},
+		{"approved-builtin-max", `tier("retail",p+c>0 ? max((p+c)*1.2,(p+c)+2.0) : 0.0)`, true},
+		{"equality-is-not-strict", `tier("retail",p+c)`, false},
+		{"constant-int-overflow", `tier("retail",(p+c>0 ? (p+c)+((1000000000000*1000000000000)/1000000000000/1000000000000)*4 : 0.0))`, false},
+		{"cancellation", `tier("retail",p+c>0 ? ((p+c)+1e16)+(-1e16)+2 : 0.0)`, false},
+		{"subnormal-recovery", `tier("retail",p+c>0 ? (p+c)*2*1e-323/1e-323+2 : 0.0)`, false},
+		{"bad-max-branch", `max(tier("safe",p+c>0 ? (p+c)*1.2+2.0 : 0.0),tier("bad",p*1000000000000))`, false},
+		{"zero-guard-omits-output", `tier("retail",p>0 ? (p+c)*1.2+2.0 : 0.0)`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.allowed, supplierTokenMarginProven(tc.expression, 1, domain, policy))
+		})
+	}
+	t.Run("embedding-input-only-no-cache-meter", func(t *testing.T) {
+		embedding := *token
+		embedding.OutputAmount = "0"
+		require.True(t, supplierOrdinaryTokenBody(map[string]any{"model": "synthetic", "input": []any{"first", "second"}}, "embedding", &embedding))
+		require.True(t, supplierTokenMarginProven(`tier("embedding",p>0 ? p*1.2+2.0 : 0.0)`, 1, &billingexpr.SupplierLiabilityDomain{Currency: "USD", Token: &embedding}, policy))
+		require.False(t, supplierOrdinaryTokenBody(map[string]any{"input": []any{float64(1), float64(2)}}, "embedding", &embedding))
+	})
+	t.Run("cache-TTL-closed", func(t *testing.T) {
+		require.True(t, supplierTokenCacheControl(map[string]any{"type": "ephemeral"}, "write"))
+		require.True(t, supplierTokenCacheControl(map[string]any{"type": "ephemeral", "ttl": "5m"}, "write"))
+		require.False(t, supplierTokenCacheControl(map[string]any{"type": "ephemeral", "ttl": "1h"}, "write"))
+		require.True(t, supplierTokenCacheControl(map[string]any{"type": "ephemeral", "ttl": "1h"}, "write_ttl"))
+		require.False(t, supplierTokenCacheControl(map[string]any{"type": "ephemeral", "ttl": "2h"}, "write_ttl"))
+	})
+	t.Run("unreviewed-cost-control", func(t *testing.T) {
+		require.False(t, supplierTokenRootFields(map[string]any{"model": "synthetic", "service_tier": "priority"}, nil))
+		require.True(t, supplierTokenRootFields(map[string]any{"model": "synthetic", "service_tier": "priority"}, map[string]any{"service_tier": "priority"}))
+	})
+}
+
 // The configured DSNs must point at isolated test databases. Each dialect runs
 // the real reservation, settlement and log paths with the same billing cases.
 func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {

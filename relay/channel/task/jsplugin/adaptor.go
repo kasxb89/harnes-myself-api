@@ -3,6 +3,7 @@ package jsplugin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -277,6 +278,37 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return "", fmt.Errorf("plugin submit request was not built")
 	}
 	return a.submit.URL, pluginruntime.ValidateRequestURL(a.submit.URL, info.ChannelBaseUrl, a.plugin.Meta.AllowedHosts)
+}
+
+func (a *TaskAdaptor) PreparedTaskRequestEvidence() (*billingexpr.SupplierLiabilityPreparedRequest, error) {
+	if a == nil || a.submit == nil || a.plugin == nil || a.plugin.Engine == nil || a.plugin.SourceHash == "" || a.submit.BodyType != "" && a.submit.BodyType != "json" {
+		return nil, errors.New("prepared supplier request unavailable")
+	}
+	var body []byte
+	var err error
+	if a.submit.BodyText != nil {
+		body = bytes.Clone(a.submit.BodyText)
+	} else if text, ok := a.submit.Body.(string); ok {
+		body = []byte(text)
+	} else {
+		body, err = common.Marshal(a.submit.Body)
+	}
+	var object map[string]any
+	if err != nil || len(body) > maxTaskPluginPersistedJSONBytes || common.Unmarshal(body, &object) != nil || object == nil || bytes.Contains(body, []byte(`"__fileRef"`)) {
+		return nil, errors.New("prepared supplier JSON unavailable")
+	}
+	method := strings.ToUpper(strings.TrimSpace(a.submit.Method))
+	if method == "" {
+		method = http.MethodPost
+	}
+	headerValues := make(map[string][]string, len(a.submit.Headers))
+	for key, value := range a.submit.Headers {
+		headerValues[key] = []string{value}
+	}
+	return &billingexpr.SupplierLiabilityPreparedRequest{
+		Method: method, URL: a.submit.URL, Protocol: "task_plugin", PluginKey: a.plugin.Meta.Key, PluginVersion: a.plugin.Meta.Version, PluginSourceSHA256: a.plugin.SourceHash,
+		BodyType: "json", Body: body, BodySHA256: fmt.Sprintf("%x", sha256.Sum256(body)), Headers: maps.Clone(a.submit.Headers), HeaderValues: headerValues, HasCompletionUsage: a.plugin.Engine.HasExport("extractUsageOnComplete"),
+	}, nil
 }
 
 func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {

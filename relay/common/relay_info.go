@@ -113,7 +113,12 @@ type RelayInfo struct {
 	// or turn an already attempted provider request into a new billable attempt.
 	TextCostFundingRequired   bool `json:"-"`
 	TextCostProviderAttempted bool `json:"-"`
-	ResponseModel             *ResponseModel
+	// Prospective generic supplier policy is private and request-scoped.
+	SupplierLiabilityPolicy            *billingexpr.SupplierLiabilityPolicy `json:"-"`
+	SupplierLiabilitySnapshot          any                                  `json:"-"`
+	SupplierLiabilityFundingRequired   bool                                 `json:"-"`
+	SupplierLiabilityProviderAttempted bool                                 `json:"-"`
+	ResponseModel                      *ResponseModel
 
 	// BillingModelName is the pricing identity for this request. It is kept
 	// separate from OriginModelName and UpstreamModelName so virtual pricing
@@ -284,6 +289,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.TextCostSnapshot = nil
 	info.TextCostObservation = nil
+	info.SupplierLiabilitySnapshot = nil
 	info.ResponseModel = nil
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil

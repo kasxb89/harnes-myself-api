@@ -9532,6 +9532,12 @@
     "Select a supported media retail policy": "Select a supported media retail policy",
     "A disabled media retail policy cannot retain an exception": "A disabled media retail policy cannot retain an exception",
     "Bind the media retail policy to the current price, route, qualification, and reviewed evidence": "Bind the media retail policy to the current price, route, qualification, and reviewed evidence",
-    "Media retail exceptions require distinct exact specifications and a same-model official total": "Media retail exceptions require distinct exact specifications and a same-model official total"
+    "Media retail exceptions require distinct exact specifications and a same-model official total": "Media retail exceptions require distinct exact specifications and a same-model official total",
+    "invalid supplier liability policy": "invalid supplier liability policy",
+    "Select one prospective supplier liability policy": "Select one prospective supplier liability policy",
+    "Supplier liability policy does not match an enabled model route": "Supplier liability policy does not match an enabled model route",
+    "Supplier liability domain does not match the model kind": "Supplier liability domain does not match the model kind",
+    "Supplier liability policy requires its reviewed retail expression": "Supplier liability policy requires its reviewed retail expression",
+    "supplier liability policy unavailable": "supplier liability policy unavailable"
   }
 }

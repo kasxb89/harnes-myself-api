@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/codebloom"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
@@ -55,22 +56,23 @@ type ModelConfigurationRoute struct {
 // Pricing is the existing engine's complete editable draft. Parameters contain
 // generation controls only, never a transport or a second pricing language.
 type ModelConfiguration struct {
-	ModelName           string                               `json:"model_name"`
-	Kind                string                               `json:"kind"`
-	DisplayName         string                               `json:"display_name"`
-	Enabled             bool                                 `json:"enabled"`
-	Routes              []ModelConfigurationRoute            `json:"routes"`
-	ContextWindow       *int                                 `json:"context_window,omitempty"`
-	MaxOutputTokens     *int                                 `json:"max_output_tokens,omitempty"`
-	DefaultOutputTokens *int                                 `json:"default_output_tokens,omitempty"`
-	BudgetField         string                               `json:"budget_field,omitempty"`
-	Parameters          map[string]any                       `json:"parameters,omitempty"`
-	Pricing             PricingValues                        `json:"pricing"`
-	CostRules           []ModelProfitCostRule                `json:"cost_rules,omitempty"`
-	TextCostPolicy      *billingexpr.TextCostPolicy          `json:"text_cost_policy,omitempty"`
-	OfficialReferences  *ModelOfficialReferenceConfiguration `json:"official_references,omitempty"`
-	MediaExecution      *ModelMediaExecutionConfiguration    `json:"media_execution,omitempty"`
-	Source              string                               `json:"source"`
+	ModelName               string                               `json:"model_name"`
+	Kind                    string                               `json:"kind"`
+	DisplayName             string                               `json:"display_name"`
+	Enabled                 bool                                 `json:"enabled"`
+	Routes                  []ModelConfigurationRoute            `json:"routes"`
+	ContextWindow           *int                                 `json:"context_window,omitempty"`
+	MaxOutputTokens         *int                                 `json:"max_output_tokens,omitempty"`
+	DefaultOutputTokens     *int                                 `json:"default_output_tokens,omitempty"`
+	BudgetField             string                               `json:"budget_field,omitempty"`
+	Parameters              map[string]any                       `json:"parameters,omitempty"`
+	Pricing                 PricingValues                        `json:"pricing"`
+	CostRules               []ModelProfitCostRule                `json:"cost_rules,omitempty"`
+	TextCostPolicy          *billingexpr.TextCostPolicy          `json:"text_cost_policy,omitempty"`
+	SupplierLiabilityPolicy *billingexpr.SupplierLiabilityPolicy `json:"supplier_liability_policy,omitempty"`
+	OfficialReferences      *ModelOfficialReferenceConfiguration `json:"official_references,omitempty"`
+	MediaExecution          *ModelMediaExecutionConfiguration    `json:"media_execution,omitempty"`
+	Source                  string                               `json:"source"`
 }
 
 type PublishedModelConfiguration struct {
@@ -303,6 +305,9 @@ func validateModelConfiguration(def ModelConfiguration, previous PricingValues) 
 	if err := validateModelTextCostPolicy(def); err != nil {
 		return err
 	}
+	if err := validateModelSupplierLiabilityPolicy(def); err != nil {
+		return err
+	}
 	if err := validateOfficialReferenceConfiguration(def.Kind, def.OfficialReferences); err != nil {
 		return err
 	}
@@ -370,12 +375,55 @@ func validateModelTextCostPolicy(def ModelConfiguration) error {
 		return nil
 	}
 	expr, _ := def.Pricing["billing_setting.billing_expr"].(string)
-	if def.Kind != "text" || def.ModelName != "yunshu-flash" || def.Pricing["billing_setting.billing_mode"] != "tiered_expr" || !billingexpr.TextCostRetailMatches(p, expr) {
+	if def.Kind != "text" || def.Pricing["billing_setting.billing_mode"] != "tiered_expr" || !billingexpr.TextCostRetailMatches(p, expr) {
 		return errors.New("Reviewed text cost policy requires its approved retail expression")
 	}
 	for _, route := range def.Routes {
-		if route.Enabled && (route.ChannelID != p.ChannelID || route.UpstreamModel != "deepseek-flash" || route.TextProtocol != "openai" || !slices.Contains([]string{"default", "product", "yunshu-managed"}, route.Group)) {
+		if route.Enabled && (route.ChannelID != p.ChannelID || route.UpstreamModel != "deepseek-flash" || route.TextProtocol != "openai") {
 			return errors.New("Reviewed text cost policy does not match its enabled routes")
+		}
+	}
+	return nil
+}
+
+// Prospective procurement evidence belongs to the exact administrative route
+// and existing retail contract. It is not a reporting-cost lookup or a new
+// execution protocol. Uncovered routes/domains remain request-time refusals.
+func validateModelSupplierLiabilityPolicy(def ModelConfiguration) error {
+	p := def.SupplierLiabilityPolicy
+	if err := billingexpr.ValidateSupplierLiabilityPolicy(p); err != nil {
+		return err
+	}
+	if p == nil || p.Policy == "disabled" {
+		return nil
+	}
+	if def.TextCostPolicy != nil && def.TextCostPolicy.Policy != "disabled" {
+		return errors.New("Select one prospective supplier liability policy")
+	}
+	for _, bound := range p.Routes {
+		if !slices.ContainsFunc(def.Routes, func(route ModelConfigurationRoute) bool {
+			return route.Enabled && route.ChannelID == bound.ChannelID && route.UpstreamModel == bound.UpstreamModel
+		}) {
+			return errors.New("Supplier liability policy does not match an enabled model route")
+		}
+	}
+	expressions := map[string]bool{}
+	if expression, ok := def.Pricing["billing_setting.billing_expr"].(string); ok && expression != "" {
+		expressions[billingexpr.ExprHashString(expression)] = true
+	}
+	if overrides, ok := def.Pricing[billing_setting.PluginBillingExprOption].(map[string]any); ok {
+		for _, raw := range overrides {
+			if expression, ok := raw.(string); ok && expression != "" {
+				expressions[billingexpr.ExprHashString(expression)] = true
+			}
+		}
+	}
+	for _, domain := range p.Domains {
+		if domain.Kind == "token_affine" && def.Kind != "text" || domain.Kind == "task_fixed" && def.Kind == "text" || domain.Kind == "image_fixed" && def.Kind != "image" {
+			return errors.New("Supplier liability domain does not match the model kind")
+		}
+		if !expressions[domain.RetailExpressionSHA256] {
+			return errors.New("Supplier liability policy requires its reviewed retail expression")
 		}
 	}
 	return nil
@@ -657,6 +705,11 @@ func SaveModelConfigurationDraft(revision, baseVersion string, def ModelConfigur
 		if def.TextCostPolicy == nil && previous.TextCostPolicy != nil && def.Kind == previous.Kind {
 			copy := *previous.TextCostPolicy
 			def.TextCostPolicy = &copy
+		}
+		// Omitted prospective supplier policy stays bound on older dashboards.
+		// An explicit disabled policy is the only removal action.
+		if def.SupplierLiabilityPolicy == nil && previous.SupplierLiabilityPolicy != nil && def.Kind == previous.Kind {
+			def.SupplierLiabilityPolicy = previous.SupplierLiabilityPolicy
 		}
 		// Execution qualification is host-owned. An older dashboard saving a
 		// display/price field must not silently remove the native binding.
