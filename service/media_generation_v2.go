@@ -65,8 +65,8 @@ type MediaGenerationFrozen struct {
 
 // MediaGenerationStrictMargin is private, immutable pricing evidence. The
 // effective expression is installed before funding and remains the sole tariff
-// for immediate and asynchronous settlement. A one-quota positive margin is an
-// explicit term of the replacement tariff, included in the quoted total.
+// for immediate and asynchronous settlement. An added one-quota margin applies
+// only to positive supplier usage; it never makes a zero-cost coordinate paid.
 type MediaGenerationStrictMargin struct {
 	SchemaVersion           int     `json:"schema_version"`
 	Policy                  string  `json:"policy"`
@@ -1357,7 +1357,12 @@ func mediaGenerationCreditMonotone(node ast.Node) bool {
 	}
 	switch n := node.(type) {
 	case *ast.ConditionalNode:
+		if mediaGenerationCreditDependent(n.Cond) {
+			return mediaGenerationPositiveCreditStep(n)
+		}
 		return !mediaGenerationCreditDependent(n.Cond) && mediaGenerationCreditMonotone(n.Exp1) && mediaGenerationCreditMonotone(n.Exp2)
+	case *ast.BuiltinNode:
+		return n.Name == "max" && len(n.Arguments) == 2 && mediaGenerationCreditMonotone(n.Arguments[0]) && mediaGenerationCreditMonotone(n.Arguments[1])
 	case *ast.CallNode:
 		name, ok := n.Callee.(*ast.IdentifierNode)
 		if !ok {
@@ -1384,6 +1389,53 @@ func mediaGenerationCreditMonotone(node ast.Node) bool {
 		}
 	}
 	return false
+}
+
+// Only a constant upward step at strictly positive credit is safe without
+// proving an arbitrary credit-dependent branch. The false branch must remain
+// literal zero, so a newly added rounding margin preserves the original zero.
+func mediaGenerationPositiveCreditStep(node *ast.ConditionalNode) bool {
+	condition, ok := node.Cond.(*ast.BinaryNode)
+	if !ok || condition.Operator != ">" {
+		return false
+	}
+	credit, ok := condition.Left.(*ast.CallNode)
+	if !ok || len(credit.Arguments) != 1 {
+		return false
+	}
+	name, named := credit.Callee.(*ast.IdentifierNode)
+	key, literal := credit.Arguments[0].(*ast.StringNode)
+	if !named || name.Value != "u" || !literal || key.Value != "vendor_credits" {
+		return false
+	}
+	for _, zero := range []ast.Node{condition.Right, node.Exp2} {
+		switch n := zero.(type) {
+		case *ast.IntegerNode:
+			if n.Value != 0 {
+				return false
+			}
+		case *ast.FloatNode:
+			if n.Value != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	step, constant := mediaGenerationCreditFactor(node.Exp1)
+	if !constant || step < 0 {
+		return false
+	}
+	// Preserve the conditional's numeric context: compiling only Exp1 can
+	// convert integer arithmetic to float and conceal an overflowing branch.
+	// String renders float zero as 0; convert only the conditional's result.
+	for _, credits := range []float64{0, 1} {
+		value, _, err := billingexpr.RunExprWithRequest(`tier("credit_step", 0.0 + (`+node.String()+`))`, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: map[string]any{"vendor_credits": credits}})
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || credits == 0 && value != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func mediaGenerationCreditFactor(node ast.Node) (float64, bool) {
@@ -1548,7 +1600,7 @@ func mediaGenerationStrictAffine(node ast.Node, facts map[string]any, at int64, 
 }
 
 func buildMediaGenerationStrictMargin(expression string, facts map[string]any, ratio float64, vendor *MediaGenerationVendorCost) (*MediaGenerationStrictMargin, int, decimal.Decimal, error) {
-	if vendor == nil || vendor.SchemaVersion != 1 || vendor.Unit != "CREDIT" || !validMediaReviewDigest(vendor.QuoteSHA256) || vendor.BalanceRateSHA256 != MediaGenerationDigest([]any{"CREDIT", vendor.PerUSD}) || ratio < 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) || common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) || operation_setting.USDExchangeRate <= 0 || math.IsNaN(operation_setting.USDExchangeRate) || math.IsInf(operation_setting.USDExchangeRate, 0) {
+	if vendor == nil || vendor.SchemaVersion != 1 || vendor.Unit != "CREDIT" || !validMediaReviewDigest(vendor.QuoteSHA256) || vendor.BalanceRateSHA256 != MediaGenerationDigest([]any{"CREDIT", vendor.PerUSD}) || ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) || common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) || operation_setting.USDExchangeRate <= 0 || math.IsNaN(operation_setting.USDExchangeRate) || math.IsInf(operation_setting.USDExchangeRate, 0) {
 		return nil, 0, decimal.Zero, ErrMediaPricePolicyUnavailable
 	}
 	rate, e1 := mediaGenerationCreditAmount(vendor.PerUSD)
@@ -1558,7 +1610,12 @@ func buildMediaGenerationStrictMargin(expression string, facts map[string]any, r
 	if e1 != nil || e2 != nil || minimumPositive < 0x1p-1022 || math.IsInf(minimumPositive, 0) || maximumFloat < 0x1p-1022 || math.IsInf(maximumFloat, 0) || validateMediaGenerationVendorExpression(expression) != nil {
 		return nil, 0, decimal.Zero, ErrMediaPricePolicyUnavailable
 	}
-	policy := &MediaGenerationStrictMargin{SchemaVersion: 1, Policy: "preserve", SourceExpressionSHA: billingexpr.ExprHashString(expression), Expression: expression, OriginalGroupRatio: ratio, EffectiveGroupRatio: ratio, QuotaPerUSD: decimal.NewFromFloat(common.QuotaPerUnit).String(), CNYPerUSD: decimal.NewFromFloat(operation_setting.USDExchangeRate).String(), VendorCostSHA: MediaGenerationDigest(vendor), BillingTime: time.Now().Unix(), MinimumSupplierMicroUSD: 1}
+	policy := &MediaGenerationStrictMargin{SchemaVersion: 2, Policy: "preserve", SourceExpressionSHA: billingexpr.ExprHashString(expression), Expression: expression, OriginalGroupRatio: ratio, EffectiveGroupRatio: ratio, QuotaPerUSD: decimal.NewFromFloat(common.QuotaPerUnit).String(), CNYPerUSD: decimal.NewFromFloat(operation_setting.USDExchangeRate).String(), VendorCostSHA: MediaGenerationDigest(vendor), BillingTime: time.Now().Unix(), MinimumSupplierMicroUSD: 1}
+	// A known free entrance is not authority to invent a paid replacement.
+	// This also rejects an unrepresentable original quote before any funding.
+	if _, _, err := mediaGenerationStrictPrice(policy, facts); err != nil {
+		return nil, 0, decimal.Zero, ErrMediaPricePolicyUnavailable
+	}
 	// A constant or sufficiently large minimum already exceeds every possible
 	// bill. It needs no buffer and retains the exact customer amount.
 	minimumFacts := maps.Clone(facts)
@@ -1580,7 +1637,7 @@ func buildMediaGenerationStrictMargin(expression string, facts map[string]any, r
 				start := new(big.Rat).Mul(b, scale)
 				end := new(big.Rat).Add(start, new(big.Rat).Mul(slope, ceiling))
 				// Positive tariffs stay intact except the explicit one-quota term needed
-				// to cover zero/tiny usage and quota rounding. A crossing tariff is replaced
+				// to cover positive tiny usage and quota rounding. A crossing tariff is replaced
 				// before quoting, not conditionally repriced at completion.
 				if start.Sign() >= 0 && end.Sign() > 0 && (start.Sign() > 0 || slope.Sign() > 0) {
 					preserve = true
@@ -1588,7 +1645,7 @@ func buildMediaGenerationStrictMargin(expression string, facts map[string]any, r
 						policy.Policy = "preserve_with_margin"
 						policy.MinimumMarginQuota = 1
 						version, body := billingexpr.ParseExprVersion(expression)
-						policy.Expression = fmt.Sprintf("v%d:(%s) + (1.0 / (%s * %s))", version, body, policy.QuotaPerUSD, decimal.NewFromFloat(ratio).String())
+						policy.Expression = fmt.Sprintf("v%d:(%s) + (u(\"vendor_credits\") > 0 ? (1.0 / (%s * %s)) : 0.0)", version, body, policy.QuotaPerUSD, decimal.NewFromFloat(ratio).String())
 					}
 				}
 			}
@@ -1598,10 +1655,22 @@ func buildMediaGenerationStrictMargin(expression string, facts map[string]any, r
 		policy.Policy = "cost_plus20_margin"
 		policy.MinimumMarginQuota = 1
 		policy.EffectiveGroupRatio = 1
-		policy.Expression = `tier("strict_margin_v1", u("vendor_credits") * (1.2 / ` + rate.String() + `) + (1.0 / ` + policy.QuotaPerUSD + `))`
+		base := "0.0"
+		if minimumErr == nil {
+			// Keep the original rounded request tariff at zero supplier usage;
+			// the replacement cannot turn an existing fee into a newly free call.
+			base = fmt.Sprintf("(%d.0 / %s)", minimum, policy.QuotaPerUSD)
+		}
+		policy.Expression = `tier("strict_margin_v2", max(` + base + `, u("vendor_credits") * (1.2 / ` + rate.String() + `) + (u("vendor_credits") > 0 ? (1.0 / ` + policy.QuotaPerUSD + `) : 0.0)))`
 	}
 	if validateMediaGenerationVendorExpression(policy.Expression) != nil {
 		return nil, 0, decimal.Zero, ErrMediaPricePolicyUnavailable
+	}
+	if minimumErr == nil {
+		zeroQuota, _, err := mediaGenerationStrictPrice(policy, minimumFacts)
+		if err != nil || zeroQuota != minimum {
+			return nil, 0, decimal.Zero, ErrMediaPricePolicyUnavailable
+		}
 	}
 	quota, retail, err := mediaGenerationStrictPrice(policy, facts)
 	if err != nil || !mediaGenerationStrictMoney(quota, maximum, vendor, policy) {
@@ -1611,7 +1680,7 @@ func buildMediaGenerationStrictMargin(expression string, facts map[string]any, r
 }
 
 func mediaGenerationStrictPricingVersion(p *MediaGenerationStrictMargin) string {
-	return MediaGenerationDigest([]any{"strict-margin-v1", p})
+	return MediaGenerationDigest([]any{"strict-margin-v2-zero-preserving", p})
 }
 
 func validateMediaGenerationStrictQuote(q *model.MediaGenerationQuote, frozen MediaGenerationFrozen, sourceExpression string) error {
@@ -1620,7 +1689,7 @@ func validateMediaGenerationStrictQuote(q *model.MediaGenerationQuote, frozen Me
 	}
 	p := frozen.StrictMargin
 	v := frozen.VendorCost
-	if q == nil || p == nil || p.SchemaVersion != 1 || !slices.Contains([]string{"preserve", "preserve_with_margin", "cost_plus20_margin"}, p.Policy) || p.SourceExpressionSHA != billingexpr.ExprHashString(sourceExpression) || frozen.RetailPolicySHA256 != MediaGenerationDigest(p) || q.PricingVersion != mediaGenerationStrictPricingVersion(p) || p.QuotaPerUSD != decimal.NewFromFloat(common.QuotaPerUnit).String() || p.CNYPerUSD != decimal.NewFromFloat(operation_setting.USDExchangeRate).String() || p.VendorCostSHA != MediaGenerationDigest(v) || p.MinimumSupplierMicroUSD != 1 || p.MinimumMarginQuota < 0 || p.MinimumMarginQuota > 1 || validateMediaGenerationVendorExpression(p.Expression) != nil {
+	if q == nil || p == nil || p.SchemaVersion != 2 || p.OriginalGroupRatio <= 0 || !slices.Contains([]string{"preserve", "preserve_with_margin", "cost_plus20_margin"}, p.Policy) || p.SourceExpressionSHA != billingexpr.ExprHashString(sourceExpression) || frozen.RetailPolicySHA256 != MediaGenerationDigest(p) || q.PricingVersion != mediaGenerationStrictPricingVersion(p) || p.QuotaPerUSD != decimal.NewFromFloat(common.QuotaPerUnit).String() || p.CNYPerUSD != decimal.NewFromFloat(operation_setting.USDExchangeRate).String() || p.VendorCostSHA != MediaGenerationDigest(v) || p.MinimumSupplierMicroUSD != 1 || p.MinimumMarginQuota < 0 || p.MinimumMarginQuota > 1 || validateMediaGenerationVendorExpression(p.Expression) != nil {
 		return errors.New("quote_changed")
 	}
 	if err := validateMediaGenerationVendorCost(frozen, sourceExpression); err != nil {

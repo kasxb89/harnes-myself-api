@@ -524,9 +524,6 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if err := service.EnforceModelCapacityOutbound(c, req, info); err != nil {
 		return nil, err
 	}
-	if err := service.PrepareReviewedTextCostOutbound(c, req, info); err != nil {
-		return nil, err
-	}
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
@@ -537,6 +534,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// transparent stream retries.
 	relayClient := *client
 	relayClient.CheckRedirect = keepUpstreamRedirectResponse
+	if err := service.PrepareReviewedTextCostFunding(c, req, info); err != nil {
+		return nil, err
+	}
 	if info.TextCostSnapshot != nil {
 		relayClient.CheckRedirect = service.RejectReviewedTextCostRedirect
 	}
@@ -569,6 +569,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 
+	// Track every actual provider attempt, but only opted-in requests enforce
+	// the new cap. A nil-policy request never changes its retry behavior.
+	info.TextCostProviderAttempted = true
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		var policyError *types.NewAPIError

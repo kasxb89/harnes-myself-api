@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -31,17 +32,72 @@ func RejectReviewedTextCostRedirect(_ *http.Request, _ []*http.Request) error {
 	return reviewedTextCostError()
 }
 
-// PrepareReviewedTextCostOutbound runs after the final request overrides and
-// capacity rewrite, before a pinger or provider IO. Initial wallet reservation
-// may already exist; this deliberately creates no unsent/no-charge proof.
+// DeferReviewedTextCostFunding makes strict opt-in sticky for this request.
+// A later fallback cannot drop the requirement by selecting a nil policy.
+// Requests that never opt in, including the existing managed-zero domain,
+// retain their original funding behavior.
+func DeferReviewedTextCostFunding(info *relaycommon.RelayInfo) bool {
+	if info == nil {
+		return false
+	}
+	if info.TextCostPolicy != nil && !(info.UsingGroup == "yunshu-managed" && info.PriceData.GroupRatioInfo.GroupRatio == 0) {
+		info.TextCostFundingRequired = true
+	}
+	return info.TextCostFundingRequired
+}
+
+// PrepareReviewedTextCostFunding is the only funding entry for strict opt-in
+// text. It validates the final request before creating or increasing the
+// original BillingSession; the configuration lock is released before IO.
+func PrepareReviewedTextCostFunding(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
+	if !DeferReviewedTextCostFunding(info) {
+		return nil
+	}
+	if info.TextCostPolicy == nil || info.TextCostProviderAttempted {
+		return reviewedTextCostError()
+	}
+	release, configErr := LockModelConfiguration(c, info.OriginModelName, info.Request)
+	if configErr != nil {
+		return configErr
+	}
+	defer release()
+	if err := PrepareReviewedTextCostOutbound(c, req, info); err != nil {
+		return err
+	}
+	if info.TextCostSnapshot == nil || info.TieredBillingSnapshot == nil {
+		return reviewedTextCostError()
+	}
+	// The guard admits only paid ratio1 here; a previously free group must not
+	// leave its pre-consume-skipped marker on the newly funded attempt.
+	info.PriceData.FreeModel = false
+	if info.Billing == nil {
+		if apiErr := PreConsumeBilling(c, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup, info); apiErr != nil {
+			return apiErr
+		}
+	} else if err := info.Billing.Reserve(info.TieredBillingSnapshot.EstimatedQuotaAfterGroup); err != nil {
+		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+	}
+	info.FinalPreConsumedQuota = info.Billing.GetPreConsumedQuota()
+	c.Set("model_configuration_billing_started", true)
+	return nil
+}
+
+// PrepareReviewedTextCostOutbound validates after final overrides and capacity
+// rewriting. It does not fund, and creates no unsent/no-charge proof flags.
 func PrepareReviewedTextCostOutbound(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
-	if info == nil || info.TextCostPolicy == nil {
+	if info == nil {
+		return nil
+	}
+	if info.TextCostFundingRequired && (info.TextCostPolicy == nil || info.TextCostProviderAttempted) {
+		return reviewedTextCostError()
+	}
+	if info.TextCostPolicy == nil {
 		return nil
 	}
 	info.TextCostSnapshot = nil
 	info.TextCostObservation = nil
 	group := info.UsingGroup
-	if group == "yunshu-managed" && info.PriceData.GroupRatioInfo.GroupRatio == 0 {
+	if !info.TextCostFundingRequired && group == "yunshu-managed" && info.PriceData.GroupRatioInfo.GroupRatio == 0 {
 		return nil
 	}
 	p := info.TextCostPolicy
@@ -68,6 +124,12 @@ func PrepareReviewedTextCostOutbound(c *gin.Context, req *http.Request, info *re
 	}
 	s, err := billingexpr.FreezeTextCostPolicy(p, b.BillingTime)
 	if err != nil {
+		return reviewedTextCostError()
+	}
+	current, err := billingexpr.FreezeTextCostPolicy(p, time.Now().Unix())
+	if err != nil || current.Tier == "peak" && s.Tier != "peak" {
+		// Keep the approved customer price/time. A later, dearer tariff cannot
+		// be substituted silently or funded under the earlier off-peak proof.
 		return reviewedTextCostError()
 	}
 	copy, err := req.GetBody()
@@ -135,8 +197,31 @@ func reviewedOrdinaryFlashBody(body []byte, native, responses, fim bool) bool {
 		if !ok {
 			return false
 		}
-		if responses && (m["type"] == "function_call" || m["type"] == "function_call_output" || m["type"] == "custom_tool_call" || m["type"] == "custom_tool_call_output" || m["type"] == "tool_search_call" || m["type"] == "tool_search_output" || m["type"] == "reasoning" || m["type"] == "web_search_call") {
-			continue
+		if responses {
+			switch m["type"] {
+			case "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_search_call", "reasoning":
+				continue
+			case "tool_search_output":
+				// Client search may load functions, never an unreviewed supplier tool.
+				for _, key := range []string{"tools", "output"} {
+					if definitions, exists := m[key]; exists && definitions != nil {
+						list, ok := definitions.([]any)
+						if !ok {
+							return false
+						}
+						for _, definition := range list {
+							tool, ok := definition.(map[string]any)
+							if !ok || tool["type"] != "function" && !(tool["type"] == "custom" && tool["name"] == "apply_patch") {
+								return false
+							}
+						}
+					}
+				}
+				continue
+			case nil, "message":
+			default:
+				return false
+			}
 		}
 		for _, key := range []string{"audio", "input_audio", "video_url", "file"} {
 			if m[key] != nil {
@@ -157,7 +242,7 @@ func reviewedOrdinaryFlashBody(body []byte, native, responses, fim bool) bool {
 			if !ok {
 				return false
 			}
-			if responses && (item["type"] == "custom" && item["name"] == "apply_patch" || item["type"] == "tool_search" && item["execution"] == "client" || item["type"] == "web_search" || item["type"] == "deepseek_web_search" || item["type"] == "deepseek_read_url") {
+			if responses && (item["type"] == "custom" && item["name"] == "apply_patch" || item["type"] == "tool_search" && item["execution"] == "client") {
 				continue
 			}
 			if !native && item["type"] != "function" || native && item["type"] != nil && item["type"] != "custom" {

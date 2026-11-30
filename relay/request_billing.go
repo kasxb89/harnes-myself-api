@@ -87,6 +87,9 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		return apiErr
 	}
 	defer release()
+	if service.DeferReviewedTextCostFunding(info) {
+		return nil
+	}
 	if info.PriceData.FreeModel {
 		c.Set("model_configuration_billing_started", true)
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
@@ -122,6 +125,9 @@ func ReprepareFallbackBilling(c *gin.Context, info *relaycommon.RelayInfo, model
 		return apiErr
 	}
 	defer release()
+	if service.DeferReviewedTextCostFunding(info) {
+		return nil
+	}
 	if info.PriceData.FreeModel || info.Billing == nil {
 		return nil
 	}

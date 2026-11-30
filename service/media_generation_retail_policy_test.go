@@ -476,17 +476,20 @@ func TestMediaGenerationStrictMarginFrozenWholeOrderPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, expr, policy string
 		ratio              float64
+		zeroQuota          int
 	}{
-		{"profitable fixed price unchanged", `tier("fixed", 0.5)`, "preserve", 1},
-		{"profitable 1.5 coefficient preserved", `tier("profit", u("vendor_credits") * 1.5 / 7.2)`, "preserve_with_margin", 1},
-		{"discounted loss replaced", `tier("discount", u("vendor_credits") * 1.5 / 7.2)`, "cost_plus20_margin", .5},
-		{"zero group cannot sell at zero", `tier("free", u("vendor_credits") * 1.5 / 7.2)`, "cost_plus20_margin", 0},
-		{"equality replaced", `tier("equal", u("vendor_credits") / 7.2)`, "cost_plus20_margin", 1},
-		{"crossing price selected before quote", `tier("cross", u("vendor_credits") * 2 / 7.2 - 0.1)`, "cost_plus20_margin", 1},
-		{"floating cancellation cannot prove profitability", `(tier("cancel", u("vendor_credits") * 1.5 / 7.2 + 1000000000000000)) - 1000000000000000`, "cost_plus20_margin", 1},
-		{"versioned profitable coefficient preserved", `v1:tier("profit", u("vendor_credits") * 1.5 / 7.2)`, "preserve_with_margin", 1},
-		{"negative constant addition cannot prove profitability", `tier("add_cancel", (u("vendor_credits") + 10000000000000000) + (-10000000000000000))`, "cost_plus20_margin", 1},
-		{"subnormal intermediate cannot prove profitability", `tier("underflow", u("vendor_credits") * 2 * 1e-323 / 1e-323)`, "cost_plus20_margin", 1},
+		{"profitable fixed price unchanged", `tier("fixed", 0.5)`, "preserve", 1, 250000},
+		{"low fixed request tariff retained", `tier("fixed", 0.1)`, "cost_plus20_margin", 1, 50000},
+		{"low mixed request tariff retained", `tier("fixed", u("vendor_credits") * 0.5 / 7.2 + 0.1)`, "cost_plus20_margin", 1, 50000},
+		{"profitable 1.5 coefficient preserved", `tier("profit", u("vendor_credits") * 1.5 / 7.2)`, "preserve_with_margin", 1, 0},
+		{"existing mixed request tariff retained", `tier("profit", u("vendor_credits") * 1.5 / 7.2 + 0.0000012)`, "preserve_with_margin", 1, 1},
+		{"discounted loss replaced", `tier("discount", u("vendor_credits") * 1.5 / 7.2)`, "cost_plus20_margin", .5, 0},
+		{"equality replaced", `tier("equal", u("vendor_credits") / 7.2)`, "cost_plus20_margin", 1, 0},
+		{"crossing price selected before quote", `tier("cross", u("vendor_credits") * 2 / 7.2 - 0.1)`, "cost_plus20_margin", 1, 0},
+		{"floating cancellation cannot prove profitability", `(tier("cancel", u("vendor_credits") * 1.5 / 7.2 + 1000000000000000)) - 1000000000000000`, "cost_plus20_margin", 1, 0},
+		{"versioned profitable coefficient preserved", `v1:tier("profit", u("vendor_credits") * 1.5 / 7.2)`, "preserve_with_margin", 1, 0},
+		{"negative constant addition cannot prove profitability", `tier("add_cancel", (u("vendor_credits") + 10000000000000000) + (-10000000000000000))`, "cost_plus20_margin", 1, 0},
+		{"subnormal intermediate cannot prove profitability", `tier("underflow", u("vendor_credits") * 2 * 1e-323 / 1e-323)`, "cost_plus20_margin", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			facts := map[string]any{"spec": "media-v2", "vendor_credits": float64(2), "seconds": float64(30), "output_count": float64(50)}
@@ -506,29 +509,99 @@ func TestMediaGenerationStrictMarginFrozenWholeOrderPolicy(t *testing.T) {
 			}
 			if tc.policy == "cost_plus20_margin" {
 				assert.Equal(t, float64(1), policy.EffectiveGroupRatio)
+				assert.Equal(t, 166668, quota, "replacement maximum is cost times 1.2 plus rounding margin, without adding an old fixed fee")
 			}
 			frozen := MediaGenerationFrozen{Facts: facts, StrictMargin: policy, VendorCost: vendor, RetailPolicySHA256: MediaGenerationDigest(policy), CostCNY: decimal.NewFromInt(2).Mul(decimal.RequireFromString("7.3")).DivRound(decimal.RequireFromString("7.2"), 24).String()}
-			q := model.MediaGenerationQuote{CostCNY: frozen.CostCNY, Model: "ycapi-muse-video", ChannelID: 42, CredentialDigest: common.GenerateHMAC("media-v2-key:synthetic-key"), ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
+			q := model.MediaGenerationQuote{QuoteID: "mgq_06fc-zero-preserving", ClientOpID: "3d5651b4-509a-43bb-8f52-41bc5fc55632", CostCNY: frozen.CostCNY, Model: "ycapi-muse-video", ChannelID: 42, CredentialDigest: common.GenerateHMAC("media-v2-key:synthetic-key"), ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
 			require.NoError(t, validateMediaGenerationStrictQuote(&q, frozen, tc.expr))
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Set(mediaGenerationPrivateContextKey, mediaGenerationContext{q, frozen})
 			info := &relaycommon.RelayInfo{OriginModelName: q.Model, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: q.ChannelID, ApiKey: "synthetic-key"}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tc.expr, ExprHash: billingexpr.ExprHashString(tc.expr), GroupRatio: tc.ratio, QuotaPerUnit: common.QuotaPerUnit, TaskUsageBilling: true, UsageFacts: facts}}
 			require.NoError(t, ValidateMediaGenerationQuotedPrice(c, info))
 			assert.Equal(t, quota, info.PriceData.Quota)
-			for _, actual := range []float64{0, .00000001, .000002, .01, .49, .5, 1, 2} {
+			for _, actual := range []float64{0, .00000001, 7.2 / 1000000, 2 * 7.2 / 1000000, .01, .49, .5, 1, 2} {
 				result, usage, err := EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, map[string]any{"vendor_credits": actual})
 				require.NoError(t, err)
-				assert.True(t, mediaGenerationStrictMoney(result.ActualQuotaAfterGroup, decimal.NewFromFloat(actual), vendor, policy), "actual credits %g", actual)
+				if actual == 0 {
+					assert.Equal(t, tc.zeroQuota, result.ActualQuotaAfterGroup, "zero supplier usage retains the original rounded request tariff")
+				} else {
+					assert.True(t, mediaGenerationStrictMoney(result.ActualQuotaAfterGroup, decimal.NewFromFloat(actual), vendor, policy), "actual credits %g", actual)
+				}
 				assert.LessOrEqual(t, result.ActualQuotaAfterGroup, quota, "completion never exceeds the original quote")
 				assert.Equal(t, float64(50), usage["output_count"])
 				assert.Equal(t, float64(30), usage["seconds"])
 			}
+			assert.Equal(t, "3d5651b4-509a-43bb-8f52-41bc5fc55632", q.ClientOpID, "settlement retains the original operation")
 			changed := maps.Clone(facts)
 			changed["seconds"], changed["output_count"] = float64(900), float64(1)
 			if tc.policy == "cost_plus20_margin" {
 				other, _, err := mediaGenerationStrictPrice(policy, changed)
 				require.NoError(t, err)
 				assert.Equal(t, quota, other, "whole order money is never multiplied by seconds/count")
+			}
+		})
+	}
+}
+
+func TestMediaGenerationStrictMarginDoesNotInventPaidFreeOffers(t *testing.T) {
+	oldFX, oldQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQuota })
+	vendor := &MediaGenerationVendorCost{SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", MaximumCredits: "2", QuoteSHA256: strings.Repeat("a", 64), BalanceRateSHA256: MediaGenerationDigest([]any{"CREDIT", "7.2"})}
+	facts := map[string]any{"spec": "media-v2", "vendor_credits": float64(2)}
+	for _, tc := range []struct {
+		name, expression string
+		ratio            float64
+	}{
+		{"zero group", `tier("retail", u("vendor_credits") * 1.5 / 7.2)`, 0},
+		{"explicit free constant", `tier("free", 0)`, 1},
+		{"zero credit tariff", `tier("free", u("vendor_credits") * 0)`, 1},
+		{"cancelled original charge is not a paid offer", `tier("cancel", (u("vendor_credits") + 100000000000000000) + (-100000000000000000))`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, quota, retail, err := buildMediaGenerationStrictMargin(tc.expression, facts, tc.ratio, vendor)
+			require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable)
+			assert.Zero(t, quota, "free entrance is refused, never replaced by a positive quote")
+			assert.True(t, retail.IsZero())
+		})
+	}
+}
+
+func TestMediaGenerationCreditStepPreservesZeroAndRejectsOtherBranches(t *testing.T) {
+	for _, tc := range []struct {
+		name, expression string
+		valid            bool
+	}{
+		{"constant positive step", `tier("retail", u("vendor_credits") + (u("vendor_credits") > 0 ? (1.0 / 500000) : 0.0))`, true},
+		{"zero step is nondecreasing", `tier("retail", u("vendor_credits") + (u("vendor_credits") > 0 ? 0 : 0))`, true},
+		{"two monotone max branches", `tier("retail", max(0.1, u("vendor_credits") + (u("vendor_credits") > 0 ? 0.000002 : 0)))`, true},
+		{"decreasing max branch", `tier("retail", max(0.1, 1 - u("vendor_credits")))`, false},
+		{"max does not admit third branch", `tier("retail", max(0, 1, u("vendor_credits")))`, false},
+		{"nonzero threshold", `tier("retail", u("vendor_credits") > 1 ? 2 : 0)`, false},
+		{"inclusive zero charges zero", `tier("retail", u("vendor_credits") >= 0 ? 1 : 0)`, false},
+		{"negative step", `tier("retail", u("vendor_credits") > 0 ? -1 : 0)`, false},
+		{"negative constant arithmetic", `tier("retail", u("vendor_credits") > 0 ? (1 - 2) : 0)`, false},
+		{"overflowing constant arithmetic", `tier("retail", u("vendor_credits") > 0 ? (9223372036854775807 + 1) : 0)`, false},
+		{"nonzero false branch", `tier("retail", u("vendor_credits") > 0 ? 1 : 1)`, false},
+		{"credit dependent true branch", `tier("retail", u("vendor_credits") > 0 ? u("vendor_credits") : 0)`, false},
+		{"reversed condition is not canonical", `tier("retail", 0 < u("vendor_credits") ? 1 : 0)`, false},
+		{"nonliteral zero threshold", `tier("retail", u("vendor_credits") > (1 - 1) ? 1 : 0)`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "overflowing constant arithmetic" {
+				zero, _, zeroErr := billingexpr.RunExprWithRequest(tc.expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: map[string]any{"vendor_credits": float64(0)}})
+				positive, _, positiveErr := billingexpr.RunExprWithRequest(tc.expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: map[string]any{"vendor_credits": float64(1)}})
+				t.Logf("complete original conditional: credit0 value=%v error=%v; credit1 value=%v error=%v", zero, zeroErr, positive, positiveErr)
+				if zeroErr == nil {
+					assert.Zero(t, zero)
+				}
+				require.True(t, positiveErr != nil || positive < 0 || math.IsNaN(positive) || math.IsInf(positive, 0), "the original integer branch must actually fail or cease to be a finite nonnegative upward step")
+			}
+			err := validateMediaGenerationVendorExpression(tc.expression)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
 			}
 		})
 	}
@@ -546,8 +619,30 @@ func TestMediaGenerationStrictMarginRejectsUnknownAndStaleQuotes(t *testing.T) {
 	// CREDIT=7.2/USD and platform CNY=9/USD deliberately differ.
 	assert.True(t, mediaGenerationStrictMoney(quota, decimal.NewFromInt(2), vendor, policy))
 	frozen := MediaGenerationFrozen{Facts: facts, VendorCost: vendor, StrictMargin: policy, RetailPolicySHA256: MediaGenerationDigest(policy), CostCNY: "2.5"}
-	q := &model.MediaGenerationQuote{CostCNY: frozen.CostCNY, ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
+	q := &model.MediaGenerationQuote{QuoteID: "mgq_original_zero_policy", ClientOpID: "8cba8aef-132f-4da4-918d-4907e72ad9a4", CostCNY: frozen.CostCNY, ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
 	require.NoError(t, validateMediaGenerationStrictQuote(q, frozen, expression))
+	legacyPolicy := *policy
+	legacyPolicy.SchemaVersion = 1
+	legacyPolicy.Expression = `tier("strict_margin_v1", u("vendor_credits") * (1.2 / 7.2) + (1.0 / 500000))`
+	legacyFrozen := frozen
+	legacyFrozen.StrictMargin = &legacyPolicy
+	legacyFrozen.RetailPolicySHA256 = MediaGenerationDigest(&legacyPolicy)
+	legacyQuote := *q
+	legacyQuote.PricingVersion = MediaGenerationDigest([]any{"strict-margin-v1", &legacyPolicy})
+	before := legacyQuote
+	require.EqualError(t, validateMediaGenerationStrictQuote(&legacyQuote, legacyFrozen, expression), "quote_changed", "unaccepted prior minimum-at-zero quote requires confirmation")
+	assert.Equal(t, before.QuoteID, legacyQuote.QuoteID)
+	assert.Equal(t, before.ClientOpID, legacyQuote.ClientOpID)
+	assert.Equal(t, before.ReserveQuota, legacyQuote.ReserveQuota)
+	// Already accepted snapshots settle independently of new quote validation;
+	// retaining their exact expression is compatibility, not a newly approved fee.
+	accepted := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: legacyPolicy.Expression, ExprHash: billingexpr.ExprHashString(legacyPolicy.Expression), GroupRatio: 1, QuotaPerUnit: 500000, TaskUsageBilling: true, UsageFacts: facts}
+	acceptedBefore, _, err := EvaluateTaskCompletionUsage(accepted, map[string]any{"vendor_credits": float64(0)})
+	require.NoError(t, err)
+	require.EqualError(t, validateMediaGenerationStrictQuote(&legacyQuote, legacyFrozen, expression), "quote_changed")
+	acceptedAfter, _, err := EvaluateTaskCompletionUsage(accepted, map[string]any{"vendor_credits": float64(0)})
+	require.NoError(t, err)
+	assert.Equal(t, acceptedBefore.ActualQuotaAfterGroup, acceptedAfter.ActualQuotaAfterGroup)
 	without := frozen
 	without.StrictMargin = nil
 	require.EqualError(t, validateMediaGenerationStrictQuote(q, without, expression), "quote_changed", "unaccepted old quotes require explicit repricing")

@@ -1546,6 +1546,11 @@ func TestRelayTerminalConvertedResponsesFailurePreservesUsage(t *testing.T) {
 // DeepSeek adapters, one funding identity per request, and public projections.
 func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	f := unifiedConfigurationFixture(t)
+	if common.MainDatabaseType() == common.DatabaseTypeSQLite {
+		var actualSQLiteVersion string
+		require.NoError(t, f.db.Raw("SELECT sqlite_version()").Scan(&actualSQLiteVersion).Error)
+		t.Logf("Flash prefund actual Go SQLite %s", actualSQLiteVersion)
+	}
 	oldTrust := operation_setting.GetQuotaSetting().TrustQuotaUSD
 	operation_setting.GetQuotaSetting().TrustQuotaUSD = 0
 	t.Cleanup(func() { operation_setting.GetQuotaSetting().TrustQuotaUSD = oldTrust })
@@ -1591,6 +1596,7 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	}
 	posts, secondHop := 0, 0
 	mode := "normal"
+	var expectedFunds int64
 	shared := service.GetHttpClient()
 	previousRedirect := shared.CheckRedirect
 	shared.Transport = imageUploadRoundTripper(func(req *http.Request) (*http.Response, error) {
@@ -1600,6 +1606,9 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 		}
 		posts++
 		f.posts++
+		var admittedFunds int64
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&admittedFunds).Error)
+		require.Equal(t, expectedFunds, admittedFunds, "the first provider IO sees exactly one original admitted funding identity")
 		require.Equal(t, "Bearer synthetic-reviewed-flash-key", req.Header.Get("Authorization"))
 		require.NotNil(t, req.GetBody, "actual adapter retains replay-safe body metadata")
 		var payload map[string]any
@@ -1617,6 +1626,9 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 		}
 		if mode == "missing" {
 			body = `{"id":"missing-usage","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"synthetic estimate"},"finish_reason":"stop"}]}`
+		}
+		if mode == "retryable" {
+			return &http.Response{StatusCode: 503, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"synthetic_unavailable","message":"synthetic first attempt"}}`))}, nil
 		}
 		if mode == "redirect" {
 			return &http.Response{StatusCode: 307, Header: http.Header{"Location": []string{"https://not-reviewed.invalid/next"}}, Body: io.NopCloser(strings.NewReader("redirect"))}, nil
@@ -1637,6 +1649,8 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mode = tc.name
 			before := posts
+			require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&expectedFunds).Error)
+			expectedFunds++
 			r := unifiedRequest(t, f, "POST", tc.path, tc.body, version)
 			require.Equal(t, 200, r.Code, r.Body.String())
 			require.Equal(t, before+1, posts)
@@ -1673,6 +1687,8 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	require.Less(t, afterWallet, wallet)
 	require.Equal(t, wallet-afterWallet, token-afterToken)
 	mode = "redirect"
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&expectedFunds).Error)
+	expectedFunds++
 	before := posts
 	redirect := unifiedRequest(t, f, "POST", "/v1/chat/completions", `{"model":"yunshu-flash","messages":[{"role":"user","content":"synthetic redirect"}]}`, version)
 	require.Equal(t, 400, redirect.Code, redirect.Body.String())
@@ -1682,10 +1698,76 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	require.Empty(t, redirect.Header().Get(service.ModelConfigurationResultHeader))
 	require.NotContains(t, redirect.Body.String(), `"accepted":false`)
 	require.Equal(t, fmt.Sprintf("%p", previousRedirect), fmt.Sprintf("%p", shared.CheckRedirect), "per-request redirect callback never mutates shared client")
+
+	// Fresh invalid cost/domain requests may not even create a funding journal,
+	// unlike the earlier before-provider-only qualification.
+	t.Run("invalid-before-funding", func(t *testing.T) {
+		for _, invalid := range []string{"fx", "effective-group", "provider-web"} {
+			t.Run(invalid, func(t *testing.T) {
+				beforeWallet, beforeToken := f.balance(t)
+				var beforeRequests, beforeEvents int64
+				require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&beforeRequests).Error)
+				require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("user_id = ?", 791).Count(&beforeEvents).Error)
+				oldPosts := posts
+				path := "/v1/chat/completions"
+				body := `{"model":"yunshu-flash","messages":[{"role":"user","content":"new invalid synthetic operation"}]}`
+				switch invalid {
+				case "fx":
+					operation_setting.USDExchangeRate = 7.4
+					defer func() { operation_setting.USDExchangeRate = 7.3 }()
+				case "effective-group":
+					require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"default":{"default":0.5}}`))
+					defer func() { require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`)) }()
+				case "provider-web":
+					path = "/v1/responses"
+					body = `{"model":"yunshu-flash","input":"unreviewed supplier tool domain","tools":[{"type":"web_search"}]}`
+				}
+				rejected := unifiedRequest(t, f, "POST", path, body, "")
+				require.Equal(t, 400, rejected.Code, rejected.Body.String())
+				require.Contains(t, rejected.Body.String(), `"code":"model_price_error"`)
+				require.Equal(t, oldPosts, posts)
+				var afterRequests, afterEvents int64
+				require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&afterRequests).Error)
+				require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("user_id = ?", 791).Count(&afterEvents).Error)
+				require.Equal(t, beforeRequests, afterRequests)
+				require.Equal(t, beforeEvents, afterEvents)
+				afterWallet, afterToken := f.balance(t)
+				require.Equal(t, beforeWallet, afterWallet)
+				require.Equal(t, beforeToken, afterToken)
+				require.Empty(t, rejected.Header().Get(service.ModelConfigurationResultHeader))
+				require.NotContains(t, rejected.Body.String(), `"accepted":false`)
+			})
+		}
+	})
+	t.Run("first-attempt-only", func(t *testing.T) {
+		mode = "retryable"
+		require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&expectedFunds).Error)
+		expectedFunds++
+		beforeWallet, beforeToken := f.balance(t)
+		beforePosts := posts
+		rejected := unifiedRequest(t, f, "POST", "/v1/chat/completions", `{"model":"yunshu-flash","messages":[{"role":"user","content":"new single synthetic provider attempt"}]}`, version)
+		require.Equal(t, 400, rejected.Code, rejected.Body.String())
+		require.Contains(t, rejected.Body.String(), `"code":"model_price_error"`)
+		require.Equal(t, beforePosts+1, posts, "normal retry budget cannot dispatch a second supplier request")
+		var funds []model.WalletFundingRequest
+		require.NoError(t, f.db.Where("request_id = ?", rejected.Header().Get(common.RequestIdKey)).Find(&funds).Error)
+		require.Len(t, funds, 1)
+		require.Zero(t, funds[0].Quota)
+		var events []model.WalletFundingEvent
+		require.NoError(t, f.db.Where("funding_request_id = ?", funds[0].ID).Find(&events).Error)
+		net := int64(0)
+		for _, event := range events {
+			net += event.DeltaQuota
+		}
+		require.Zero(t, net)
+		afterWallet, afterToken := f.balance(t)
+		require.Equal(t, beforeWallet, afterWallet)
+		require.Equal(t, beforeToken, afterToken)
+	})
 	// Exercise the actual pre-IO cost guard on the captured normal configuration;
 	// these are not attempts and do not create a second funding identity.
 	t.Run("selected-route-bindings", func(t *testing.T) {
-		for _, change := range []string{"none", "key", "base", "group", "fx", "qpu", "nil-old", "managed"} {
+		for _, change := range []string{"none", "key", "base", "group", "fx", "qpu", "nil-old", "managed", "nil-fallback", "already-attempted", "expired-at-send"} {
 			t.Run(change, func(t *testing.T) {
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
@@ -1710,6 +1792,18 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 					defer func() { common.QuotaPerUnit = 500000 }()
 				case "nil-old":
 					info.TextCostPolicy = nil
+				case "nil-fallback":
+					require.True(t, service.DeferReviewedTextCostFunding(info))
+					info.TextCostPolicy = nil
+				case "already-attempted":
+					require.True(t, service.DeferReviewedTextCostFunding(info))
+					info.TextCostProviderAttempted = true
+				case "expired-at-send":
+					expired := *info.TextCostPolicy
+					expired.EffectiveFrom = time.Now().Unix() - 3600
+					expired.EffectiveUntil = time.Now().Unix() - 1
+					info.TextCostPolicy = &expired
+					info.TieredBillingSnapshot.BillingTime = expired.EffectiveUntil - 120
 				case "managed":
 					info.UsingGroup = "yunshu-managed"
 					info.PriceData.GroupRatioInfo.GroupRatio = 0

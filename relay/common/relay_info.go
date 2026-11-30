@@ -109,7 +109,11 @@ type RelayInfo struct {
 	TextCostPolicy         *billingexpr.TextCostPolicy   `json:"-"`
 	TextCostSnapshot       *billingexpr.TextCostSnapshot `json:"-"`
 	TextCostObservation    any                           `json:"-"`
-	ResponseModel          *ResponseModel
+	// Request-scoped: channel/model retries must not shed the original policy
+	// or turn an already attempted provider request into a new billable attempt.
+	TextCostFundingRequired   bool `json:"-"`
+	TextCostProviderAttempted bool `json:"-"`
+	ResponseModel             *ResponseModel
 
 	// BillingModelName is the pricing identity for this request. It is kept
 	// separate from OriginModelName and UpstreamModelName so virtual pricing

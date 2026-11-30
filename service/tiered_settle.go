@@ -174,6 +174,9 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 			types.ErrOptionWithSkipRetry(),
 		)
 	}
+	if DeferReviewedTextCostFunding(relayInfo) {
+		return nil
+	}
 	if snap == nil {
 		return nil
 	}
