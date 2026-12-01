@@ -13,11 +13,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -475,6 +477,244 @@ func TestSupplierH3TypedPreparedContent(t *testing.T) {
 			info, evidence := fixture(body)
 			_, _, _, err := supplierLiabilityH3Params(info, evidence)
 			assert.Error(t, err)
+		})
+	}
+}
+
+func TestSupplierH3LongRequestLiability(t *testing.T) {
+	longFixture := func() (*billingexpr.BillingSnapshot, billingexpr.SupplierLiabilityDomain, *billingexpr.SupplierLiabilityPolicy) {
+		snapshot, domain, policy := supplierH3UsageFixture()
+		snapshot.UsageFacts = map[string]any{"seconds": float64(30), "resolution": "768P", "long_video": true, "input_images": float64(9), "input_video_seconds": float64(15)}
+		domain.UsageExact = nil
+		for _, short := range domain.TaskUsage.Variants {
+			long := short
+			long.UsageExact, long.UsageBounds = maps.Clone(short.UsageExact), maps.Clone(short.UsageBounds)
+			long.UsageExact["long_video"], long.Multiplier = true, "2"
+			// Private completion upper only: a missing second value can retain30
+			// after the builtin reports2K. Initial2K>15 stays invalid.
+			if long.UsageExact["resolution"] == "2K" {
+				long.UsageBounds["seconds"] = billingexpr.SupplierLiabilityBound{Min: "4", Max: "30"}
+			}
+			domain.TaskUsage.Variants = append(domain.TaskUsage.Variants, long)
+		}
+		return snapshot, domain, policy
+	}
+	t.Run("long request has an explicit doubled component domain", func(t *testing.T) {
+		snapshot, domain, policy := longFixture()
+		require.NoError(t, billingexpr.ValidateSupplierTaskUsageDomain(domain))
+		require.True(t, supplierH3UsageMarginProven(snapshot, domain, policy))
+		originalExpression := snapshot.ExprString
+		originalFacts := maps.Clone(snapshot.UsageFacts)
+		for _, tc := range []struct {
+			resolution string
+			seconds    float64
+			cost       string
+		}{
+			{"480P", 30, "5.8014012"},
+			{"768P", 30, "8.4777528"},
+			{"1080P", 30, "12.999045"},
+			// The source may report a changed completion resolution. This
+			// bounded short 2K completion does not admit a 2K long request.
+			{"2K", 15, "9.3751488"},
+		} {
+			t.Run(tc.resolution, func(t *testing.T) {
+				result, facts, err := EvaluateTaskCompletionUsage(snapshot, map[string]any{"seconds": tc.seconds, "resolution": tc.resolution, "input_images": float64(9), "input_video_seconds": float64(15)})
+				require.NoError(t, err)
+				assert.Equal(t, true, facts["long_video"], "completion omits and therefore retains the frozen request's long condition")
+				require.NoError(t, AssertSupplierLiabilityQuota(result.ActualQuotaAfterGroup, tc.cost, "CNY", "", "7.3", "500000"))
+				short := *snapshot
+				short.UsageFacts = maps.Clone(snapshot.UsageFacts)
+				short.UsageFacts["long_video"] = false
+				shortResult, _, err := EvaluateTaskCompletionUsage(&short, map[string]any{"seconds": tc.seconds, "resolution": tc.resolution, "input_images": float64(9), "input_video_seconds": float64(15)})
+				require.NoError(t, err)
+				assert.InDelta(t, float64(shortResult.ActualQuotaAfterGroup)*2, float64(result.ActualQuotaAfterGroup), 1, "the unchanged retail expression doubles its whole component sum, with one normal rounding")
+				assert.Equal(t, originalExpression, snapshot.ExprString)
+				assert.Equal(t, originalFacts, snapshot.UsageFacts)
+			})
+		}
+	})
+	t.Run("request boundary determines long before funding", func(t *testing.T) {
+		source, err := builtinplugins.Source("hailuo")
+		require.NoError(t, err)
+		plugin, err := jsplugin.NewRegistry().RegisterFactory(source, jsplugin.Options{Key: "hailuo"})
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			resolution    string
+			seconds       float64
+			long, allowed bool
+		}{
+			{"480P", 15, false, true}, {"480P", 16, true, true}, {"480P", 30, true, true},
+			{"768P", 16, true, true}, {"768P", 30, true, true}, {"1080P", 30, true, true},
+			{"1080P", 31, false, false}, {"2K", 15, false, true}, {"2K", 16, false, false}, {"2K", 30, false, false},
+		} {
+			t.Run(fmt.Sprintf("%s-%g", tc.resolution, tc.seconds), func(t *testing.T) {
+				body := map[string]any{"model": "MiniMax-H3", "content": []any{map[string]any{"type": "text", "text": "Synthetic H3 long request"}}, "resolution": tc.resolution, "duration": tc.seconds, "ratio": "16:9", "context_ir_enabled": false, "fast_mode": false}
+				value, buildErr := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+					"requestBody": map[string]any{"model": "MiniMax-H3", "prompt": "Synthetic H3 long request", "duration": tc.seconds, "resolution": tc.resolution, "ratio": "16:9"},
+					"model":       "MiniMax-H3", "upstreamModel": "MiniMax-H3", "baseUrl": "https://metaso.cn/api/minimax", "apiKey": "synthetic-noncredential",
+				})
+				if tc.allowed {
+					require.NoError(t, buildErr)
+					raw, err := common.Marshal(value)
+					require.NoError(t, err)
+					var built map[string]any
+					require.NoError(t, common.Unmarshal(raw, &built))
+					body = built["body"].(map[string]any)
+					assert.Equal(t, tc.seconds, body["duration"], "the real adapter never downgrades or splits a valid long request")
+				} else {
+					require.Error(t, buildErr, "the real adapter rejects2K-long and31s before any provider IO")
+				}
+				raw, err := common.Marshal(body)
+				require.NoError(t, err)
+				info := &relaycommon.RelayInfo{OriginModelName: "MiniMax-H3", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "MiniMax-H3", ChannelBaseUrl: "https://metaso.cn/api/minimax"}}
+				e := &billingexpr.SupplierLiabilityPreparedRequest{Method: "POST", URL: "https://metaso.cn/api/minimax/v2/video_generation", BodyType: "json", Body: raw, BodySHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), PluginKey: "hailuo", PluginVersion: "1.3.0", PluginSourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(source))), HasCompletionUsage: true}
+				require.True(t, supplierLiabilityH3Source(info, e))
+				params, facts, _, err := supplierLiabilityH3Params(info, e)
+				if !tc.allowed {
+					require.Error(t, err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tc.seconds, facts["seconds"])
+				assert.Equal(t, tc.long, facts["long_video"])
+				_, short, _ := supplierH3UsageFixture()
+				_, long, _ := longFixture()
+				short.ParamsExact, long.ParamsExact = maps.Clone(params), maps.Clone(params)
+				assert.Equal(t, !tc.long, supplierLiabilityDomainMatches(short, params, facts))
+				assert.True(t, supplierLiabilityDomainMatches(long, params, facts), "combined policy preserves the same short request and adds only source-derived long")
+				assert.Equal(t, raw, e.Body, "ordered owned request bytes stay untouched")
+			})
+		}
+	})
+	t.Run("actual route and long policy are checked before any funding", func(t *testing.T) {
+		snapshot, domain, policy := longFixture()
+		snapshot.UsageFacts = map[string]any{"seconds": float64(30), "resolution": "768P", "long_video": true, "input_images": float64(0), "input_video_seconds": float64(0)}
+		result, _, err := EvaluateTaskCompletionUsage(snapshot, nil)
+		require.NoError(t, err)
+		snapshot.EstimatedQuotaAfterGroup = result.ActualQuotaAfterGroup
+		oldMemory, oldFX, oldQuota := common.MemoryCacheEnabled, operation_setting.USDExchangeRate, common.QuotaPerUnit
+		common.MemoryCacheEnabled, operation_setting.USDExchangeRate, common.QuotaPerUnit = false, 7.3, 500000
+		t.Cleanup(func() {
+			common.MemoryCacheEnabled, operation_setting.USDExchangeRate, common.QuotaPerUnit = oldMemory, oldFX, oldQuota
+		})
+		base := "https://metaso.cn/api/minimax"
+		channel := &model.Channel{Name: "synthetic-h3-long-policy", Type: 35, Key: "synthetic-account-only", BaseURL: &base, Status: 1, Group: "default", Models: "MiniMax-H3"}
+		require.NoError(t, model.DB.Create(channel).Error)
+		t.Cleanup(func() { require.NoError(t, model.DB.Delete(channel).Error) })
+		source, err := builtinplugins.Source("hailuo")
+		require.NoError(t, err)
+		body := map[string]any{"model": "MiniMax-H3", "content": []any{map[string]any{"type": "text", "text": "Synthetic long admission"}}, "resolution": "768P", "duration": float64(30), "ratio": "16:9", "context_ir_enabled": false, "fast_mode": false}
+		raw, err := common.Marshal(body)
+		require.NoError(t, err)
+		e := &billingexpr.SupplierLiabilityPreparedRequest{Method: "POST", URL: base + "/v2/video_generation", Protocol: "task_plugin", BodyType: "json", Body: raw, BodySHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), PluginKey: "hailuo", PluginVersion: "1.3.0", PluginSourceSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(source))), HasCompletionUsage: true,
+			Headers: map[string]string{"Authorization": "Bearer " + channel.Key, "Content-Type": "application/json"}, HeaderValues: map[string][]string{"Authorization": {"Bearer " + channel.Key}, "Content-Type": {"application/json"}}}
+		info := &relaycommon.RelayInfo{OriginModelName: "MiniMax-H3", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id, ApiKey: channel.Key, UpstreamModelName: "MiniMax-H3", ChannelBaseUrl: base}, UsingGroup: "default", UserGroup: "default", TieredBillingSnapshot: snapshot}
+		info.PriceData.GroupRatioInfo.GroupRatio, info.PriceData.Quota = 1, result.ActualQuotaAfterGroup
+		domain.ID, domain.RouteID = "h3-long-reviewed", "h3-current-account"
+		domain.ParamsExact = map[string]any{"model": "MiniMax-H3", "ratio": "16:9", "context_ir_enabled": false, "fast_mode": false}
+		policy.SchemaVersion, policy.Policy, policy.EvidenceSHA256, policy.EffectiveFrom, policy.EffectiveUntil = 1, "reviewed_domains", strings.Repeat("f", 64), time.Now().Unix()-1, time.Now().Unix()+60
+		policy.Domains = []billingexpr.SupplierLiabilityDomain{domain}
+		policy.Routes = []billingexpr.SupplierLiabilityRoute{{ID: domain.RouteID, ChannelID: channel.Id, ChannelConfigSHA256: model.CapacityChannelConfigHash(channel), CredentialSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(channel.Key))), UpstreamModel: "MiniMax-H3", Protocol: "task_plugin", Method: "POST", Origin: "https://metaso.cn", Path: "/api/minimax/v2/video_generation", PluginKey: "hailuo", PluginVersion: "1.3.0", PluginSourceSHA256: e.PluginSourceSHA256}}
+		info.SupplierLiabilityPolicy = policy
+		require.NoError(t, billingexpr.ValidateSupplierLiabilityPolicy(policy))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		require.NoError(t, AssertTaskSupplierLiability(c, info, e, snapshot.UsageFacts))
+		assert.True(t, SupplierLiabilityTaskPrepared(info))
+		assert.Nil(t, info.Billing, "the actual liability admission has not created funding or provider IO")
+		oldShort, originalShortDomain, _ := supplierH3UsageFixture()
+		assert.Equal(t, originalShortDomain.TaskUsage.Variants, domain.TaskUsage.Variants[:4], "all four original short variants remain exact")
+		shortInfo := *info
+		shortInfo.SupplierLiabilitySnapshot = nil
+		shortInfo.TieredBillingSnapshot = oldShort
+		oldShort.UsageFacts = maps.Clone(snapshot.UsageFacts)
+		oldShort.UsageFacts["seconds"], oldShort.UsageFacts["long_video"] = float64(15), false
+		shortResult, _, err := EvaluateTaskCompletionUsage(oldShort, nil)
+		require.NoError(t, err)
+		oldShort.EstimatedQuotaAfterGroup, shortInfo.PriceData.Quota = shortResult.ActualQuotaAfterGroup, shortResult.ActualQuotaAfterGroup
+		shortBody := maps.Clone(body)
+		shortBody["duration"] = float64(15)
+		rawShort, err := common.Marshal(shortBody)
+		require.NoError(t, err)
+		shortPrepared := *e
+		shortPrepared.Body, shortPrepared.BodySHA256 = rawShort, fmt.Sprintf("%x", sha256.Sum256(rawShort))
+		require.NoError(t, AssertTaskSupplierLiability(c, &shortInfo, &shortPrepared, oldShort.UsageFacts), "the merged domain preserves actual short admission and its original charge")
+		assert.True(t, SupplierLiabilityTaskPrepared(&shortInfo))
+		assert.Nil(t, shortInfo.Billing)
+		for _, flag := range []string{"fast_mode", "context_ir_enabled"} {
+			bad := maps.Clone(body)
+			bad[flag] = true
+			raw, err := common.Marshal(bad)
+			require.NoError(t, err)
+			wrong := *e
+			wrong.Body, wrong.BodySHA256 = raw, fmt.Sprintf("%x", sha256.Sum256(raw))
+			info.SupplierLiabilitySnapshot = nil
+			assert.ErrorIs(t, AssertTaskSupplierLiability(c, info, &wrong, snapshot.UsageFacts), ErrSupplierLiabilityUnavailable)
+			assert.Nil(t, info.Billing)
+			assert.False(t, SupplierLiabilityTaskPrepared(info))
+		}
+	})
+	t.Run("source completion without a valid second value remains inside the proof", func(t *testing.T) {
+		source, err := builtinplugins.Source("hailuo")
+		require.NoError(t, err)
+		plugin, err := jsplugin.NewRegistry().RegisterFactory(source, jsplugin.Options{Key: "hailuo"})
+		require.NoError(t, err)
+		for _, usage := range []any{nil, map[string]any{"output_seconds": float64(30)}} {
+			snapshot, domain, policy := longFixture()
+			value, err := plugin.Engine.Call(t.Context(), "extractUsageOnComplete", map[string]any{"baseUrl": "https://metaso.cn/api/minimax"}, nil,
+				map[string]any{"task": map[string]any{"resolution": "2K", "usage": usage}})
+			require.NoError(t, err)
+			raw, err := common.Marshal(value)
+			require.NoError(t, err)
+			var completion map[string]any
+			require.NoError(t, common.Unmarshal(raw, &completion))
+			assert.Equal(t, map[string]any{"resolution": "2K"}, completion, "the exact builtin omits missing and out-of-contract2K seconds")
+			result, facts, err := EvaluateTaskCompletionUsage(snapshot, completion)
+			require.NoError(t, err)
+			assert.Equal(t, float64(30), facts["seconds"], "normal overlay retains the original long request duration")
+			assert.Equal(t, true, facts["long_video"])
+			require.NoError(t, AssertSupplierLiabilityQuota(result.ActualQuotaAfterGroup, "13.8621288", "CNY", "", "7.3", "500000"), "private worst completion upper, not an actual2K30 tariff or invoice")
+			covered := false
+			for _, variant := range domain.TaskUsage.Variants {
+				if variant.UsageExact["resolution"] == facts["resolution"] && variant.UsageExact["long_video"] == facts["long_video"] {
+					maximum, err := billingexpr.SupplierLiabilityDecimal(variant.UsageBounds["seconds"].Max, true)
+					require.NoError(t, err)
+					covered = maximum.GreaterThanOrEqual(decimal.NewFromFloat(facts["seconds"].(float64)))
+				}
+			}
+			assert.True(t, covered, "a proof cannot omit the exact builtin's fallback completion facts")
+			assert.True(t, supplierH3UsageMarginProven(snapshot, domain, policy))
+		}
+	})
+	t.Run("old short2K completion limit is unchanged", func(t *testing.T) {
+		_, domain, _ := supplierH3UsageFixture()
+		require.NoError(t, billingexpr.ValidateSupplierTaskUsageDomain(domain))
+		domain.TaskUsage.Variants[3].UsageBounds["seconds"] = billingexpr.SupplierLiabilityBound{Min: "4", Max: "30"}
+		assert.Error(t, billingexpr.ValidateSupplierTaskUsageDomain(domain))
+	})
+	for _, tc := range []struct {
+		name string
+		edit func(*billingexpr.SupplierLiabilityDomain)
+	}{
+		{"long must include multiplier two", func(d *billingexpr.SupplierLiabilityDomain) { d.TaskUsage.Variants[4].Multiplier = "1" }},
+		{"all variants retain original long selector", func(d *billingexpr.SupplierLiabilityDomain) { d.TaskUsage.Variants[5].UsageExact["long_video"] = false }},
+		{"private completion upper cannot exceed thirty", func(d *billingexpr.SupplierLiabilityDomain) {
+			d.TaskUsage.Variants[7].UsageBounds["seconds"] = billingexpr.SupplierLiabilityBound{Min: "4", Max: "31"}
+		}},
+		{"cannot omit a reachable completion resolution", func(d *billingexpr.SupplierLiabilityDomain) { d.TaskUsage.Variants = d.TaskUsage.Variants[:7] }},
+		{"domain-level long flag cannot select an incomplete combined tariff", func(d *billingexpr.SupplierLiabilityDomain) { d.UsageExact = map[string]any{"long_video": "true"} }},
+		{"duplicate pair cannot replace a missing band", func(d *billingexpr.SupplierLiabilityDomain) { d.TaskUsage.Variants[7] = d.TaskUsage.Variants[6] }},
+		{"third nonboolean band cannot select a tariff", func(d *billingexpr.SupplierLiabilityDomain) {
+			d.TaskUsage.Variants[7].UsageExact["long_video"] = "true"
+		}},
+		{"audio remains unavailable", func(d *billingexpr.SupplierLiabilityDomain) {
+			d.TaskUsage.AllowedMaterials = append(d.TaskUsage.AllowedMaterials, "audio")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot, domain, policy := longFixture()
+			tc.edit(&domain)
+			assert.Error(t, billingexpr.ValidateSupplierTaskUsageDomain(domain))
+			assert.False(t, supplierH3UsageMarginProven(snapshot, domain, policy))
 		})
 	}
 }
