@@ -3,12 +3,13 @@ export const meta = {
   key: "toapis-image",
   name: "ToAPIs GPT-Image-2",
   icon: "text:TI",
-  version: "1.2.1",
+  version: "1.2.2",
   author: { name: "Yunshu" },
   description: { en: "Async GPT-Image-2 generation", zh: "GPT-Image-2 异步生图" },
   baseUrl: "https://toapis.cn",
   models: ["yunshu-internal-gpt-image-2"],
   fetchMode: "per_task",
+  protocols: [{ name: "openai_image", retainResult: true }],
   usageSchema: {
     image_count: { type: "number", unit: "count", description: { en: "Image generation unit price", zh: "图片生成单价" } },
     resolution: {
@@ -197,5 +198,16 @@ export const native = {
   },
   error(ctx, error) {
     return { error: { code: error.code, message: error.message } };
+  },
+};
+
+// Reuse the native JSON validation and preserve every delivered image. The
+// host owns synchronous waiting, result retention and original-task recovery.
+export const protocols = {
+  openai_image: {
+    decodeRequest: native.decodeSubmit,
+    render(ctx, task) {
+      return { data: images(task.data) };
+    },
   },
 };
