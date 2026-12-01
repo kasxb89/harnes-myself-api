@@ -1,6 +1,8 @@
 package common
 
 import (
+	"fmt"
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -34,8 +36,19 @@ func init() {
 }
 
 // StartSystemMonitor 启动系统监控
-func StartSystemMonitor() {
+func StartSystemMonitor() error {
+	config := GetPerformanceMonitorConfig()
+	if config.Enabled {
+		if err := initializeSystemStatus(cpu.Percent, config.CPUThreshold > 0); err != nil {
+			return err
+		}
+	}
 	go func() {
+		if config.Enabled {
+			// The first sample was published synchronously. Do not immediately
+			// replace it with another near-zero-length CPU interval.
+			time.Sleep(5 * time.Second)
+		}
 		for {
 			config := GetPerformanceMonitorConfig()
 			if !config.Enabled {
@@ -47,15 +60,36 @@ func StartSystemMonitor() {
 			time.Sleep(5 * time.Second)
 		}
 	}()
+	return nil
+}
+
+func initializeSystemStatus(sample func(time.Duration, bool) ([]float64, error), requireCPU bool) error {
+	// gopsutil initializes its nonblocking baseline during package init,
+	// before database migrations and the rest of application startup. Prime
+	// that baseline now, then publish only a fresh bounded measurement.
+	if _, err := sample(0, false); err != nil && requireCPU {
+		return fmt.Errorf("initialize cpu baseline: %w", err)
+	}
+	return updateSystemStatusWithCPU(sample, 200*time.Millisecond, requireCPU)
 }
 
 func updateSystemStatus() {
+	_ = updateSystemStatusWithCPU(cpu.Percent, 0, false)
+}
+
+func updateSystemStatusWithCPU(sample func(time.Duration, bool) ([]float64, error), interval time.Duration, requireCPU bool) error {
 	var status SystemStatus
 
 	// CPU
-	// 注意：cpu.Percent(0, false) 返回自上次调用以来的 CPU 使用率
-	// 如果是第一次调用，可能会返回错误或不准确的值，但在循环中会逐渐正常
-	percents, err := cpu.Percent(0, false)
+	percents, err := sample(interval, false)
+	if requireCPU {
+		if err != nil {
+			return fmt.Errorf("initialize cpu sample: %w", err)
+		}
+		if len(percents) == 0 || math.IsNaN(percents[0]) || math.IsInf(percents[0], 0) || percents[0] < 0 || percents[0] > 100 {
+			return fmt.Errorf("initialize cpu sample: invalid percentage")
+		}
+	}
 	if err == nil && len(percents) > 0 {
 		status.CPUUsage = percents[0]
 	}
@@ -73,6 +107,7 @@ func updateSystemStatus() {
 	}
 
 	latestSystemStatus.Store(status)
+	return nil
 }
 
 // GetSystemStatus 获取当前系统状态
