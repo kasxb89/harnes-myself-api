@@ -426,6 +426,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	// The approved expression remains the sole charge. This private audit never
 	// changes it; missing/estimated evidence stays UNKNOWN on the original request.
 	reviewedTextCost := auditReviewedTextMargin(ctx, relayInfo, billingUsage, summary.Quota)
+	supplierTokenCost := auditSupplierTokenCounterMargin(ctx, relayInfo, originUsage, summary.Quota)
 
 	for _, item := range summary.ToolSurchargeItems {
 		q := decimal.NewFromFloat(item.Price).
@@ -482,6 +483,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	if reviewedTextCost != nil {
 		other.SetAdmin("reviewed_text_cost", reviewedTextCost)
+	}
+	if supplierTokenCost != nil {
+		other.SetAdmin("supplier_token_cost_bound", supplierTokenCost)
 	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)

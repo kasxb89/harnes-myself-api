@@ -70,11 +70,39 @@ type SupplierTokenLiability struct {
 	CacheReadAmount    string `json:"cache_read_amount,omitempty"`
 	CacheWriteAmount   string `json:"cache_write_amount,omitempty"`
 	CacheWrite1HAmount string `json:"cache_write_1h_amount,omitempty"`
-	Units              int64  `json:"units"`
-	CacheMode          string `json:"cache_mode"`
-	InputSemantic      string `json:"input_semantic"`
-	MaximumTokens      int64  `json:"maximum_tokens"`
-	RateScope          string `json:"rate_scope"`
+	// CounterRecipe is prospective private cost authority, not a customer
+	// normalization switch. Empty retains the original token-domain behavior.
+	CounterRecipe       string `json:"counter_recipe,omitempty"`
+	CacheWrite12HAmount string `json:"cache_write_12h_amount,omitempty"`
+	Units               int64  `json:"units"`
+	CacheMode           string `json:"cache_mode"`
+	InputSemantic       string `json:"input_semantic"`
+	MaximumTokens       int64  `json:"maximum_tokens"`
+	RateScope           string `json:"rate_scope"`
+}
+
+const SupplierTokenCounterPrefixUpperV1 = "openai_cache_prefix_upper_v1"
+
+// ValidSupplierTokenCounterRecipe admits one closed, conservative contract:
+// each read/write prefix is independently bounded by raw prompt length, but
+// read+write may exceed it. All write TTL rates must be reviewed maxima; an
+// omitted TTL amount is unknown even when the customer expression omits it.
+func ValidSupplierTokenCounterRecipe(t *SupplierTokenLiability) bool {
+	if t == nil {
+		return false
+	}
+	if t.CounterRecipe == "" {
+		return t.CacheWrite12HAmount == ""
+	}
+	if t.CounterRecipe != SupplierTokenCounterPrefixUpperV1 || t.InputSemantic != "openai_includes_cache" || t.CacheMode != "write" && t.CacheMode != "write_ttl" {
+		return false
+	}
+	for _, value := range []string{t.InputAmount, t.OutputAmount, t.CacheReadAmount, t.CacheWriteAmount, t.CacheWrite1HAmount, t.CacheWrite12HAmount} {
+		if _, err := SupplierLiabilityDecimal(value, false); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // SupplierLiabilityPreparedRequest is request-private host evidence. Body and
@@ -193,7 +221,7 @@ func ValidateSupplierLiabilityPolicy(p *SupplierLiabilityPolicy) error {
 			}
 		case "token_affine":
 			t := d.Token
-			if t == nil || d.TaskUsage != nil || d.MaximumAmount != "" || d.SettlementUsagePolicy != "" || t.Units != 1000000 || t.MaximumTokens <= 0 || t.MaximumTokens > math.MaxInt32 || t.RateScope != "maximum_reviewed_domain" || t.InputSemantic != "openai_includes_cache" && t.InputSemantic != "anthropic_excludes_cache" || t.CacheMode != "none" && t.CacheMode != "read" && t.CacheMode != "write" && t.CacheMode != "write_ttl" {
+			if t == nil || !ValidSupplierTokenCounterRecipe(t) || d.TaskUsage != nil || d.MaximumAmount != "" || d.SettlementUsagePolicy != "" || t.Units != 1000000 || t.MaximumTokens <= 0 || t.MaximumTokens > math.MaxInt32 || t.RateScope != "maximum_reviewed_domain" || t.InputSemantic != "openai_includes_cache" && t.InputSemantic != "anthropic_excludes_cache" || t.CacheMode != "none" && t.CacheMode != "read" && t.CacheMode != "write" && t.CacheMode != "write_ttl" {
 				return bad()
 			}
 			if t.CacheMode != "none" && t.CacheReadAmount == "" || (t.CacheMode == "write" || t.CacheMode == "write_ttl") && t.CacheWriteAmount == "" || t.CacheMode == "write_ttl" && t.CacheWrite1HAmount == "" {

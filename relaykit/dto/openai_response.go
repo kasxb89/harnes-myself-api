@@ -268,9 +268,17 @@ type InputTokenDetails struct {
 	// input_tokens_details.cache_write_tokens (Responses). It is billed at the
 	// cache-creation price.
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
-	TextTokens       int `json:"text_tokens"`
-	AudioTokens      int `json:"audio_tokens"`
-	ImageTokens      int `json:"image_tokens"`
+	// These optional producer counters are retained for private cost evidence.
+	// The legacy CacheCreationTokensTotal/customer normalizer deliberately does
+	// not consume them, so adding evidence cannot reprice accepted snapshots.
+	CacheCreationInputTokens json.RawMessage `json:"cache_creation_input_tokens,omitempty"`
+	CacheWriteTokensDetails  json.RawMessage `json:"cache_write_tokens_details,omitempty"`
+	// A stream that decreases or contradicts these optional counters is not
+	// complete supplier-cost evidence. This never changes customer billing.
+	PrivateCacheCounterConflict bool `json:"-"`
+	TextTokens                  int  `json:"text_tokens"`
+	AudioTokens                 int  `json:"audio_tokens"`
+	ImageTokens                 int  `json:"image_tokens"`
 }
 
 // CachedTokenDetails describes subsets of cached_tokens. Pointers distinguish
@@ -288,6 +296,8 @@ func (d *CachedTokenDetails) HasTokens() bool {
 
 // Clone preserves presence information without sharing mutable usage fields.
 func (d InputTokenDetails) Clone() InputTokenDetails {
+	d.CacheCreationInputTokens = append(json.RawMessage(nil), d.CacheCreationInputTokens...)
+	d.CacheWriteTokensDetails = append(json.RawMessage(nil), d.CacheWriteTokensDetails...)
 	if d.CachedTokensDetails != nil {
 		cached := *d.CachedTokensDetails
 		if cached.TextTokens != nil {

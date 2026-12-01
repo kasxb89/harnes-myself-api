@@ -129,6 +129,7 @@ type supplierTextLiabilitySnapshot struct {
 	BillingTime    int64
 	EvidenceSHA256 string
 	Proof          string
+	CounterCost    *supplierTokenCounterSnapshot `json:",omitempty"`
 }
 
 // PrepareSupplierTextLiability admits only the reviewed token domain of the
@@ -195,6 +196,9 @@ func PrepareSupplierTextLiability(c *gin.Context, req *http.Request, info *relay
 		if !supplierOrdinaryTokenBody(object, usageProtocol, d.Token) || !supplierTokenCapacityBound(c, info, object, usageProtocol, d.Token) {
 			continue
 		}
+		if d.Token.CounterRecipe != "" && protocol != "openai" && protocol != "responses" {
+			continue
+		}
 		if matched != nil {
 			return reviewedTextCostError()
 		}
@@ -203,7 +207,11 @@ func PrepareSupplierTextLiability(c *gin.Context, req *http.Request, info *relay
 	if matched == nil || matched.RetailExpressionSHA256 != b.ExprHash || billingexpr.ExprHashString(b.ExprString) != b.ExprHash || !supplierTokenMarginProven(b.ExprString, b.GroupRatio, matched, p) {
 		return reviewedTextCostError()
 	}
-	info.SupplierLiabilitySnapshot = &supplierTextLiabilitySnapshot{DomainID: matched.ID, BodySHA256: prepared.BodySHA256, ModelVersion: CapturedModelConfigurationVersion(c), GroupRatio: b.GroupRatio, BillingTime: b.BillingTime, EvidenceSHA256: p.EvidenceSHA256, Proof: "reviewed_token_upper_bound_expression_only"}
+	snapshot := &supplierTextLiabilitySnapshot{DomainID: matched.ID, BodySHA256: prepared.BodySHA256, ModelVersion: CapturedModelConfigurationVersion(c), GroupRatio: b.GroupRatio, BillingTime: b.BillingTime, EvidenceSHA256: p.EvidenceSHA256, Proof: "reviewed_token_upper_bound_expression_only"}
+	if matched.Token.CounterRecipe != "" {
+		snapshot.CounterCost = &supplierTokenCounterSnapshot{Token: *matched.Token, Currency: matched.Currency, PerUSD: matched.PerUSD, CNYPerUSD: p.CNYPerUSD, QuotaPerUSD: p.QuotaPerUSD, RetailExpressionSHA256: b.ExprHash}
+	}
+	info.SupplierLiabilitySnapshot = snapshot
 	return nil
 }
 
@@ -339,7 +347,7 @@ func supplierOrdinaryTokenBody(body map[string]any, protocol string, token *bill
 	if token == nil || token.RateScope != "maximum_reviewed_domain" {
 		return false
 	}
-	if token.InputSemantic == "openai_includes_cache" && (token.CacheMode == "write" || token.CacheMode == "write_ttl") {
+	if token.InputSemantic == "openai_includes_cache" && (token.CacheMode == "write" || token.CacheMode == "write_ttl") && (token.CounterRecipe == "" || !billingexpr.ValidSupplierTokenCounterRecipe(token) || protocol != "openai" && protocol != "responses") {
 		return false
 	}
 	for _, name := range []string{"audio", "modalities", "video", "web_search_options"} {
@@ -865,6 +873,9 @@ func supplierTokenMarginProven(expression string, group float64, d *billingexpr.
 		return false
 	}
 	t := d.Token
+	if t.CounterRecipe != "" {
+		return supplierTokenCounterMarginProven(expression, group, d, policy)
+	}
 	if t.Units != 1000000 || t.MaximumTokens < 1 || t.MaximumTokens > int64(common.MaxQuota) || t.RateScope != "maximum_reviewed_domain" {
 		return false
 	}

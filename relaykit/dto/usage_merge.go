@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 )
@@ -50,7 +51,7 @@ func MergeUsageNonZero(current *Usage, incoming *Usage) *Usage {
 			details.CacheWriteTokens > 0 ||
 			details.TextTokens > 0 ||
 			details.AudioTokens > 0 ||
-			details.ImageTokens > 0 || details.CachedTokensDetails != nil {
+			details.ImageTokens > 0 || details.CachedTokensDetails != nil || len(details.CacheCreationInputTokens) != 0 || len(details.CacheWriteTokensDetails) != 0 || details.PrivateCacheCounterConflict {
 			if current.InputTokensDetails == nil {
 				current.InputTokensDetails = &InputTokenDetails{}
 			}
@@ -291,6 +292,19 @@ func mergeGeminiTokenDetails(current []GeminiPromptTokensDetails, incoming []Gem
 }
 
 func mergeInputTokenDetails(current *InputTokenDetails, incoming InputTokenDetails) {
+	// Private cost evidence keeps original bytes, including explicit zero and
+	// unknown producer shapes. Only the opt-in host cost parser interprets it.
+	current.PrivateCacheCounterConflict = current.PrivateCacheCounterConflict || incoming.PrivateCacheCounterConflict
+	if len(incoming.CacheCreationInputTokens) != 0 {
+		value, conflict := mergePrivateCacheCounter(current.CacheCreationInputTokens, incoming.CacheCreationInputTokens, false)
+		current.CacheCreationInputTokens = value
+		current.PrivateCacheCounterConflict = current.PrivateCacheCounterConflict || conflict
+	}
+	if len(incoming.CacheWriteTokensDetails) != 0 {
+		value, conflict := mergePrivateCacheCounter(current.CacheWriteTokensDetails, incoming.CacheWriteTokensDetails, true)
+		current.CacheWriteTokensDetails = value
+		current.PrivateCacheCounterConflict = current.PrivateCacheCounterConflict || conflict
+	}
 	if incoming.CachedTokensDetails != nil {
 		// Unlike legacy scalar counters, these optional fields explicitly report
 		// zero. Merge only present modalities and detach the resulting snapshot.
@@ -328,4 +342,49 @@ func mergeInputTokenDetails(current *InputTokenDetails, incoming InputTokenDetai
 	if incoming.ImageTokens > 0 {
 		current.ImageTokens = incoming.ImageTokens
 	}
+}
+
+// Supplier cost evidence accepts cumulative increases, but a later correction
+// has no authority to erase an earlier liability. The private conflict bit
+// makes such a stream UNKNOWN without changing any legacy billing counter.
+func mergePrivateCacheCounter(current, incoming json.RawMessage, split bool) (json.RawMessage, bool) {
+	if len(current) == 0 {
+		return append(json.RawMessage(nil), incoming...), false
+	}
+	previous, previousOK := privateCacheCounterValues(current, split)
+	next, nextOK := privateCacheCounterValues(incoming, split)
+	if !previousOK {
+		return append(json.RawMessage(nil), current...), true
+	}
+	if !nextOK {
+		return append(json.RawMessage(nil), incoming...), true
+	}
+	for key, count := range previous {
+		if value, ok := next[key]; !ok || value < count {
+			return append(json.RawMessage(nil), current...), true
+		}
+	}
+	return append(json.RawMessage(nil), incoming...), false
+}
+
+func privateCacheCounterValues(raw json.RawMessage, split bool) (map[string]int, bool) {
+	if !split {
+		var count *int
+		if json.Unmarshal(raw, &count) != nil || count == nil || *count < 0 {
+			return nil, false
+		}
+		return map[string]int{"": *count}, true
+	}
+	var counts map[string]*int
+	if json.Unmarshal(raw, &counts) != nil || counts == nil {
+		return nil, false
+	}
+	values := make(map[string]int, len(counts))
+	for key, count := range counts {
+		if (key != "ttl_30m_tokens" && key != "ttl_12h_tokens") || count == nil || *count < 0 {
+			return nil, false
+		}
+		values[key] = *count
+	}
+	return values, true
 }
