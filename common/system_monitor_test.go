@@ -119,3 +119,67 @@ func TestPeriodicSystemStatusKeepsNonblockingSamplingAndErrorBehavior(t *testing
 		})
 	}
 }
+
+func TestSystemMonitorFirstFollowupRetainsMeasuredCPUAndPeriodicCadence(t *testing.T) {
+	previousStatus, previousConfig := GetSystemStatus(), GetPerformanceMonitorConfig()
+	t.Cleanup(func() {
+		latestSystemStatus.Store(previousStatus)
+		SetPerformanceMonitorConfig(previousConfig)
+	})
+	SetPerformanceMonitorConfig(PerformanceMonitorConfig{Enabled: true, CPUThreshold: 90})
+	for _, first := range []float64{99.7, 18.5} {
+		t.Run(map[bool]string{true: "still_busy", false: "startup_finished"}[first > 90], func(t *testing.T) {
+			latestSystemStatus.Store(SystemStatus{CPUUsage: 99.7, MemoryUsage: 12, DiskUsage: 34})
+			initial := GetSystemStatus()
+			calls, samples := 0, 0
+			const finished = "bounded monitor test finished"
+			require.PanicsWithValue(t, finished, func() {
+				monitorSystemStatus(true, func(delay time.Duration) {
+					calls++
+					if calls == 1 {
+						assert.Equal(t, time.Second, delay, "first warm resample must not wait for the regular five-second cadence")
+						assert.Equal(t, initial, GetSystemStatus(), "waiting never publishes a baseline or artificial zero")
+						assert.Zero(t, samples)
+						return
+					}
+					assert.Equal(t, 5*time.Second, delay, "all later intervals retain the original cadence")
+					assert.Equal(t, first, GetSystemStatus().CPUUsage, "a measured high warm CPU remains high")
+					assert.Equal(t, calls-1, samples)
+					if calls == 3 {
+						panic(finished)
+					}
+				}, func() {
+					require.NoError(t, updateSystemStatusWithCPU(func(interval time.Duration, perCPU bool) ([]float64, error) {
+						samples++
+						assert.Zero(t, interval, "the elapsed warm interval uses the original nonblocking sampler")
+						assert.False(t, perCPU)
+						return []float64{first}, nil
+					}, 0, false))
+				})
+			})
+			assert.Equal(t, 2, samples)
+		})
+	}
+}
+
+func TestSystemMonitorDisabledStateRetainsThirtySecondCadence(t *testing.T) {
+	previousStatus, previousConfig := GetSystemStatus(), GetPerformanceMonitorConfig()
+	t.Cleanup(func() {
+		latestSystemStatus.Store(previousStatus)
+		SetPerformanceMonitorConfig(previousConfig)
+	})
+	SetPerformanceMonitorConfig(PerformanceMonitorConfig{Enabled: false, CPUThreshold: 0})
+	initial := SystemStatus{CPUUsage: 95, MemoryUsage: 12, DiskUsage: 34}
+	latestSystemStatus.Store(initial)
+	calls := 0
+	const finished = "disabled monitor test finished"
+	require.PanicsWithValue(t, finished, func() {
+		monitorSystemStatus(false, func(delay time.Duration) {
+			calls++
+			assert.Equal(t, 30*time.Second, delay)
+			assert.Equal(t, initial, GetSystemStatus(), "disabled monitoring never overwrites the last measured status")
+			panic(finished)
+		}, func() { t.Fatal("disabled monitoring must not sample") })
+	})
+	assert.Equal(t, 1, calls)
+}

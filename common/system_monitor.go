@@ -43,24 +43,26 @@ func StartSystemMonitor() error {
 			return err
 		}
 	}
-	go func() {
-		if config.Enabled {
-			// The first sample was published synchronously. Do not immediately
-			// replace it with another near-zero-length CPU interval.
-			time.Sleep(5 * time.Second)
-		}
-		for {
-			config := GetPerformanceMonitorConfig()
-			if !config.Enabled {
-				time.Sleep(30 * time.Second)
-				continue
-			}
-
-			updateSystemStatus()
-			time.Sleep(5 * time.Second)
-		}
-	}()
+	go monitorSystemStatus(config.Enabled, time.Sleep, updateSystemStatus)
 	return nil
+}
+
+func monitorSystemStatus(initiallyEnabled bool, sleep func(time.Duration), update func()) {
+	if initiallyEnabled {
+		// Keep the measured startup status for a full second, then refresh it
+		// promptly. Subsequent samples retain the regular five-second cadence.
+		sleep(time.Second)
+	}
+	for {
+		config := GetPerformanceMonitorConfig()
+		if !config.Enabled {
+			sleep(30 * time.Second)
+			continue
+		}
+
+		update()
+		sleep(5 * time.Second)
+	}
 }
 
 func initializeSystemStatus(sample func(time.Duration, bool) ([]float64, error), requireCPU bool) error {
