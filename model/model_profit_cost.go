@@ -147,7 +147,7 @@ func ValidateModelProfitCostRules(config ModelProfitCostRules) error {
 			if rule.UnitCostCNY == nil || rule.ResolutionCostsCNY != nil || rule.InputCostPerMillionCNY != nil || rule.CacheCostPerMillionCNY != nil || rule.OutputCostPerMillionCNY != nil || rule.DeepSeekPeakMultiplier != nil {
 				return ErrModelProfitParameters
 			}
-		case "image_resolution":
+		case "image_resolution", "image_resolution_request":
 			if rule.UnitCostCNY != nil || rule.InputCostPerMillionCNY != nil || rule.CacheCostPerMillionCNY != nil || rule.OutputCostPerMillionCNY != nil || rule.DeepSeekPeakMultiplier != nil || len(rule.ResolutionCostsCNY) != 3 {
 				return ErrModelProfitParameters
 			}

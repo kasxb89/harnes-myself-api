@@ -53,6 +53,56 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
   vi.restoreAllMocks()
 })
+it('reads per-request resolution costs without labeling each returned image as another supplier charge', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        schema_version: 1,
+        generated_at: 1793500000,
+        usd_exchange_rate: 7.3,
+        rows: [
+          {
+            model_name: 'yunshu-internal-gpt-image-2',
+            state: 'enabled',
+            channel_id: 18,
+            channel_name: 'ToAPIs',
+            channel_type: 61,
+            upstream_host: 'synthetic.invalid',
+            channel_status: 1,
+            enabled_groups: ['default'],
+            pricing: null,
+            cost_rule: {
+              channel_id: 18,
+              model_name: 'yunshu-internal-gpt-image-2',
+              effective_from: 1,
+              kind: 'image_resolution_request',
+              source: 'Current account tariff',
+              failure_refunded: false,
+              resolution_costs_cny: { '1k': 0.1095, '2k': 0.146, '4k': 0.1825 },
+            },
+          },
+        ],
+      },
+    },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <QueryClientProvider client={client}>
+      <ConfiguredModelPricebook />
+    </QueryClientProvider>
+  )
+  await screen.findByText('yunshu-internal-gpt-image-2')
+  expect(screen.getAllByText(/Per request/)).toHaveLength(3)
+  expect(screen.queryByText(/Per image/)).not.toBeInTheDocument()
+  expect(
+    screen.queryByText('Failed to load configured model prices')
+  ).not.toBeInTheDocument()
+})
 it('keeps approved retail CNY separate from supplier account-credit costs in the list and specification details', async () => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -123,13 +173,11 @@ it('keeps approved retail CNY separate from supplier account-credit costs in the
     retail.queryByText(/Account credit|Cash conversion/)
   ).not.toBeInTheDocument()
   expect(retail.getByText(/2026-11-02/)).toBeVisible()
-  await userEvent
-    .setup()
-    .click(
-      screen.getByRole('button', {
-        name: 'View confirmed specification prices',
-      })
-    )
+  await userEvent.setup().click(
+    screen.getByRole('button', {
+      name: 'View confirmed specification prices',
+    })
+  )
   const dialog = within(await screen.findByRole('dialog'))
   const detailCost = within(dialog.getByRole('cell', { name: /0\.50/ }))
   const detailRetail = within(dialog.getByRole('cell', { name: /0\.90/ }))

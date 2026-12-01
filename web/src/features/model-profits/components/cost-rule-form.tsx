@@ -156,21 +156,31 @@ export function CostRuleForm(props: {
         type: 'number',
       }
     )
-  } else if (kind === 'image_resolution') {
+  } else if (
+    kind === 'image_resolution' ||
+    kind === 'image_resolution_request'
+  ) {
+    const perRequest = kind === 'image_resolution_request'
     fields.push(
       {
         name: 'resolution_1k_cost_cny',
-        label: t('1K image cost (CNY per image)'),
+        label: perRequest
+          ? t('1K image cost (CNY per request)')
+          : t('1K image cost (CNY per image)'),
         type: 'number',
       },
       {
         name: 'resolution_2k_cost_cny',
-        label: t('2K image cost (CNY per image)'),
+        label: perRequest
+          ? t('2K image cost (CNY per request)')
+          : t('2K image cost (CNY per image)'),
         type: 'number',
       },
       {
         name: 'resolution_4k_cost_cny',
-        label: t('4K image cost (CNY per image)'),
+        label: perRequest
+          ? t('4K image cost (CNY per request)')
+          : t('4K image cost (CNY per image)'),
         type: 'number',
       }
     )
@@ -212,6 +222,10 @@ export function CostRuleForm(props: {
                     {
                       value: 'image_resolution',
                       label: t('Per image resolution'),
+                    },
+                    {
+                      value: 'image_resolution_request',
+                      label: t('Per request by image resolution'),
                     },
                     {
                       value: 'h3_video',

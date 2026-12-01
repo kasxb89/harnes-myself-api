@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/expr-lang/expr/ast"
@@ -330,7 +332,82 @@ func supplierLiabilityPreparedMediaParams(info *relaycommon.RelayInfo, e *billin
 	if task && supplierLiabilityCodeBloomSource(info, e) {
 		return supplierLiabilityCodeBloomParams(info, e)
 	}
+	if task && supplierLiabilityToAPIsSource(info, e) {
+		return supplierLiabilityToAPIsParams(e)
+	}
 	return supplierLiabilityMediaParams(e.Body, task, info.UpstreamModelName)
+}
+
+// This deployment plugin fixes n=1 but reports every returned image at
+// completion. It is not a retained-exact-count carrier. The reviewed account
+// tariff is per request/resolution; its amount remains private policy data.
+const supplierToAPIsSourceSHA256 = "f841de42549c70ded83443691516e11018d147f50533846bb7ea905cf2bd5a95"
+
+func supplierLiabilityToAPIsSource(info *relaycommon.RelayInfo, e *billingexpr.SupplierLiabilityPreparedRequest) bool {
+	return info != nil && info.ChannelMeta != nil && e != nil && info.OriginModelName == "yunshu-internal-gpt-image-2" &&
+		(info.UpstreamModelName == info.OriginModelName || info.UpstreamModelName == "gpt-image-2") && e.Protocol == "task_plugin" &&
+		e.PluginKey == "toapis-image" && e.PluginVersion == "1.2.1" && e.PluginSourceSHA256 == supplierToAPIsSourceSHA256 && e.HasCompletionUsage &&
+		e.URL == strings.TrimRight(info.ChannelBaseUrl, "/")+"/v1/images/generations"
+}
+
+func supplierLiabilityToAPIsParams(e *billingexpr.SupplierLiabilityPreparedRequest) (map[string]any, error) {
+	var body map[string]any
+	if common.Unmarshal(e.Body, &body) != nil || body["model"] != "gpt-image-2" || body["n"] != float64(1) {
+		return nil, ErrSupplierLiabilityUnavailable
+	}
+	resolution, ok := body["resolution"].(string)
+	if !ok || resolution != "1k" && resolution != "2k" && resolution != "4k" {
+		return nil, ErrSupplierLiabilityUnavailable
+	}
+	if prompt, ok := body["prompt"].(string); !ok || strings.TrimSpace(prompt) == "" {
+		return nil, ErrSupplierLiabilityUnavailable
+	}
+	for key, value := range body {
+		switch key {
+		case "model", "n", "resolution", "prompt":
+		case "size":
+			ratio, ok := value.(string)
+			if !ok || !slices.Contains([]string{"1:1", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "2:1", "1:2", "21:9", "9:21"}, ratio) {
+				return nil, ErrSupplierLiabilityUnavailable
+			}
+		case "reference_images":
+			images, ok := value.([]any)
+			if !ok || len(images) > 6 {
+				return nil, ErrSupplierLiabilityUnavailable
+			}
+			for _, image := range images {
+				if reference, ok := image.(string); !ok || !strings.HasPrefix(reference, "https://") {
+					return nil, ErrSupplierLiabilityUnavailable
+				}
+			}
+		default:
+			return nil, ErrSupplierLiabilityUnavailable
+		}
+	}
+	// Only account-tariff selectors are projected. The exact source validates
+	// unpriced ratio/reference fields, and the entire ordered body stays hashed.
+	return map[string]any{"model": body["model"], "n": body["n"], "resolution": resolution}, nil
+}
+
+func supplierToAPIsCompletionFloor(snapshot *billingexpr.BillingSnapshot, d billingexpr.SupplierLiabilityDomain) bool {
+	if snapshot == nil || snapshot.ExprVersion != 1 || !snapshot.TaskUsageBilling || len(snapshot.ExprString) > 16384 ||
+		snapshot.ExprHash != billingexpr.ExprHashString(snapshot.ExprString) || d.RetailExpressionSHA256 != snapshot.ExprHash ||
+		d.Kind != "task_fixed" || d.SettlementUsagePolicy != "completed_output_floor" || len(d.UsageExact) != 2 || len(d.UsageBounds) != 0 ||
+		len(snapshot.UsageFacts) != 2 || !supplierLiabilityEqual(snapshot.UsageFacts, d.UsageExact) || !supplierLiabilityEqual(d.UsageExact["image_count"], 1) ||
+		!supplierLiabilityEqual(d.UsageExact["resolution"], d.ParamsExact["resolution"]) || !supplierLiabilityRetailInvariant(snapshot.ExprString, true, snapshot.UsageFacts, d) {
+		return false
+	}
+	// SUCCESS from this source has at least one image. Enumerate the complete
+	// host-valid integer settlement domain, not sampled output counts. This is
+	// a retail floor proof, never a supplier-output or liability-count bound.
+	for count := 1; count <= dto.MaxImageN; count++ {
+		actual, _, err := EvaluateTaskCompletionUsage(snapshot, map[string]any{"image_count": float64(count)})
+		if err != nil || actual.Clamp != nil || actual.ActualQuotaAfterGroup < snapshot.EstimatedQuotaAfterGroup || actual.ActualQuotaAfterGroup <= 0 ||
+			count == 1 && actual.ActualQuotaAfterGroup != snapshot.EstimatedQuotaAfterGroup {
+			return false
+		}
+	}
+	return true
 }
 
 // Only the current builtin's no-reference generation shapes are admitted.
@@ -953,6 +1030,7 @@ func assertSupplierMediaLiability(info *relaycommon.RelayInfo, e *billingexpr.Su
 		return ErrSupplierLiabilityUnavailable
 	}
 	h3 := task && supplierLiabilityH3Source(info, e)
+	toapis := task && supplierLiabilityToAPIsSource(info, e)
 	var params, submitted map[string]any
 	var materialCounts map[string]int
 	if h3 {
@@ -992,6 +1070,10 @@ func assertSupplierMediaLiability(info *relaycommon.RelayInfo, e *billingexpr.Su
 		}
 		if h3 {
 			if !supplierTaskMaterialsAllowed(d.TaskUsage, materialCounts) || !supplierH3UsageMarginProven(snap, *d, info.SupplierLiabilityPolicy) {
+				continue
+			}
+		} else if toapis {
+			if !supplierToAPIsCompletionFloor(snap, *d) {
 				continue
 			}
 		} else {

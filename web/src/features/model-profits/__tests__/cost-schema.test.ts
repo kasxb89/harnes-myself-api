@@ -113,6 +113,25 @@ describe('supplier cost version input', () => {
       unit_cost_cny: 0,
     })
   })
+  it('preserves per-request resolution costs without converting them into per-image costs', () => {
+    const value = {
+      ...base,
+      kind: 'image_resolution_request',
+      unit_cost_cny: '',
+      resolution_1k_cost_cny: '0.1095',
+      resolution_2k_cost_cny: '0.146',
+      resolution_4k_cost_cny: '0.1825',
+    }
+    const rule = toCostRule(costRuleSchema.parse(value))
+    expect(rule).toMatchObject({
+      kind: 'image_resolution_request',
+      resolution_costs_cny: { '1k': 0.1095, '2k': 0.146, '4k': 0.1825 },
+    })
+    expect(rule).not.toHaveProperty('unit_cost_cny')
+    expect(
+      costRuleSchema.safeParse({ ...value, resolution_4k_cost_cny: '' }).success
+    ).toBe(false)
+  })
   it('requires all token prices and preserves an optional frozen-tier multiplier', () => {
     expect(costRuleSchema.safeParse({ ...base, kind: 'token' }).success).toBe(
       false

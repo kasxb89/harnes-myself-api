@@ -32,6 +32,7 @@ export const costRuleSchema = z
       'second',
       'image',
       'image_resolution',
+      'image_resolution_request',
       'h3_video',
       'token',
     ]),
@@ -164,7 +165,10 @@ export const costRuleSchema = z
         'cache_cost_per_million_cny',
         'output_cost_per_million_cny',
       ]
-    } else if (value.kind === 'image_resolution') {
+    } else if (
+      value.kind === 'image_resolution' ||
+      value.kind === 'image_resolution_request'
+    ) {
       rateFields = [
         'resolution_1k_cost_cny',
         'resolution_2k_cost_cny',
@@ -242,7 +246,10 @@ export function toCostRule(value: CostRuleFormValues): CostRule {
     if (value.deepseek_peak_multiplier.trim() !== '') {
       rule.deepseek_peak_multiplier = 2
     }
-  } else if (value.kind === 'image_resolution') {
+  } else if (
+    value.kind === 'image_resolution' ||
+    value.kind === 'image_resolution_request'
+  ) {
     rule.resolution_costs_cny = {
       '1k': Number(value.resolution_1k_cost_cny),
       '2k': Number(value.resolution_2k_cost_cny),

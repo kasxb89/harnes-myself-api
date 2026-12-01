@@ -88,6 +88,34 @@ func TestProfitImageResolutionFacts(t *testing.T) {
 	}
 }
 
+func TestProfitImageResolutionRequestCostDoesNotMultiplyReturnedImages(t *testing.T) {
+	body := `{"schema_version":1,"revision":0,"rules":[{"channel_id":18,"model_name":"yunshu-internal-gpt-image-2","effective_from":200,"kind":"image_resolution_request","resolution_costs_cny":{"1k":0.1095,"2k":0.146,"4k":0.1825},"source":"Reviewed current account per_request n1 tariffs and frozen FX"}]}`
+	config, err := ParseModelProfitCostRules([]byte(body))
+	require.NoError(t, err)
+	for _, resolution := range []string{"1k", "2k", "4k"} {
+		for _, count := range []float64{1, 2, 128} {
+			facts := profitLogFacts{UsageFacts: map[string]any{"image_count": count, "resolution": resolution}}
+			cost, known := modelProfitCost(config.Rules[0], Log{}, facts)
+			assert.True(t, known)
+			assert.InDelta(t, config.Rules[0].ResolutionCostsCNY[resolution], cost, 1e-12)
+			old := config.Rules[0]
+			old.Kind = "image_resolution"
+			previousCost, known := modelProfitCost(old, Log{}, facts)
+			assert.True(t, known)
+			assert.InDelta(t, cost*count, previousCost, 1e-12, "the old accounting rule retains its historical semantics")
+		}
+	}
+	for _, facts := range []map[string]any{{"image_count": 0.0, "resolution": "2k"}, {"image_count": 1.5, "resolution": "2k"}, {"image_count": 129.0, "resolution": "2k"}, {"image_count": 1.0}, {"resolution": "2k"}} {
+		_, known := modelProfitCost(config.Rules[0], Log{}, profitLogFacts{UsageFacts: facts})
+		assert.False(t, known, "unknown or zero completion usage is not a new confirmed supplier charge")
+	}
+	old := config.Rules[0]
+	old.Kind, old.EffectiveFrom = "image_resolution", 100
+	rules := []ModelProfitCostRule{old, config.Rules[0]}
+	assert.Equal(t, "image_resolution", selectProfitCostRule(rules, 18, old.ModelName, 199).Kind)
+	assert.Equal(t, "image_resolution_request", selectProfitCostRule(rules, 18, old.ModelName, 200).Kind)
+}
+
 func TestProfitH3LongVideoRuleAndFacts(t *testing.T) {
 	body := `{"schema_version":1,"revision":0,"rules":[{"channel_id":16,"model_name":"MiniMax-H3","effective_from":200,"kind":"h3_video","resolution_costs_cny":{"480P":0.06000236,"768P":0.0897396,"1080P":0.13997618,"2K":0.149566},"extra_image_cost_cny":0.0501486,"free_input_images":5,"long_video_multiplier":2,"source":"Metaso public reference estimate"}]}`
 	config, err := ParseModelProfitCostRules([]byte(body))

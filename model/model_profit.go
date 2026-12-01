@@ -364,7 +364,7 @@ func GetModelProfits(ctx context.Context, filter ModelProfitFilter) (ModelProfit
 			case facts.TaskID == "" && selectProfitCostRule(config.Rules, log.ChannelId, log.ModelName, log.CreatedAt) == nil:
 				event.unknownReason = "procurement_price_missing"
 			default:
-				if rule := selectProfitCostRule(config.Rules, log.ChannelId, log.ModelName, log.CreatedAt); rule != nil && rule.Kind == "image_resolution" {
+				if rule := selectProfitCostRule(config.Rules, log.ChannelId, log.ModelName, log.CreatedAt); rule != nil && (rule.Kind == "image_resolution" || rule.Kind == "image_resolution_request") {
 					if resolution, ok := facts.UsageFacts["resolution"].(string); !ok || (resolution != "1k" && resolution != "2k" && resolution != "4k") {
 						event.unknownReason = "image_resolution_missing"
 					}
@@ -526,7 +526,7 @@ func modelProfitCost(rule ModelProfitCostRule, log Log, facts profitLogFacts) (f
 		if long {
 			cost *= *rule.LongVideoMultiplier
 		}
-	case "image", "image_resolution":
+	case "image", "image_resolution", "image_resolution_request":
 		quantity, exists := facts.UsageFacts["image_count"].(float64)
 		if !exists && facts.ImageCount != nil {
 			quantity, exists = *facts.ImageCount, true
@@ -534,7 +534,7 @@ func modelProfitCost(rule ModelProfitCostRule, log Log, facts profitLogFacts) (f
 		if !exists || !validQuantity(quantity, 128) || quantity <= 0 || math.Trunc(quantity) != quantity {
 			return 0, false
 		}
-		if rule.Kind == "image_resolution" {
+		if rule.Kind == "image_resolution" || rule.Kind == "image_resolution_request" {
 			resolution, exists := facts.UsageFacts["resolution"].(string)
 			if !exists {
 				return 0, false
@@ -544,6 +544,9 @@ func modelProfitCost(rule ModelProfitCostRule, log Log, facts profitLogFacts) (f
 				return 0, false
 			}
 			cost = quantity * price
+			if rule.Kind == "image_resolution_request" {
+				cost = price
+			}
 		} else {
 			cost = quantity * *rule.UnitCostCNY
 		}

@@ -185,7 +185,7 @@ func ValidateSupplierLiabilityPolicy(p *SupplierLiabilityPolicy) error {
 		}
 		switch d.Kind {
 		case "task_fixed", "image_fixed":
-			if d.Token != nil || d.TaskUsage != nil || d.SettlementUsagePolicy != "retail_invariant" && d.SettlementUsagePolicy != "retained_exact" {
+			if d.Token != nil || d.TaskUsage != nil || d.SettlementUsagePolicy != "retail_invariant" && d.SettlementUsagePolicy != "retained_exact" && (d.Kind != "task_fixed" || d.SettlementUsagePolicy != "completed_output_floor") {
 				return bad()
 			}
 			if _, err := SupplierLiabilityDecimal(d.MaximumAmount, true); err != nil {

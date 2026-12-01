@@ -91,6 +91,7 @@ export interface CostRule {
     | 'second'
     | 'image'
     | 'image_resolution'
+    | 'image_resolution_request'
     | 'h3_video'
     | 'token'
   unit_cost_cny?: number

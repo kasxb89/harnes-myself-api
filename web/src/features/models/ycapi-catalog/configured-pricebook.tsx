@@ -67,13 +67,19 @@ function ConfiguredCost(props: { rule: ConfiguredRow['cost_rule'] }) {
       </>
     )
   } else if (rule.resolution_costs_cny) {
+    let resolutionUnit = 'Per image'
+    if (rule.kind === 'h3_video') {
+      resolutionUnit = 'Per second'
+    } else if (rule.kind === 'image_resolution_request') {
+      resolutionUnit = 'Per request'
+    }
     prices = (
       <>
         {Object.entries(rule.resolution_costs_cny).map(
           ([resolution, price]) => (
             <div key={resolution}>
               {resolution}: {formatProfitCny(price, locale)} /{' '}
-              {t(rule.kind === 'h3_video' ? 'Per second' : 'Per image')}
+              {t(resolutionUnit)}
             </div>
           )
         )}

@@ -62,6 +62,7 @@ const costSchema = z.object({
     'second',
     'image',
     'image_resolution',
+    'image_resolution_request',
     'h3_video',
   ]),
   source: z.string(),

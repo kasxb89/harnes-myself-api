@@ -4,16 +4,183 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const supplierToAPIsRetailExpression = `u("resolution") == "4k" ? tier("4k",u("image_count")*(0.4/7.3)) : u("resolution") == "2k" ? tier("2k",u("image_count")*(0.3/7.3)) : tier("1k",u("image_count")*(0.2/7.3))`
+
+func supplierToAPIsFixture(t *testing.T, resolution string) (*relaycommon.RelayInfo, *billingexpr.SupplierLiabilityPreparedRequest, billingexpr.SupplierLiabilityDomain) {
+	t.Helper()
+	source, err := os.ReadFile("../deploy/instance/toapis-image-plugin.js")
+	require.NoError(t, err)
+	require.Equal(t, supplierToAPIsSourceSHA256, fmt.Sprintf("%x", sha256.Sum256(source)), "the reviewed deployment source is part of the proof")
+	raw, err := common.Marshal(map[string]any{"model": "gpt-image-2", "prompt": "Synthetic fixture", "n": 1, "resolution": resolution, "size": "16:9", "reference_images": []string{"https://synthetic.invalid/first.png", "https://synthetic.invalid/second.png"}})
+	require.NoError(t, err)
+	facts := map[string]any{"image_count": float64(1), "resolution": resolution}
+	snap := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprVersion: 1, ExprString: supplierToAPIsRetailExpression, ExprHash: billingexpr.ExprHashString(supplierToAPIsRetailExpression), TaskUsageBilling: true, GroupRatio: 1, QuotaPerUnit: 500000, UsageFacts: facts}
+	result, _, err := EvaluateTaskCompletionUsage(snap, nil)
+	require.NoError(t, err)
+	snap.EstimatedQuotaAfterGroup = result.ActualQuotaAfterGroup
+	info := &relaycommon.RelayInfo{OriginModelName: "yunshu-internal-gpt-image-2", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "yunshu-internal-gpt-image-2", ChannelBaseUrl: "https://synthetic.invalid"}, TieredBillingSnapshot: snap}
+	evidence := &billingexpr.SupplierLiabilityPreparedRequest{Method: "POST", URL: "https://synthetic.invalid/v1/images/generations", Protocol: "task_plugin", BodyType: "json", Body: raw, BodySHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), PluginKey: "toapis-image", PluginVersion: "1.2.1", PluginSourceSHA256: supplierToAPIsSourceSHA256, HasCompletionUsage: true}
+	domain := billingexpr.SupplierLiabilityDomain{ID: "one-request", RouteID: "original-account", Kind: "task_fixed", ParamsExact: map[string]any{"model": "gpt-image-2", "n": float64(1), "resolution": resolution}, UsageExact: maps.Clone(facts), MaximumAmount: map[string]string{"1k": "0.015", "2k": "0.02", "4k": "0.025"}[resolution], Currency: "USD", RetailExpressionSHA256: snap.ExprHash, SettlementUsagePolicy: "completed_output_floor"}
+	return info, evidence, domain
+}
+
+func TestSupplierToAPIsPerRequestCompletionFloor(t *testing.T) {
+	for _, resolution := range []string{"1k", "2k", "4k"} {
+		t.Run(resolution, func(t *testing.T) {
+			info, evidence, domain := supplierToAPIsFixture(t, resolution)
+			before := string(evidence.Body)
+			require.True(t, supplierLiabilityToAPIsSource(info, evidence))
+			params, err := supplierLiabilityPreparedMediaParams(info, evidence, true)
+			require.NoError(t, err)
+			assert.Equal(t, domain.ParamsExact, params)
+			assert.Equal(t, before, string(evidence.Body), "ordered reference inputs remain in the exact request")
+			assert.Equal(t, map[string]int{"1k": 13699, "2k": 20548, "4k": 27397}[resolution], info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+			require.True(t, supplierToAPIsCompletionFloor(info.TieredBillingSnapshot, domain))
+			for _, count := range []float64{1, 2, 128} {
+				result, facts, err := EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, map[string]any{"image_count": count})
+				require.NoError(t, err)
+				assert.Equal(t, count, facts["image_count"])
+				assert.GreaterOrEqual(t, result.ActualQuotaAfterGroup, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+				if count == 2 {
+					assert.Equal(t, map[string]int{"1k": 27397, "2k": 41096, "4k": 54795}[resolution], result.ActualQuotaAfterGroup, "actual-image retail is rounded once, not by multiplying the rounded one-image reservation")
+				}
+				assert.NoError(t, AssertSupplierLiabilityQuota(result.ActualQuotaAfterGroup, domain.MaximumAmount, domain.Currency, "", "7.3", "500000"), "liability stays one original request even when more outputs are retained")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*relaycommon.RelayInfo, *billingexpr.SupplierLiabilityPreparedRequest, *billingexpr.SupplierLiabilityDomain)
+	}{
+		{"source override", func(_ *relaycommon.RelayInfo, e *billingexpr.SupplierLiabilityPreparedRequest, _ *billingexpr.SupplierLiabilityDomain) {
+			e.PluginSourceSHA256 = strings.Repeat("a", 64)
+		}},
+		{"version only cannot borrow source", func(_ *relaycommon.RelayInfo, e *billingexpr.SupplierLiabilityPreparedRequest, _ *billingexpr.SupplierLiabilityDomain) {
+			e.PluginVersion = "1.2.2"
+		}},
+		{"completion capability required", func(_ *relaycommon.RelayInfo, e *billingexpr.SupplierLiabilityPreparedRequest, _ *billingexpr.SupplierLiabilityDomain) {
+			e.HasCompletionUsage = false
+		}},
+		{"retained exact would misstate variable output", func(_ *relaycommon.RelayInfo, _ *billingexpr.SupplierLiabilityPreparedRequest, d *billingexpr.SupplierLiabilityDomain) {
+			d.SettlementUsagePolicy = "retained_exact"
+		}},
+		{"quantity cannot be narrowed to one", func(_ *relaycommon.RelayInfo, _ *billingexpr.SupplierLiabilityPreparedRequest, d *billingexpr.SupplierLiabilityDomain) {
+			d.UsageBounds = map[string]billingexpr.SupplierLiabilityBound{"image_count": {Min: "1", Max: "1"}}
+		}},
+		{"interior count discount cannot evade the floor", func(i *relaycommon.RelayInfo, _ *billingexpr.SupplierLiabilityPreparedRequest, _ *billingexpr.SupplierLiabilityDomain) {
+			i.TieredBillingSnapshot.ExprString = `u("image_count")==77 ? tier("unsafe",0.00001) : (` + supplierToAPIsRetailExpression + `)`
+		}},
+		{"unpriced completion coordinate", func(i *relaycommon.RelayInfo, _ *billingexpr.SupplierLiabilityPreparedRequest, _ *billingexpr.SupplierLiabilityDomain) {
+			i.TieredBillingSnapshot.ExprString += ` + u("seconds")`
+		}},
+		{"saturated expression", func(i *relaycommon.RelayInfo, _ *billingexpr.SupplierLiabilityPreparedRequest, _ *billingexpr.SupplierLiabilityDomain) {
+			i.TieredBillingSnapshot.ExprString = `tier("unsafe",u("image_count")*1e20)`
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, evidence, domain := supplierToAPIsFixture(t, "2k")
+			tc.edit(info, evidence, &domain)
+			info.TieredBillingSnapshot.ExprHash = billingexpr.ExprHashString(info.TieredBillingSnapshot.ExprString)
+			domain.RetailExpressionSHA256 = info.TieredBillingSnapshot.ExprHash
+			assert.False(t, supplierLiabilityToAPIsSource(info, evidence) && supplierToAPIsCompletionFloor(info.TieredBillingSnapshot, domain))
+		})
+	}
+	for _, replacement := range []string{`"n":2`, `"n":0`, `"resolution":"8k"`, `"size":"1024x1024"`, `"reference_images":["http://synthetic.invalid/no.png"]`, `"priority":true`} {
+		t.Run("unreviewed wire "+replacement, func(t *testing.T) {
+			info, evidence, _ := supplierToAPIsFixture(t, "2k")
+			var body map[string]any
+			require.NoError(t, common.Unmarshal(evidence.Body, &body))
+			var edit map[string]any
+			require.NoError(t, common.Unmarshal([]byte("{"+replacement+"}"), &edit))
+			maps.Copy(body, edit)
+			raw, err := common.Marshal(body)
+			require.NoError(t, err)
+			evidence.Body = raw
+			_, err = supplierLiabilityPreparedMediaParams(info, evidence, true)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestSupplierToAPIsBeforeFundingAdmission(t *testing.T) {
+	info, evidence, domain := supplierToAPIsFixture(t, "2k")
+	oldMemory, oldFX, oldQuota := common.MemoryCacheEnabled, operation_setting.USDExchangeRate, common.QuotaPerUnit
+	common.MemoryCacheEnabled, operation_setting.USDExchangeRate, common.QuotaPerUnit = false, 7.3, 500000
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled, operation_setting.USDExchangeRate, common.QuotaPerUnit = oldMemory, oldFX, oldQuota
+	})
+	channel := &model.Channel{Name: "synthetic-toapis-one-request", Key: "synthetic-account-only", Status: 1, Group: "default", Models: info.OriginModelName}
+	require.NoError(t, model.DB.Create(channel).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Delete(channel).Error) })
+	info.ChannelId, info.ApiKey = channel.Id, channel.Key
+	info.UsingGroup, info.UserGroup = "default", "default"
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.PriceData.Quota = info.TieredBillingSnapshot.EstimatedQuotaAfterGroup
+	evidence.Headers = map[string]string{"Authorization": "Bearer " + channel.Key, "Content-Type": "application/json", "Accept": "application/json"}
+	evidence.HeaderValues = map[string][]string{"Authorization": {"Bearer " + channel.Key}, "Content-Type": {"application/json"}, "Accept": {"application/json"}}
+	info.SupplierLiabilityPolicy = &billingexpr.SupplierLiabilityPolicy{SchemaVersion: 1, Policy: "reviewed_domains", EvidenceSHA256: strings.Repeat("f", 64), EffectiveFrom: time.Now().Unix() - 1, EffectiveUntil: time.Now().Unix() + 60, CNYPerUSD: "7.3", QuotaPerUSD: "500000", Domains: []billingexpr.SupplierLiabilityDomain{domain}, Routes: []billingexpr.SupplierLiabilityRoute{{ID: domain.RouteID, ChannelID: channel.Id, ChannelConfigSHA256: model.CapacityChannelConfigHash(channel), CredentialSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(channel.Key))), UpstreamModel: info.UpstreamModelName, Protocol: evidence.Protocol, Method: evidence.Method, Origin: "https://synthetic.invalid", Path: "/v1/images/generations", PluginKey: evidence.PluginKey, PluginVersion: evidence.PluginVersion, PluginSourceSHA256: evidence.PluginSourceSHA256}}}
+	require.NoError(t, billingexpr.ValidateSupplierLiabilityPolicy(info.SupplierLiabilityPolicy))
+	info.SupplierLiabilityPolicy.Domains[0].Kind = "image_fixed"
+	assert.Error(t, billingexpr.ValidateSupplierLiabilityPolicy(info.SupplierLiabilityPolicy), "variable task output is not an HTTP image carrier policy")
+	info.SupplierLiabilityPolicy.Domains[0].Kind = domain.Kind
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	require.NoError(t, AssertTaskSupplierLiability(c, info, evidence, info.TieredBillingSnapshot.UsageFacts))
+	assert.True(t, SupplierLiabilityTaskPrepared(info))
+	assert.Nil(t, info.Billing, "the liability check itself cannot create funding")
+	info.SupplierLiabilitySnapshot = nil
+	info.SupplierLiabilityPolicy.Domains[0].MaximumAmount = "0.041096"
+	assert.ErrorIs(t, AssertTaskSupplierLiability(c, info, evidence, info.TieredBillingSnapshot.UsageFacts), ErrSupplierLiabilityUnavailable, "cached but unaccepted requests must recheck an equal or higher supplier liability")
+	assert.False(t, SupplierLiabilityTaskPrepared(info))
+	info.SupplierLiabilityPolicy.Domains[0].MaximumAmount = domain.MaximumAmount
+	info.TieredBillingSnapshot.GroupRatio = .5
+	assert.ErrorIs(t, AssertTaskSupplierLiability(c, info, evidence, info.TieredBillingSnapshot.UsageFacts), ErrSupplierLiabilityUnavailable, "the effective group cannot be bypassed")
+	info.TieredBillingSnapshot.GroupRatio = 1
+	for _, liability := range []struct{ amount, currency, perUSD string }{{"0.146", "CNY", ""}, {"0.144", "CREDIT", "7.2"}} {
+		info.SupplierLiabilityPolicy.Domains[0].MaximumAmount = liability.amount
+		info.SupplierLiabilityPolicy.Domains[0].Currency = liability.currency
+		info.SupplierLiabilityPolicy.Domains[0].PerUSD = liability.perUSD
+		assert.NoError(t, AssertTaskSupplierLiability(c, info, evidence, info.TieredBillingSnapshot.UsageFacts), "supplier credits and platform CNY conversion remain separate")
+	}
+	info.SupplierLiabilityPolicy.Domains[0] = domain
+	info.SupplierLiabilitySnapshot = nil
+	oldGroups := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups)) })
+	groups := ratio_setting.GetGroupRatioCopy()
+	groups["synthetic-toapis-discount"], groups["synthetic-toapis-free"] = .4, 0
+	rawGroups, err := common.Marshal(groups)
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(string(rawGroups)))
+	info.UsingGroup = "synthetic-toapis-discount"
+	info.PriceData.GroupRatioInfo.GroupRatio, info.TieredBillingSnapshot.GroupRatio = .4, .4
+	result, _, err := EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, nil)
+	require.NoError(t, err)
+	info.PriceData.Quota, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup = result.ActualQuotaAfterGroup, result.ActualQuotaAfterGroup
+	assert.ErrorIs(t, AssertTaskSupplierLiability(c, info, evidence, info.TieredBillingSnapshot.UsageFacts), ErrSupplierLiabilityUnavailable, "a genuine effective discount below supplier liability must fail before funding")
+	info.UsingGroup = "synthetic-toapis-free"
+	info.PriceData.Quota, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup = 0, 0
+	info.PriceData.GroupRatioInfo.GroupRatio, info.TieredBillingSnapshot.GroupRatio = 0, 0
+	assert.NoError(t, AssertTaskSupplierLiability(c, info, evidence, info.TieredBillingSnapshot.UsageFacts), "an existing explicitly free group is not made paid")
+	assert.Nil(t, info.Billing)
+	assert.False(t, SupplierLiabilityTaskPrepared(info))
+}
 
 func supplierCodeBloomFixture(t *testing.T, model string, body map[string]any, path string) (*relaycommon.RelayInfo, *billingexpr.SupplierLiabilityPreparedRequest) {
 	t.Helper()
