@@ -219,6 +219,13 @@ func main() {
 		Handler: server,
 	}
 
+	// Publish a current system sample after startup work and before the first
+	// relay request can reach the performance admission check.
+	if err := common.StartSystemMonitor(); err != nil {
+		common.FatalLog(common.LogText("failed to initialize resources: %s", err.Error()))
+		return
+	}
+
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
@@ -366,9 +373,6 @@ func InitResources() error {
 	}
 
 	perfmetrics.Init()
-
-	// 启动系统监控
-	common.StartSystemMonitor()
 
 	// Initialize i18n
 	err = i18n.Init()
