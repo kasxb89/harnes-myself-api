@@ -45,6 +45,8 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/sjson"
+	"gorm.io/gorm/clause"
 )
 
 // Opt-in operator fixture uses the exact thirty reviewable production drafts,
@@ -1854,6 +1856,261 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	})
 
 	require.Zero(t, secondHop)
+}
+
+func TestOfficialFlashHTTP1SettingRebindPreservesPublishedContract(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	oldGroups, oldSpecial := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1,"yunshu-managed":0}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+	})
+	base := "https://api.deepseek.com"
+	channel := model.Channel{Id: 12, Type: constant.ChannelTypeDeepSeek, Status: common.ChannelStatusEnabled,
+		Name: "Synthetic Flash transport rebind", Models: "yunshu-flash", Group: "default,product,yunshu-managed",
+		Key: "synthetic-transport-flash-key", BaseURL: &base, ModelMapping: common.GetPointer(`{"yunshu-flash":"deepseek-flash"}`),
+		Setting: common.GetPointer(`{"http_protocol":"auto","http2_connection_shards":1,"future_extension":{"preserve":true}}`),
+		Weight:  common.GetPointer(uint(5)), Priority: common.GetPointer(int64(7))}
+	require.NoError(t, channel.Insert())
+	for _, id := range []int{48, 52} {
+		other := model.Channel{Id: id, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+			Name: "Synthetic protected other channel", Models: "yunshu-flash", Group: channel.Group, Key: "synthetic-unused-other-key"}
+		require.NoError(t, other.Insert())
+		require.NoError(t, f.db.Model(&model.Ability{}).Where("channel_id = ?", id).Update("enabled", false).Error)
+	}
+	now := time.Now().Unix()
+	policy := billingexpr.TextCostPolicy{SchemaVersion: 1, Policy: "reviewed_official_flash", ChannelID: 12,
+		ChannelConfigSHA256: model.CapacityChannelConfigHash(&channel), EvidenceSHA256: strings.Repeat("c", 64),
+		EffectiveFrom: now - 3600, EffectiveUntil: now + 86400, InputCNYPerMillion: "1", CacheCNYPerMillion: "0.02",
+		OutputCNYPerMillion: "4", PeakMultiplier: "2", CalendarSHA256: billingexpr.TextCostCalendarSHA256(),
+		CNYPerUSD: "7.3", QuotaPerUSD: "500000", RetailExpressionSHA: billingexpr.ExprHashString(billingexpr.ReviewedFlashRetailExpression),
+		RoundingPolicy: "expression_only_strict_margin"}
+	first := publishUnifiedFixture(t, "yunshu-flash", func(def *model.ModelConfiguration) {
+		def.Kind, def.Enabled = "text", true
+		def.ContextWindow, def.MaxOutputTokens, def.DefaultOutputTokens = common.GetPointer(1048576), common.GetPointer(393216), common.GetPointer(8192)
+		def.BudgetField = "max_tokens"
+		def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": billingexpr.ReviewedFlashRetailExpression}
+		def.Routes = []model.ModelConfigurationRoute{{ChannelID: 12, Group: "default", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true},
+			{ChannelID: 12, Group: "product", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true},
+			{ChannelID: 12, Group: "yunshu-managed", UpstreamModel: "deepseek-flash", TextProtocol: "openai", Enabled: true}}
+		def.TextCostPolicy = &policy
+		def.CostRules = []model.ModelProfitCostRule{{ChannelID: 12, ModelName: "yunshu-flash", Kind: "token", EffectiveFrom: now - 60,
+			InputCostPerMillionCNY: common.GetPointer(1.0), CacheCostPerMillionCNY: common.GetPointer(0.02), OutputCostPerMillionCNY: common.GetPointer(4.0),
+			DeepSeekPeakMultiplier: common.GetPointer(2.0), Source: "Synthetic immutable accounting evidence"}}
+	})
+	versionBefore := model.ModelExecutionConfigurationVersion("yunshu-flash", first)
+	posts := map[string]int{"auto": 0, "http1": 0}
+	provider := func(pool string) imageUploadRoundTripper {
+		return func(r *http.Request) (*http.Response, error) {
+			require.Equal(t, "https://api.deepseek.com/v1/chat/completions", r.URL.String(), "only the intercepted synthetic official URL is allowed")
+			posts[pool]++
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Request: r,
+				Body: io.NopCloser(strings.NewReader(`{"id":"synthetic-transport-rebind","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"local answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":2,"total_tokens":102,"prompt_cache_hit_tokens":90,"prompt_cache_miss_tokens":10}}`))}, nil
+		}
+	}
+	shared := service.GetHttpClient()
+	oldSharedTransport := shared.Transport
+	shared.Transport = provider("auto")
+	h1Client, err := service.GetHttpClientWithProxySettings("", kitdto.ChannelSettings{HTTPProtocol: kitdto.HTTPProtocolHTTP1, HTTP2ConnectionShards: 1})
+	require.NoError(t, err)
+	h1Transport, ok := h1Client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.False(t, h1Transport.ForceAttemptHTTP2)
+	require.NotNil(t, h1Transport.TLSNextProto)
+	require.Empty(t, h1Transport.TLSNextProto)
+	h1Client.Transport = provider("http1")
+	t.Cleanup(func() {
+		shared.Transport = oldSharedTransport
+		h1Client.Transport = h1Transport
+		service.ResetProxyClientCache()
+	})
+	body := `{"model":"yunshu-flash","messages":[{"role":"user","content":"one independent local transport check"}],"max_tokens":100}`
+	baseline := unifiedRequest(t, f, "POST", "/v1/chat/completions", body, versionBefore)
+	require.Equal(t, 200, baseline.Code, baseline.Body.String())
+	require.Equal(t, map[string]int{"auto": 1, "http1": 0}, posts)
+	retainedTask := model.Task{TaskID: "synthetic-retained-transport-task", UserId: 791, ChannelId: 48, Status: model.TaskStatusSuccess, Quota: 17, Data: []byte(`{"retained":"original output"}`)}
+	require.NoError(t, f.db.Create(&retainedTask).Error)
+	var retainedFunding model.WalletFundingRequest
+	require.NoError(t, f.db.Where("request_id = ?", baseline.Header().Get(common.RequestIdKey)).First(&retainedFunding).Error)
+	retainedLedger := func() string {
+		var funding model.WalletFundingRequest
+		var events []model.WalletFundingEvent
+		var allocations []model.WalletFundingAllocation
+		var task model.Task
+		var logs []model.Log
+		require.NoError(t, f.db.First(&funding, retainedFunding.ID).Error)
+		require.NoError(t, f.db.Where("funding_request_id = ?", retainedFunding.ID).Order("id").Find(&events).Error)
+		require.NoError(t, f.db.Where("funding_request_id = ?", retainedFunding.ID).Order("id").Find(&allocations).Error)
+		require.NoError(t, f.db.First(&task, retainedTask.ID).Error)
+		require.NoError(t, f.logDB.Where("request_id = ? AND type = ?", retainedFunding.RequestID, model.LogTypeConsume).Order("id").Find(&logs).Error)
+		raw, err := common.Marshal(map[string]any{"funding": funding, "events": events, "allocations": allocations, "task": task, "logs": logs})
+		require.NoError(t, err)
+		return fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	retainedLedgerSHA := retainedLedger()
+	financialSnapshot := func() map[string]string {
+		result := map[string]string{}
+		for _, table := range []string{"wallet_funding_lots", "wallet_funding_requests", "wallet_funding_events", "wallet_funding_allocations", "tasks"} {
+			var rows []map[string]any
+			require.NoError(t, f.db.Table(table).Order("id").Find(&rows).Error)
+			raw, err := common.Marshal(rows)
+			require.NoError(t, err)
+			result[table] = fmt.Sprintf("%x", sha256.Sum256(raw))
+		}
+		var logs []model.Log
+		require.NoError(t, f.logDB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
+		raw, err := common.Marshal(logs)
+		require.NoError(t, err)
+		result["consume_logs"] = fmt.Sprintf("%x", sha256.Sum256(raw))
+		return result
+	}
+	protectedOptions := func() map[string]string {
+		var options []model.Option
+		require.NoError(t, f.db.Find(&options).Error)
+		result := map[string]string{}
+		for _, option := range options {
+			if option.Key != model.ModelConfigurationKey && option.Key != model.ModelCapacityOptionKey && !strings.HasPrefix(option.Key, model.ModelConfigurationHistoryPrefix) {
+				result[option.Key] = option.Value
+			}
+		}
+		return result
+	}
+	beforeFinancial, beforeOptions := financialSnapshot(), protectedOptions()
+	beforeCapacity, err := model.ReadModelCapacityConfig()
+	require.NoError(t, err)
+	var beforeDisabled []model.Ability
+	require.NoError(t, f.db.Where("channel_id IN ?", []int{48, 52}).Order("channel_id, model").Order(clause.OrderByColumn{Column: clause.Column{Name: "group"}}).Find(&beforeDisabled).Error)
+	require.Len(t, beforeDisabled, 6)
+	for _, ability := range beforeDisabled {
+		require.False(t, ability.Enabled)
+	}
+	captured, _ := gin.CreateTestContext(httptest.NewRecorder())
+	captured.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	require.Nil(t, service.CaptureModelConfiguration(captured, "yunshu-flash"))
+	oldCaptured := &relaycommon.RelayInfo{OriginModelName: "yunshu-flash"}
+	service.BindCapturedTextRoutes(captured, oldCaptured)
+	root := model.User{Username: "transport-rebind-root", AffCode: "trroot", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	require.NoError(t, f.db.Create(&root).Error)
+	login, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "synthetic-transport-rebind")
+	require.NoError(t, err)
+	admin := func(method, path string, value any) *httptest.ResponseRecorder {
+		raw, err := common.Marshal(value)
+		require.NoError(t, err)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.engine.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var result struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+		require.True(t, result.Success, w.Body.String())
+		return w
+	}
+	active, err := model.GetChannelById(12, true)
+	require.NoError(t, err)
+	require.Equal(t, "yunshu-flash", active.Models, "this procedure does not cover transport edits on multi-model channels")
+	var ownAbilities []model.Ability
+	require.NoError(t, f.db.Where("channel_id = ?", 12).Find(&ownAbilities).Error)
+	require.Len(t, ownAbilities, 3)
+	for _, ability := range ownAbilities {
+		require.Equal(t, "yunshu-flash", ability.Model)
+		require.True(t, ability.Enabled, "any same-channel disabled member stops this procedure before PUT")
+	}
+	newSetting, err := sjson.Set(*active.Setting, "http_protocol", "http1")
+	require.NoError(t, err)
+	newSetting, err = sjson.Set(newSetting, "http2_connection_shards", 1)
+	require.NoError(t, err)
+	admin("PUT", "/api/channel/", map[string]any{"id": 12, "type": active.Type, "name": active.Name, "models": active.Models, "group": active.Group, "base_url": *active.BaseURL, "model_mapping": *active.ModelMapping, "setting": newSetting})
+	changed, err := model.GetChannelById(12, true)
+	require.NoError(t, err)
+	newHash := model.CapacityChannelConfigHash(changed)
+	require.NotEqual(t, policy.ChannelConfigSHA256, newHash)
+	require.Equal(t, kitdto.HTTPProtocolHTTP1, changed.GetSetting().HTTPProtocol)
+	require.Equal(t, 1, changed.GetSetting().HTTP2ConnectionShards)
+	require.Equal(t, newSetting, *changed.Setting)
+	require.Equal(t, active.Key, changed.Key)
+	require.Equal(t, beforeFinancial, financialSnapshot())
+	intermediate := unifiedRequest(t, f, "POST", "/v1/chat/completions", body, versionBefore)
+	require.Equal(t, 503, intermediate.Code, intermediate.Body.String())
+	require.Contains(t, intermediate.Body.String(), `"code":"model_not_found"`)
+	require.Empty(t, intermediate.Header().Get(service.ModelConfigurationResultHeader))
+	require.Equal(t, beforeFinancial, financialSnapshot())
+	require.Equal(t, map[string]int{"auto": 1, "http1": 0}, posts)
+	snapshotReply := admin("GET", "/api/option/model_catalog?model=yunshu-flash", nil)
+	var snapshot struct {
+		Data model.ModelConfigurationSnapshot `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(snapshotReply.Body.Bytes(), &snapshot))
+	entry := snapshot.Data.Entries[0]
+	require.NotNil(t, entry.Published)
+	rawDefinition, err := common.Marshal(entry.Published.Definition)
+	require.NoError(t, err)
+	var draft model.ModelConfiguration
+	require.NoError(t, common.Unmarshal(rawDefinition, &draft))
+	require.Equal(t, policy.ChannelConfigSHA256, draft.TextCostPolicy.ChannelConfigSHA256, "channel PUT does not rebind the procurement policy")
+	draft.TextCostPolicy.ChannelConfigSHA256 = newHash
+	saved := admin("PUT", "/api/option/model_catalog/draft?model=yunshu-flash", map[string]any{"revision": snapshot.Data.Revision, "base_version": entry.BaseVersion, "definition": draft})
+	require.NoError(t, common.Unmarshal(saved.Body.Bytes(), &snapshot))
+	admin("POST", "/api/option/model_catalog/publish", map[string]any{"revision": snapshot.Data.Revision, "models": []string{"yunshu-flash"}})
+	published, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	second := published["yunshu-flash"]
+	copy := second.Definition
+	copyPolicy := *copy.TextCostPolicy
+	copyPolicy.ChannelConfigSHA256 = policy.ChannelConfigSHA256
+	copy.TextCostPolicy = &copyPolicy
+	require.Equal(t, first.Definition, copy, "only the reviewed channel identity changes; all economic fields and limits stay exact")
+	require.Equal(t, newHash, second.Definition.TextCostPolicy.ChannelConfigSHA256)
+	afterCapacity, err := model.ReadModelCapacityConfig()
+	require.NoError(t, err)
+	require.Len(t, beforeCapacity.Routes, 3)
+	require.Len(t, afterCapacity.Routes, 3)
+	for i, route := range afterCapacity.Routes {
+		require.Equal(t, newHash, route.ChannelConfigHash)
+		route.ChannelConfigHash, route.VerifiedAt = beforeCapacity.Routes[i].ChannelConfigHash, beforeCapacity.Routes[i].VerifiedAt
+		require.Equal(t, beforeCapacity.Routes[i], route)
+	}
+	var afterDisabled []model.Ability
+	require.NoError(t, f.db.Where("channel_id IN ?", []int{48, 52}).Order("channel_id, model").Order(clause.OrderByColumn{Column: clause.Column{Name: "group"}}).Find(&afterDisabled).Error)
+	require.Equal(t, beforeDisabled, afterDisabled)
+	require.Equal(t, beforeOptions, protectedOptions(), "retail, cost history and unrelated options do not change")
+	require.Equal(t, beforeFinancial, financialSnapshot(), "configuration work does not create or alter funding/tasks/consume rows")
+	service.BindCapturedTextRoutes(captured, oldCaptured)
+	require.Equal(t, policy, *oldCaptured.TextCostPolicy, "a captured request keeps its old immutable policy and is never resubmitted by configuration work")
+	require.Equal(t, versionBefore, service.CapturedModelConfigurationVersion(captured))
+	versionAfter := model.ModelExecutionConfigurationVersion("yunshu-flash", second)
+	require.NotEqual(t, versionBefore, versionAfter)
+	stale := unifiedRequest(t, f, "POST", "/v1/chat/completions", body, versionBefore)
+	require.Equal(t, 400, stale.Code, stale.Body.String())
+	require.Equal(t, "rejected-before-billing", stale.Header().Get(service.ModelConfigurationResultHeader))
+	require.Contains(t, stale.Body.String(), `"code":"model_config_changed"`)
+	require.Equal(t, beforeFinancial, financialSnapshot())
+	require.Equal(t, map[string]int{"auto": 1, "http1": 0}, posts)
+	newRequest := unifiedRequest(t, f, "POST", "/v1/chat/completions", body, versionAfter)
+	require.Equal(t, 200, newRequest.Code, newRequest.Body.String())
+	require.Equal(t, map[string]int{"auto": 1, "http1": 1}, posts, "only a new independent synthetic request reaches the HTTP1 client")
+	require.Equal(t, retainedLedgerSHA, retainedLedger(), "the new synthetic request cannot rewrite the original funding/event/allocation/task/consume receipt")
+	if output := os.Getenv("TEST_FLASH_HTTP1_REBIND_OUTPUT"); output != "" {
+		raw, err := common.Marshal(map[string]any{"synthetic": true, "scope": "actual local SQLite admin PUT/draft/publish and intercepted supplier; no network or production",
+			"channel_hash_before": policy.ChannelConfigSHA256, "channel_hash_after": newHash, "model_version_before": versionBefore, "model_version_after": versionAfter,
+			"capacity_groups": []string{"default", "product", "yunshu-managed"}, "capacity_rows": len(afterCapacity.Routes), "disabled_other_channel_routes": len(afterDisabled),
+			"pricing_cost_options_unchanged": true, "financial_tables_unchanged_through_configuration": beforeFinancial, "intermediate_unbound_status": intermediate.Code, "old_prepared_status": stale.Code,
+			"new_independent_synthetic_status": newRequest.Code, "provider_posts": posts, "old_captured_not_replayed": true, "retained_immutable_ledger_sha256": retainedLedgerSHA, "real_supplier_or_paid_calls": 0})
+		require.NoError(t, err)
+		file, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		require.NoError(t, err)
+		_, writeErr := file.Write(append(raw, '\n'))
+		require.NoError(t, file.Close())
+		require.NoError(t, writeErr)
+	}
 }
 
 func TestUnifiedSupplierTokenLiabilityGuard(t *testing.T) {
