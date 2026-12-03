@@ -524,7 +524,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if err := service.EnforceModelCapacityOutbound(c, req, info); err != nil {
 		return nil, err
 	}
-	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
+	transportSettings := effectiveRequestTransportSettings(req, info)
+	client, err := service.GetHttpClientWithProxySettings(transportSettings.Proxy, transportSettings)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
@@ -544,7 +545,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		relayClient.CheckRedirect = service.RejectReviewedTextCostRedirect
 	}
 	if common2.DebugEnabled && req != nil && req.URL != nil {
-		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)
+		policy := service.NormalizeHTTPTransportPolicy(transportSettings)
 		logger.LogDebug(c, "http transport select: host=%s protocol=%s shards=%d policy=%s",
 			req.URL.Host,
 			policy.Protocol,
@@ -590,7 +591,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 	service.ObserveReviewedTextCostResponse(info, resp)
 	if common2.DebugEnabled {
-		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)
+		policy := service.NormalizeHTTPTransportPolicy(transportSettings)
 		logger.LogDebug(c, "http transport negotiated: host=%s protocol=%s shards=%d policy=%s negotiated=%s",
 			req.URL.Host,
 			policy.Protocol,
