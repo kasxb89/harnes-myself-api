@@ -204,6 +204,29 @@
               ]
             },
             "description": "Opt into one upstream attempt for this HTTP request. Disables hidden same-model retries and server cross-model fallback. An initial local model-unavailable rejection before any upstream send or billing reservation can include text_reselection. Missing or invalid receipts never authorize resubmission. Requests without this header keep the existing policy."
+          },
+          {
+            "in": "header",
+            "name": "X-Yunshu-Text-Retry",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "Opt into an attempt-bound local admission refusal receipt. A concrete system-performance 503 or model-rate-limit 429 before any provider dispatch or wallet reservation can include text_retry. This header does not enable retries or authorize resubmission by itself."
+          },
+          {
+            "in": "header",
+            "name": "X-Yunshu-Text-Attempt-Id",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "description": "Fresh canonical UUIDv4 for this HTTP attempt, required with X-Yunshu-Text-Retry: 1. The returned text_retry must match it and the response request ID. Both request headers are consumed before provider/header passthrough."
           }
         ],
         "requestBody": {
@@ -240,23 +263,47 @@
             "headers": {}
           },
           "429": {
-            "description": "请求频率限制",
+            "description": "Request rate limited. Only an exact rate_limited text_retry receipt with matching attempt/request IDs and the reserved result header proves a local refusal before provider dispatch and billing.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/ChatTextErrorResponse"
                 }
               }
             },
-            "headers": {}
-          },
-          "503": {
-            "description": "Model or route unavailable. Only a complete host-owned text_reselection receipt proves no upstream attempt or billing reservation. A plain 503 does not.",
             "headers": {
               "X-Oneapi-Request-Id": {
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Yunshu-Text-Result": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "rejected-before-dispatch"
+                  ]
+                },
+                "description": "Present only with a host-owned text_retry receipt for an opted-in local refusal."
+              }
+            }
+          },
+          "503": {
+            "description": "Model, route or service temporarily unavailable. A complete host-owned text_reselection or system_overloaded text_retry receipt proves its specific pre-dispatch refusal. A plain 503 or provider response does not.",
+            "headers": {
+              "X-Oneapi-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Yunshu-Text-Result": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "rejected-before-dispatch"
+                  ]
+                },
+                "description": "Present only with a host-owned text_retry receipt for an opted-in local refusal."
               }
             },
             "content": {
@@ -4689,10 +4736,69 @@
             "properties": {
               "text_reselection": {
                 "$ref": "#/components/schemas/TextReselectionReceipt"
+              },
+              "text_retry": {
+                "$ref": "#/components/schemas/TextRetryReceipt"
               }
             }
           }
         ]
+      },
+      "TextRetryReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "client_attempt_id",
+          "request_id",
+          "submission_state",
+          "upstream_submitted",
+          "billing_reserved",
+          "reason"
+        ],
+        "description": "Host-owned proof of a concrete local rejection before provider dispatch and wallet reservation. It is not a receipt for a provider failure, timeout or started response. Clients must require matching nonce/request ID, the reserved result header, and the exact status/reason pair; a plain 429/503 never authorizes a retry.",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "client_attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "submission_state": {
+            "type": "string",
+            "enum": [
+              "not_submitted"
+            ]
+          },
+          "upstream_submitted": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "billing_reserved": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "rate_limited",
+              "system_overloaded"
+            ]
+          }
+        }
       }
     },
     "responses": {},

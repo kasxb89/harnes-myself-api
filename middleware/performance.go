@@ -7,17 +7,23 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
 // SystemPerformanceCheck 检查系统性能中间件
 func SystemPerformanceCheck() gin.HandlerFunc {
+	return systemPerformanceCheck(checkSystemPerformance)
+}
+
+func systemPerformanceCheck(check func() *types.NewAPIError) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		service.CaptureTextRetryAttempt(c)
 		// 仅检查 Relay 接口 (/v1, /v1beta 等)
 		// 这里简单判断路径前缀，可以根据实际路由调整
 		path := c.Request.URL.Path
 		if strings.HasPrefix(path, "/v1/messages") {
-			if err := checkSystemPerformance(); err != nil {
+			if err := check(); err != nil {
 				c.JSON(err.StatusCode, gin.H{
 					"error": err.ToClaudeError(),
 				})
@@ -25,10 +31,15 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 				return
 			}
 		} else {
-			if err := checkSystemPerformance(); err != nil {
-				c.JSON(err.StatusCode, gin.H{
+			if err := check(); err != nil {
+				service.MarkTextRetryBeforeDispatch(c, "system_overloaded")
+				body := gin.H{
 					"error": err.ToOpenAIError(),
-				})
+				}
+				if receipt := service.TextRetryBeforeDispatch(c); receipt != nil {
+					body["text_retry"] = receipt
+				}
+				c.JSON(err.StatusCode, body)
 				c.Abort()
 				return
 			}

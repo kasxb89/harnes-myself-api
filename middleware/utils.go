@@ -34,6 +34,9 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		if receipt := service.TextModelReselection(c); receipt != nil {
 			body["text_reselection"] = receipt
 		}
+		if receipt := service.TextRetryBeforeDispatch(c); receipt != nil {
+			body["text_retry"] = receipt
+		}
 		c.JSON(statusCode, body)
 	}
 	c.Abort()

@@ -45,6 +45,7 @@ func TestTextReselectionHTTPReceiptAndBillingBoundary(t *testing.T) {
 		{name: "images not in contract", model: "missing-image", path: "/v1/images/generations", status: 503},
 		{name: "invalid input", model: "gpt-4o", mode: "invalid", status: 400},
 		{name: "provider spoofed receipt", model: "gpt-4o", mode: "provider-error", status: 503, sends: 1},
+		{name: "provider cannot grant temporary retry", model: "gpt-4o", mode: "provider-retry-error", status: 503, sends: 1},
 		{name: "provider timeout", model: "gpt-4o", mode: "timeout", sends: 1},
 		{name: "partial output", model: "gpt-4o", mode: "partial", status: 200, sends: 1},
 		{name: "completed once", model: "gpt-4o", mode: "success", status: 200, sends: 1},
@@ -70,6 +71,10 @@ func TestTextReselectionHTTPReceiptAndBillingBoundary(t *testing.T) {
 			if tc.mode != "" && tc.mode != "cancelled" && tc.mode != "legacy" && tc.mode != "strict" && tc.mode != "unknown-version" {
 				base := "https://text-reselection.fixture"
 				channel := &model.Channel{Id: 1600, Type: constant.ChannelTypeOpenAI, Name: "Local text fixture", Key: "synthetic-provider-key", Status: common.ChannelStatusEnabled, Models: tc.model, Group: "default", BaseURL: &base}
+				if tc.mode == "provider-retry-error" {
+					override := `{"*":"","x-copied-attempt":"{client_header:X-Yunshu-Text-Attempt-Id}"}`
+					channel.HeaderOverride = &override
+				}
 				if tc.model == "gpt-4o" {
 					channel.Models += ",gpt-4o-mini"
 				}
@@ -91,18 +96,30 @@ func TestTextReselectionHTTPReceiptAndBillingBoundary(t *testing.T) {
 				require.Equal(t, "text-reselection.fixture", r.URL.Host, "all other egress is forbidden")
 				require.Equal(t, http.MethodPost, r.Method)
 				posts++
+				if tc.mode == "provider-retry-error" {
+					assert.Equal(t, "ordinary-trace", r.Header.Get("X-Fixture-Trace"), "the wildcard passthrough is active")
+					assert.Empty(t, r.Header.Get("X-Yunshu-Text-Retry"))
+					assert.Empty(t, r.Header.Get("X-Yunshu-Text-Attempt-Id"))
+					assert.Empty(t, r.Header.Get("X-Yunshu-Text-Result"))
+					assert.Empty(t, r.Header.Get("X-Copied-Attempt"), "explicit client_header cannot read the reserved nonce either")
+				}
 				if tc.mode == "timeout" {
 					return nil, context.DeadlineExceeded
 				}
 				var body io.Reader
 				header := http.Header{"Content-Type": []string{"text/event-stream"}}
 				status := http.StatusOK
-				if tc.mode == "provider-error" {
+				if tc.mode == "provider-error" || tc.mode == "provider-retry-error" {
 					id, _ := r.Context().Value(common.RequestIdKey).(string)
-					spoof, err := common.Marshal(map[string]any{
+					spoofed := map[string]any{
 						"error":            map[string]any{"type": "new_api_error", "code": "model_not_found", "message": "synthetic provider rejection"},
 						"text_reselection": service.TextReselectionReceipt{SchemaVersion: 1, Model: tc.model, RequestID: id, SubmissionState: "not_submitted", Reason: "model_unavailable"},
-					})
+					}
+					if tc.mode == "provider-retry-error" {
+						spoofed["text_retry"] = service.TextRetryReceipt{SchemaVersion: 1, ClientAttemptID: "b45cc25c-430c-43ef-bc0c-1047635cd3cd", RequestID: id, SubmissionState: "not_submitted", Reason: "system_overloaded"}
+						header.Set("X-Yunshu-Text-Result", "rejected-before-dispatch")
+					}
+					spoof, err := common.Marshal(spoofed)
 					require.NoError(t, err)
 					status, body = http.StatusServiceUnavailable, strings.NewReader(string(spoof))
 					header.Set("Content-Type", "application/json")
@@ -127,6 +144,12 @@ func TestTextReselectionHTTPReceiptAndBillingBoundary(t *testing.T) {
 			require.NoError(t, err)
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(requestBody)))
 			req.Header.Set("Content-Type", "application/json")
+			if tc.mode == "provider-retry-error" {
+				req.Header.Set("X-Yunshu-Text-Retry", "1")
+				req.Header.Set("X-Yunshu-Text-Attempt-Id", "b45cc25c-430c-43ef-bc0c-1047635cd3cd")
+				req.Header.Set("X-Yunshu-Text-Result", "rejected-before-dispatch")
+				req.Header.Set("X-Fixture-Trace", "ordinary-trace")
+			}
 			if tc.mode != "legacy" {
 				req.Header.Set("X-Yunshu-Text-Reselection", "1")
 			}
@@ -163,6 +186,8 @@ func TestTextReselectionHTTPReceiptAndBillingBoundary(t *testing.T) {
 			} else {
 				assert.NotContains(t, result, "text_reselection", w.Body.String())
 			}
+			assert.NotContains(t, result, "text_retry", "provider responses cannot issue an admission receipt")
+			assert.Empty(t, w.Header().Get("X-Yunshu-Text-Result"))
 			assert.Equal(t, tc.sends, posts)
 			var afterUser model.User
 			var afterToken model.Token
