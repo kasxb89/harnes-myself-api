@@ -48,13 +48,47 @@ type ClientModelCandidate struct {
 	VideoEligible bool   `json:"video_eligible"`
 }
 
+var clientModelDisplayCache struct {
+	sync.RWMutex
+	raw   string
+	names map[string]string
+}
+
 // ClientModelDisplayName returns a presentation label without changing the
 // canonical model ID used for routing, pricing or stored tasks.
 func ClientModelDisplayName(id string) string {
-	if records, err := CurrentPublishedModelConfigurations(); err == nil {
-		if record, ok := records[id]; ok {
-			return record.Definition.DisplayName
+	common.OptionMapRWMutex.RLock()
+	raw := common.OptionMap[ModelConfigurationKey]
+	common.OptionMapRWMutex.RUnlock()
+	clientModelDisplayCache.RLock()
+	if clientModelDisplayCache.raw == raw {
+		name, found := clientModelDisplayCache.names[id]
+		clientModelDisplayCache.RUnlock()
+		if found {
+			return name
 		}
+		return modelDisplayName(id)
+	}
+	clientModelDisplayCache.RUnlock()
+
+	clientModelDisplayCache.Lock()
+	if clientModelDisplayCache.raw != raw {
+		var doc ModelConfigurationDocument
+		var names map[string]string
+		if raw != "" && len(raw) <= MaxModelConfigurationBytes && common.UnmarshalJsonStr(raw, &doc) == nil && doc.SchemaVersion == 1 && doc.Published != nil {
+			names = make(map[string]string, len(doc.Published))
+			for name, record := range doc.Published {
+				names[name] = record.Definition.DisplayName
+			}
+		}
+		// Keep only scalar labels from this exact option value. The public
+		// configuration reader still returns fresh, caller-owned records.
+		clientModelDisplayCache.raw, clientModelDisplayCache.names = raw, names
+	}
+	name, found := clientModelDisplayCache.names[id]
+	clientModelDisplayCache.Unlock()
+	if found {
+		return name
 	}
 	return modelDisplayName(id)
 }

@@ -32,8 +32,9 @@ type modelRetailCacheEntry struct {
 
 var modelRetailCache = struct {
 	sync.Mutex
-	entries map[string]modelRetailCacheEntry
-}{entries: map[string]modelRetailCacheEntry{}}
+	entries  map[string]modelRetailCacheEntry
+	inFlight map[string]chan struct{}
+}{entries: map[string]modelRetailCacheEntry{}, inFlight: map[string]chan struct{}{}}
 
 // The caller holds the configuration read guard. These are the same ungrouped
 // CNY tariffs as the existing public retail rows, for text-only input. This path
@@ -42,19 +43,47 @@ func unifiedModelRetailRows(ctx context.Context, name string, record model.Publi
 	if record.Definition.Kind != "image" && record.Definition.Kind != "video" {
 		return nil
 	}
-	encoded, err := common.Marshal([]any{version, parameters, groups})
+	encoded, err := common.Marshal([]any{name, version, parameters, groups})
 	if err != nil || version == "" {
 		return nil
 	}
 	key := string(encoded)
-	modelRetailCache.Lock()
-	cached, exists := modelRetailCache.entries[key]
-	modelRetailCache.Unlock()
-	if exists && cached.version == key && time.Since(cached.at) < 15*time.Second {
-		return cached.rows
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		modelRetailCache.Lock()
+		cached, exists := modelRetailCache.entries[key]
+		if exists && cached.version == key && time.Since(cached.at) < 15*time.Second {
+			modelRetailCache.Unlock()
+			return cached.rows
+		}
+		if ready, computing := modelRetailCache.inFlight[key]; computing {
+			modelRetailCache.Unlock()
+			select {
+			case <-ready:
+				// A cancelled owner does not publish a cache entry. An active
+				// caller can take over without sharing that cancellation.
+				continue
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		ready := make(chan struct{})
+		modelRetailCache.inFlight[key] = ready
+		modelRetailCache.Unlock()
+		defer func() {
+			modelRetailCache.Lock()
+			delete(modelRetailCache.inFlight, key)
+			close(ready)
+			modelRetailCache.Unlock()
+		}()
+		break
+	}
+	// Compute in the owner's goroutine under the caller's configuration read
+	// guard, never in a detached goroutine or while holding the cache mutex.
 	rows := []map[string]any{}
 	for _, spec := range unifiedRetailSpecifications(parameters) {
 		var agreed string
@@ -65,7 +94,7 @@ func unifiedModelRetailRows(ctx context.Context, name string, record model.Publi
 				continue
 			}
 			var channel model.Channel
-			if model.DB.Select("id", "type", "status", "base_url", "setting", "settings").First(&channel, route.ChannelID).Error != nil || channel.Status != common.ChannelStatusEnabled || !model.IsChannelEnabledForGroupModel(route.Group, name, route.ChannelID) {
+			if model.DB.WithContext(ctx).Select("id", "type", "status", "base_url", "setting", "settings").First(&channel, route.ChannelID).Error != nil || channel.Status != common.ChannelStatusEnabled || !model.IsChannelEnabledForGroupModel(route.Group, name, route.ChannelID) {
 				continue
 			}
 			generation := jsplugin.DefaultRegistry.Generation()
