@@ -7945,12 +7945,12 @@
           "modelId": "gpt-6-luna",
           "direction": "input",
           "params": {},
-          "laneId": "gpt-6-luna@ROU:oai-enterprise",
-          "procurementCny": "0.06986",
-          "retailCny": "0.21586",
+          "laneId": "gpt-6-luna@OLX:openai-gpt-1",
+          "procurementCny": "0.7083084442",
+          "retailCny": "0.84997013304",
           "officialCny": "0.73",
-          "procurementTotalCny": "0.06986",
-          "retailTotalCny": "0.21586",
+          "procurementTotalCny": "0.7083084442",
+          "retailTotalCny": "0.84997013304",
           "officialTotalCny": "0.73",
           "officialModel": "gpt-6-luna",
           "source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
@@ -7959,18 +7959,19 @@
           "officialOriginal": {
             "currency": "USD",
             "usdCny": "7.3"
-          }
+          },
+          "retailPolicy": "cost_plus_20"
         },
         {
           "modelId": "gpt-6-luna",
           "direction": "output",
           "params": {},
-          "laneId": "gpt-6-luna@ROU:oai-enterprise",
-          "procurementCny": "0.3493",
-          "retailCny": "1.0793",
+          "laneId": "gpt-6-luna@OLX:openai-gpt-1",
+          "procurementCny": "3.541542221",
+          "retailCny": "4.2498506652",
           "officialCny": "3.65",
-          "procurementTotalCny": "0.3493",
-          "retailTotalCny": "1.0793",
+          "procurementTotalCny": "3.541542221",
+          "retailTotalCny": "4.2498506652",
           "officialTotalCny": "3.65",
           "officialModel": "gpt-6-luna",
           "source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
@@ -7979,7 +7980,8 @@
           "officialOriginal": {
             "currency": "USD",
             "usdCny": "7.3"
-          }
+          },
+          "retailPolicy": "cost_plus_20"
         }
       ]
     },

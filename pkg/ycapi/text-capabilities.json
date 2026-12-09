@@ -1611,7 +1611,7 @@
     },
     {
       "model_id": "ycapi-gpt-6-luna",
-      "lane_id": "gpt-6-luna@ROU:oai-enterprise",
+      "lane_id": "gpt-6-luna@OLX:openai-gpt-1",
       "tools": true,
       "vision": true,
       "reasoning": true,
@@ -1626,12 +1626,14 @@
       ],
       "tools_config": {
         "protocol": "openai-chat",
-        "roundtrip_verified": true,
+        "roundtrip_verified": false,
         "verified_tool_choices": [
           "function",
           "none"
         ],
-        "parallel_calls": "unverified"
+        "parallel_calls": "unverified",
+        "compile_verified": true,
+        "verification_scope": "supplier_declaration_and_no_vendor_compile"
       },
       "vision_config": {
         "verified_transports": [
@@ -1640,7 +1642,9 @@
         "verified_mime_types": [
           "image/png"
         ],
-        "billing": "input_tokens"
+        "billing": "input_tokens",
+        "verification_scope": "supplier_declaration_and_no_vendor_compile",
+        "paid_verified": false
       },
       "reasoning_mode": "automatic",
       "reasoning_controls": {
@@ -1651,8 +1655,8 @@
       "reasoning_omit_behavior": "provider_default",
       "reasoning_control_mapping": {},
       "operational_status": "available",
-      "checked_at": "2026-11-10",
-      "revision": "text30-native-20261110"
+      "checked_at": "2026-12-09",
+      "revision": "luna-olx-compile-20261209"
     },
     {
       "model_id": "ycapi-gpt-6.1-terra",

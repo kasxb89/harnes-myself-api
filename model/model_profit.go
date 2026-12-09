@@ -575,17 +575,26 @@ func modelProfitCost(rule ModelProfitCostRule, log Log, facts profitLogFacts) (f
 		if !validQuantity(p, 2147483647) || !validQuantity(c, 2147483647) || !validQuantity(cr, p) {
 			return 0, false
 		}
+		inputRate, outputRate, cacheRate := rule.InputCostPerMillionCNY, rule.OutputCostPerMillionCNY, rule.CacheCostPerMillionCNY
+		// The context band uses the original complete prompt, before cache hits
+		// are removed. A long-band cache tariff never inherits the short price.
+		if rule.InputThresholdTokens != nil && int64(log.PromptTokens) >= *rule.InputThresholdTokens {
+			inputRate, outputRate, cacheRate = rule.LongInputCostPerMillionCNY, rule.LongOutputCostPerMillionCNY, rule.LongCacheCostPerMillionCNY
+		}
+		if inputRate == nil || outputRate == nil {
+			return 0, false
+		}
 		p -= cr
 		cacheCost := 0.0
 		if cr > 0 {
 			// A standard non-cache quote establishes no cache tariff. Preserve
 			// unknown cost for a cache hit instead of inventing a zero price.
-			if rule.CacheCostPerMillionCNY == nil {
+			if cacheRate == nil {
 				return 0, false
 			}
-			cacheCost = cr * *rule.CacheCostPerMillionCNY
+			cacheCost = cr * *cacheRate
 		}
-		cost = (p**rule.InputCostPerMillionCNY + cacheCost + c**rule.OutputCostPerMillionCNY) / 1000000
+		cost = (p**inputRate + cacheCost + c**outputRate) / 1000000
 		if rule.DeepSeekPeakMultiplier != nil {
 			// matched_tier was frozen by the shared DeepSeek calendar when the
 			// gateway reserved the request. Completion time is not a substitute.

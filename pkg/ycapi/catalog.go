@@ -25,6 +25,7 @@ type PriceRow struct {
 	Direction          string          `json:"direction"`
 	Params             map[string]any  `json:"params"`
 	LaneID             string          `json:"laneId"`
+	RetailPolicy       string          `json:"retailPolicy,omitempty"`
 	Procurement        decimal.Decimal `json:"procurementCny"`
 	Retail             decimal.Decimal `json:"retailCny"`
 	Official           decimal.Decimal `json:"officialCny"`
@@ -72,8 +73,12 @@ type Catalog struct {
 var approved, catalogError = loadCatalog()
 
 func loadCatalog() (Catalog, error) {
+	return parseCatalog(catalogData)
+}
+
+func parseCatalog(data []byte) (Catalog, error) {
 	var c Catalog
-	if err := common.Unmarshal(catalogData, &c); err != nil {
+	if err := common.Unmarshal(data, &c); err != nil {
 		return c, err
 	}
 	if c.Count != 58 || len(c.Models) != c.Count {
@@ -87,8 +92,22 @@ func loadCatalog() (Catalog, error) {
 		}
 		ids[m.ID] = true
 		for _, p := range m.Prices {
-			if p.ModelID != m.UpstreamID || p.LaneID == "" || p.Procurement.IsNegative() || !p.Procurement.LessThan(p.Retail) || p.Retail.GreaterThan(p.Official) {
+			if p.ModelID != m.UpstreamID || p.LaneID == "" || p.Procurement.IsNegative() || !p.Procurement.LessThan(p.Retail) {
 				return c, fmt.Errorf("invalid YCAPI retail price")
+			}
+			switch p.RetailPolicy {
+			case "":
+				if p.Retail.GreaterThan(p.Official) {
+					return c, fmt.Errorf("invalid YCAPI retail price")
+				}
+			case "cost_plus_20":
+				markup := decimal.New(12, -1)
+				if !p.Procurement.IsPositive() || !p.ProcurementTotal.IsPositive() ||
+					!p.Retail.Equal(p.Procurement.Mul(markup)) || !p.RetailTotal.Equal(p.ProcurementTotal.Mul(markup)) {
+					return c, fmt.Errorf("invalid YCAPI cost-plus retail price")
+				}
+			default:
+				return c, fmt.Errorf("invalid YCAPI retail policy")
 			}
 			rows++
 		}

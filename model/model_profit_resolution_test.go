@@ -1,16 +1,26 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 func TestStandardTokenCostDoesNotInventAnUnknownCacheTariff(t *testing.T) {
@@ -28,6 +38,180 @@ func TestStandardTokenCostDoesNotInventAnUnknownCacheTariff(t *testing.T) {
 	cost, known = modelProfitCost(rule, log, profitLogFacts{CacheTokens: common.GetPointer(100.0)})
 	assert.True(t, known)
 	assert.InDelta(t, .00282, cost, 1e-12)
+}
+
+func TestTokenCostLongContextUsesCompletePrompt(t *testing.T) {
+	rule := ModelProfitCostRule{ChannelID: 24, ModelName: "synthetic-long-text", EffectiveFrom: 1, Kind: "token", Source: "Verified synthetic short and long tariffs",
+		InputCostPerMillionCNY: common.GetPointer(2.0), CacheCostPerMillionCNY: common.GetPointer(.2), OutputCostPerMillionCNY: common.GetPointer(10.0),
+		InputThresholdTokens: common.GetPointer(int64(272000)), LongInputCostPerMillionCNY: common.GetPointer(4.0), LongOutputCostPerMillionCNY: common.GetPointer(15.0)}
+	for _, tc := range []struct {
+		name             string
+		prompt           int
+		cache, longCache *float64
+		cost             float64
+		known            bool
+	}{
+		{"standard below threshold", 271999, common.GetPointer(0.0), nil, .544998, true},
+		{"long at threshold", 272000, common.GetPointer(0.0), nil, 1.0895, true},
+		{"long above threshold", 272001, common.GetPointer(0.0), nil, 1.089504, true},
+		{"cache cannot lower the context band", 272000, common.GetPointer(200000.0), common.GetPointer(.4), .3695, true},
+		{"missing long cache does not inherit short", 272000, common.GetPointer(200000.0), nil, 0, false},
+		{"explicit zero long cache is known", 272000, common.GetPointer(200000.0), common.GetPointer(0.0), .2895, true},
+		{"missing cache usage remains unknown", 272000, nil, common.GetPointer(.4), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected := rule
+			selected.LongCacheCostPerMillionCNY = tc.longCache
+			require.NoError(t, ValidateModelProfitCostRules(ModelProfitCostRules{SchemaVersion: 1, Rules: []ModelProfitCostRule{selected}}))
+			cost, known := modelProfitCost(selected, Log{PromptTokens: tc.prompt, CompletionTokens: 100}, profitLogFacts{CacheTokens: tc.cache})
+			assert.Equal(t, tc.known, known)
+			assert.InDelta(t, tc.cost, cost, 1e-12)
+		})
+	}
+	rule.InputThresholdTokens, rule.LongInputCostPerMillionCNY, rule.LongOutputCostPerMillionCNY = nil, nil, nil
+	cost, known := modelProfitCost(rule, Log{PromptTokens: 272000, CompletionTokens: 100}, profitLogFacts{CacheTokens: common.GetPointer(200000.0)})
+	require.True(t, known)
+	assert.InDelta(t, .185, cost, 1e-12, "a legacy flat rule keeps its original cost above the new optional threshold")
+}
+
+func TestTokenCostLongContextRuleValidation(t *testing.T) {
+	const prefix = `{"schema_version":1,"revision":0,"rules":[{"channel_id":24,"model_name":"synthetic-long-text","effective_from":200,"kind":"token","input_cost_per_million_cny":2,"output_cost_per_million_cny":10,"source":"Verified fixture"`
+	const complete = `,"input_threshold_tokens":272000,"long_input_cost_per_million_cny":4,"long_output_cost_per_million_cny":15`
+	for _, tc := range []struct {
+		name, fields string
+		valid        bool
+	}{
+		{"legacy omission", "", true},
+		{"long rates without cache tariff", complete, true},
+		{"explicit zero cache", complete + `,"long_cache_cost_per_million_cny":0`, true},
+		{"missing threshold", `,"long_input_cost_per_million_cny":4,"long_output_cost_per_million_cny":15`, false},
+		{"missing input tariff", `,"input_threshold_tokens":272000,"long_output_cost_per_million_cny":15`, false},
+		{"missing output tariff", `,"input_threshold_tokens":272000,"long_input_cost_per_million_cny":4`, false},
+		{"cache alone is not a long band", `,"long_cache_cost_per_million_cny":0`, false},
+		{"null cache is not omission", complete + `,"long_cache_cost_per_million_cny":null`, false},
+		{"unknown long member", complete + `,"long_cache_cost_per_token_cny":1`, false},
+		{"negative long input", strings.Replace(complete, `"long_input_cost_per_million_cny":4`, `"long_input_cost_per_million_cny":-1`, 1), false},
+		{"unbounded long output", strings.Replace(complete, `"long_output_cost_per_million_cny":15`, `"long_output_cost_per_million_cny":1000001`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseModelProfitCostRules([]byte(prefix + tc.fields + `}]}`))
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, ErrModelProfitParameters)
+			}
+		})
+	}
+	for _, threshold := range []string{"0", "-1", "2147483648", "1.5", "null", `"272000"`} {
+		_, err := ParseModelProfitCostRules([]byte(prefix + strings.Replace(complete, "272000", threshold, 1) + `}]}`))
+		assert.ErrorIs(t, err, ErrModelProfitParameters, "invalid threshold %s", threshold)
+	}
+	_, err := ParseModelProfitCostRules([]byte(`{"schema_version":1,"revision":0,"rules":[{"channel_id":24,"model_name":"synthetic-request","effective_from":200,"kind":"request","unit_cost_cny":1,"source":"Verified fixture"` + complete + `}]}`))
+	assert.ErrorIs(t, err, ErrModelProfitParameters, "only token rules can declare a context band")
+	config, err := ParseModelProfitCostRules([]byte(prefix + complete + `}]}`))
+	require.NoError(t, err)
+	config.Rules[0].LongCacheCostPerMillionCNY = common.GetPointer(math.NaN())
+	assert.ErrorIs(t, ValidateModelProfitCostRules(config), ErrModelProfitParameters)
+	config.Rules[0].LongCacheCostPerMillionCNY = common.GetPointer(math.Inf(1))
+	assert.ErrorIs(t, ValidateModelProfitCostRules(config), ErrModelProfitParameters)
+}
+
+// Root supplies fresh explicit TEST_*_DSN values for the external engines.
+// This case owns only its prefixed options table and never reads SQL_DSN.
+func TestTokenCostLongContextDatabase(t *testing.T) {
+	kind := os.Getenv("TEST_MODEL_PROFIT_DIALECT")
+	if kind == "" {
+		kind = "sqlite"
+	}
+	var driver gorm.Dialector
+	switch kind {
+	case "sqlite":
+		dsn := os.Getenv("TEST_SQLITE_DSN")
+		if dsn == "" {
+			dsn = ":memory:"
+		}
+		driver = sqlite.Open(dsn)
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		require.NotEmpty(t, dsn, "an explicit disposable MySQL DSN is required")
+		driver = mysql.Open(dsn)
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		require.NotEmpty(t, dsn, "an explicit disposable PostgreSQL DSN is required")
+		driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+	default:
+		t.Fatalf("unsupported profit test dialect %q", kind)
+	}
+	db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("profit_long_%d_", time.Now().UnixNano())}, Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	previousDB, previousType := DB, common.MainDatabaseType()
+	DB = db
+	common.SetMainDatabaseType(common.DatabaseType(kind))
+	t.Cleanup(func() {
+		DB = previousDB
+		common.SetMainDatabaseType(previousType)
+		assert.NoError(t, db.Migrator().DropTable(&Option{}))
+		assert.NoError(t, sqlDB.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&Option{}))
+	const oldRuleJSON = `{"channel_id":24,"model_name":"synthetic-long-text","effective_from":100,"kind":"token","input_cost_per_million_cny":2,"cache_cost_per_million_cny":0.2,"output_cost_per_million_cny":10,"source":"Original verified fixture","failure_refunded":false}`
+	legacyJSON := `{"schema_version":1,"revision":7,"rules":[` + oldRuleJSON + `]}`
+	require.NoError(t, db.Create(&Option{Key: ModelProfitCostRulesKey, Value: legacyJSON}).Error)
+	require.NoError(t, db.AutoMigrate(&Option{}))
+	ctx := context.Background()
+	config, err := GetModelProfitCostRules(ctx)
+	require.NoError(t, err)
+	require.Len(t, config.Rules, 1)
+	oldWire, err := common.Marshal(config.Rules[0])
+	require.NoError(t, err)
+	assert.Equal(t, oldRuleJSON, string(oldWire), "new omitted members must not rewrite a released rule's JSON")
+	longRule := config.Rules[0]
+	longRule.EffectiveFrom, longRule.Source = 200, "New verified context-dependent fixture"
+	longRule.InputThresholdTokens = common.GetPointer(int64(272000))
+	longRule.LongInputCostPerMillionCNY, longRule.LongOutputCostPerMillionCNY = common.GetPointer(4.0), common.GetPointer(15.0)
+	longRule.LongCacheCostPerMillionCNY = common.GetPointer(.4)
+	config.Rules = append(config.Rules, longRule)
+	saved, err := SaveModelProfitCostRules(ctx, config)
+	require.NoError(t, err)
+	roundTrip, err := GetModelProfitCostRules(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, saved, roundTrip)
+	oldWire, err = common.Marshal(roundTrip.Rules[0])
+	require.NoError(t, err)
+	assert.Equal(t, oldRuleJSON, string(oldWire))
+	for _, tc := range []struct {
+		at   int64
+		cost float64
+	}{
+		{199, .185}, {200, .3695},
+	} {
+		log := Log{CreatedAt: tc.at, PromptTokens: 272000, CompletionTokens: 100}
+		selected := selectProfitCostRule(roundTrip.Rules, 24, longRule.ModelName, log.CreatedAt)
+		require.NotNil(t, selected)
+		cost, known := modelProfitCost(*selected, log, profitLogFacts{CacheTokens: common.GetPointer(200000.0)})
+		require.True(t, known)
+		assert.InDelta(t, tc.cost, cost, 1e-12, "cost is selected by the original request timestamp")
+	}
+	var before Option
+	require.NoError(t, db.Where(&Option{Key: ModelProfitCostRulesKey}).Take(&before).Error)
+	changed := roundTrip
+	changed.Rules = slices.Clone(roundTrip.Rules)
+	changed.Rules[0].InputCostPerMillionCNY = common.GetPointer(99.0)
+	_, err = SaveModelProfitCostRules(ctx, changed)
+	assert.ErrorIs(t, err, ErrModelProfitHistory)
+	var after Option
+	require.NoError(t, db.Where(&Option{Key: ModelProfitCostRulesKey}).Take(&after).Error)
+	assert.Equal(t, before.Value, after.Value, "rejecting an old-rule rewrite must roll back the whole write")
+	versionQuery := "SELECT version()"
+	if kind == "sqlite" {
+		versionQuery = "SELECT sqlite_version()"
+	}
+	var version string
+	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+	t.Logf("profit long-context database: %s %s", kind, version)
 }
 
 func TestProfitImageResolutionRuleValidation(t *testing.T) {

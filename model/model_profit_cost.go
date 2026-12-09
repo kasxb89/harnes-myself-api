@@ -28,22 +28,26 @@ var (
 // Profit cost rules are accounting evidence only. Relay billing never reads them.
 // Prices remain CNY, independently of the gateway's USD quota conversion.
 type ModelProfitCostRule struct {
-	ChannelID               int                `json:"channel_id"`
-	ModelName               string             `json:"model_name"`
-	EffectiveFrom           int64              `json:"effective_from"`
-	EffectiveUntil          *int64             `json:"effective_until,omitempty"`
-	Kind                    string             `json:"kind"`
-	UnitCostCNY             *float64           `json:"unit_cost_cny,omitempty"`
-	ResolutionCostsCNY      map[string]float64 `json:"resolution_costs_cny,omitempty"`
-	ExtraImageCostCNY       *float64           `json:"extra_image_cost_cny,omitempty"`
-	FreeInputImages         *int               `json:"free_input_images,omitempty"`
-	LongVideoMultiplier     *float64           `json:"long_video_multiplier,omitempty"`
-	InputCostPerMillionCNY  *float64           `json:"input_cost_per_million_cny,omitempty"`
-	CacheCostPerMillionCNY  *float64           `json:"cache_cost_per_million_cny,omitempty"`
-	OutputCostPerMillionCNY *float64           `json:"output_cost_per_million_cny,omitempty"`
-	DeepSeekPeakMultiplier  *float64           `json:"deepseek_peak_multiplier,omitempty"`
-	Source                  string             `json:"source"`
-	FailureRefunded         bool               `json:"failure_refunded"`
+	ChannelID                   int                `json:"channel_id"`
+	ModelName                   string             `json:"model_name"`
+	EffectiveFrom               int64              `json:"effective_from"`
+	EffectiveUntil              *int64             `json:"effective_until,omitempty"`
+	Kind                        string             `json:"kind"`
+	UnitCostCNY                 *float64           `json:"unit_cost_cny,omitempty"`
+	ResolutionCostsCNY          map[string]float64 `json:"resolution_costs_cny,omitempty"`
+	ExtraImageCostCNY           *float64           `json:"extra_image_cost_cny,omitempty"`
+	FreeInputImages             *int               `json:"free_input_images,omitempty"`
+	LongVideoMultiplier         *float64           `json:"long_video_multiplier,omitempty"`
+	InputCostPerMillionCNY      *float64           `json:"input_cost_per_million_cny,omitempty"`
+	CacheCostPerMillionCNY      *float64           `json:"cache_cost_per_million_cny,omitempty"`
+	OutputCostPerMillionCNY     *float64           `json:"output_cost_per_million_cny,omitempty"`
+	DeepSeekPeakMultiplier      *float64           `json:"deepseek_peak_multiplier,omitempty"`
+	InputThresholdTokens        *int64             `json:"input_threshold_tokens,omitempty"`
+	LongInputCostPerMillionCNY  *float64           `json:"long_input_cost_per_million_cny,omitempty"`
+	LongCacheCostPerMillionCNY  *float64           `json:"long_cache_cost_per_million_cny,omitempty"`
+	LongOutputCostPerMillionCNY *float64           `json:"long_output_cost_per_million_cny,omitempty"`
+	Source                      string             `json:"source"`
+	FailureRefunded             bool               `json:"failure_refunded"`
 }
 
 type ModelProfitCostRules struct {
@@ -68,7 +72,7 @@ func ParseModelProfitCostRules(body []byte) (ModelProfitCostRules, error) {
 				return config, ErrModelProfitParameters
 			}
 			switch key {
-			case "channel_id", "model_name", "effective_from", "effective_until", "kind", "unit_cost_cny", "input_cost_per_million_cny", "cache_cost_per_million_cny", "output_cost_per_million_cny", "deepseek_peak_multiplier", "resolution_costs_cny", "extra_image_cost_cny", "free_input_images", "long_video_multiplier", "source", "failure_refunded":
+			case "channel_id", "model_name", "effective_from", "effective_until", "kind", "unit_cost_cny", "input_cost_per_million_cny", "cache_cost_per_million_cny", "output_cost_per_million_cny", "deepseek_peak_multiplier", "input_threshold_tokens", "long_input_cost_per_million_cny", "long_cache_cost_per_million_cny", "long_output_cost_per_million_cny", "resolution_costs_cny", "extra_image_cost_cny", "free_input_images", "long_video_multiplier", "source", "failure_refunded":
 			default:
 				return config, ErrModelProfitParameters
 			}
@@ -115,7 +119,14 @@ func ValidateModelProfitCostRules(config ModelProfitCostRules) error {
 		if rule.Kind != "h3_video" && (rule.ExtraImageCostCNY != nil || rule.FreeInputImages != nil || rule.LongVideoMultiplier != nil) {
 			return ErrModelProfitParameters
 		}
-		for _, value := range []*float64{rule.UnitCostCNY, rule.InputCostPerMillionCNY, rule.CacheCostPerMillionCNY, rule.OutputCostPerMillionCNY, rule.DeepSeekPeakMultiplier, rule.ExtraImageCostCNY, rule.LongVideoMultiplier} {
+		if rule.InputThresholdTokens == nil {
+			if rule.LongInputCostPerMillionCNY != nil || rule.LongCacheCostPerMillionCNY != nil || rule.LongOutputCostPerMillionCNY != nil {
+				return ErrModelProfitParameters
+			}
+		} else if rule.Kind != "token" || *rule.InputThresholdTokens <= 0 || *rule.InputThresholdTokens > math.MaxInt32 || rule.LongInputCostPerMillionCNY == nil || rule.LongOutputCostPerMillionCNY == nil {
+			return ErrModelProfitParameters
+		}
+		for _, value := range []*float64{rule.UnitCostCNY, rule.InputCostPerMillionCNY, rule.CacheCostPerMillionCNY, rule.OutputCostPerMillionCNY, rule.DeepSeekPeakMultiplier, rule.LongInputCostPerMillionCNY, rule.LongCacheCostPerMillionCNY, rule.LongOutputCostPerMillionCNY, rule.ExtraImageCostCNY, rule.LongVideoMultiplier} {
 			if value != nil && (math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0 || *value > 1000000) {
 				return ErrModelProfitParameters
 			}

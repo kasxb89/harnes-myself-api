@@ -151,6 +151,71 @@ func TestApprovedSaleRowsUseTheExistingQuotaConversion(t *testing.T) {
 	assert.Equal(t, 143, rows)
 }
 
+func TestCatalogCostPlus20RequiresExplicitExactPolicy(t *testing.T) {
+	before, err := Snapshot()
+	require.NoError(t, err)
+	var baseline map[string]any
+	require.NoError(t, common.Unmarshal(before, &baseline))
+	canonicalBefore, err := common.Marshal(baseline)
+	require.NoError(t, err)
+	original, err := parseCatalog(canonicalBefore)
+	require.NoError(t, err)
+	modelIndex := -1
+	for i, m := range original.Models {
+		if m.ID == "ycapi-gpt-6-luna" {
+			modelIndex = i
+			break
+		}
+	}
+	require.NotEqual(t, -1, modelIndex)
+	require.NotEmpty(t, original.Models[modelIndex].Prices)
+	cases := []struct {
+		name, policy, procurement, retail, procurementTotal, retailTotal string
+		valid                                                            bool
+	}{
+		{"legacy policy retains its existing markup", "", "1", "1.05", "1", "1.05", true},
+		{"legacy policy still rejects above official", "", "1", "1.2", "1", "1.2", false},
+		{"explicit policy permits exact markup above official", "cost_plus_20", "1", "1.2", "1", "1.2", true},
+		{"unknown policy is rejected", "cost_plus_21", "1", "1.2", "1", "1.2", false},
+		{"unit markup must be exact", "cost_plus_20", "1", "1.200000000000000001", "1", "1.2", false},
+		{"whole amount markup must be exact", "cost_plus_20", "1", "1.2", "1", "1.199999999999999999", false},
+		{"whole amount cost must be positive", "cost_plus_20", "1", "1.2", "0", "0", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var document map[string]any
+			require.NoError(t, common.Unmarshal(canonicalBefore, &document))
+			row := document["models"].([]any)[modelIndex].(map[string]any)["priceRows"].([]any)[0].(map[string]any)
+			row["retailPolicy"] = tc.policy
+			row["procurementCny"], row["retailCny"] = tc.procurement, tc.retail
+			row["procurementTotalCny"], row["retailTotalCny"] = tc.procurementTotal, tc.retailTotal
+			row["officialCny"], row["officialTotalCny"] = "1.1", "1.1"
+			encoded, err := common.Marshal(document)
+			require.NoError(t, err)
+			parsed, err := parseCatalog(encoded)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			price := parsed.Models[modelIndex].Prices[0]
+			assert.Equal(t, tc.policy, price.RetailPolicy)
+			assert.True(t, price.Retail.Equal(decimal.RequireFromString(tc.retail)))
+			assert.True(t, price.RetailTotal.Equal(decimal.RequireFromString(tc.retailTotal)))
+			assert.True(t, price.Official.Equal(decimal.RequireFromString("1.1")))
+			assert.True(t, price.OfficialTotal.Equal(decimal.RequireFromString("1.1")))
+			assert.Equal(t, original.Models[modelIndex].Prices[0].OfficialSource, price.OfficialSource)
+			assert.Equal(t, original.Models[modelIndex].Prices[0].OfficialConditions, price.OfficialConditions)
+			assert.Equal(t, original.Models[:modelIndex], parsed.Models[:modelIndex])
+			assert.Equal(t, original.Models[modelIndex+1:], parsed.Models[modelIndex+1:])
+			assert.Equal(t, original.Models[modelIndex].Prices[1:], parsed.Models[modelIndex].Prices[1:])
+		})
+	}
+	after, err := Snapshot()
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "admitting a changed catalog must not mutate the approved snapshot")
+}
+
 func TestApprovedCatalogPreviews(t *testing.T) {
 	require.NoError(t, catalogError)
 	counts := map[string]int{}
@@ -258,6 +323,51 @@ func TestChatEnvelopePreservesToolsImagesControlsAndSmallerBudgets(t *testing.T)
 		_, err := ChatEnvelope("ycapi-gpt-6.1-sol", copy)
 		assert.Error(t, err)
 	}
+}
+
+func TestLunaChatEnvelopePreservesToolHistoryAndVisionOnReviewedLane(t *testing.T) {
+	request := map[string]any{
+		"model": "ycapi-gpt-6-luna", "max_completion_tokens": 128000, "stream": true,
+		"messages": []any{
+			map[string]any{"role": "user", "content": "Read the fixture nonce with echo"},
+			map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": "call_luna_fixture", "type": "function", "function": map[string]any{"name": "echo", "arguments": `{"nonce":"luna-fixture"}`}}}},
+			map[string]any{"role": "tool", "tool_call_id": "call_luna_fixture", "content": `{"nonce":"luna-fixture"}`},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jE0kAAAAASUVORK5CYII="}},
+				map[string]any{"type": "text", "text": "Use the existing result and describe this image"},
+			}},
+		},
+		"tools":       []any{map[string]any{"type": "function", "function": map[string]any{"name": "echo", "parameters": map[string]any{"type": "object", "properties": map[string]any{"nonce": map[string]any{"type": "string"}}}}}},
+		"tool_choice": "auto",
+	}
+	before, err := common.Marshal(request)
+	require.NoError(t, err)
+	envelope, err := ChatEnvelope("ycapi-gpt-6-luna", request)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-6-luna", envelope["model_id"])
+	assert.Equal(t, "gpt-6-luna@OLX:openai-gpt-1", envelope["lane_id"])
+	assert.Equal(t, "chat", envelope["modality"])
+	assert.Equal(t, true, envelope["stream"])
+	assert.Equal(t, request["messages"], envelope["messages"])
+	params := envelope["params"].(map[string]any)
+	assert.Equal(t, 128000, params["max_tokens"])
+	assert.Equal(t, request["tools"], params["tools"])
+	assert.Equal(t, request["tool_choice"], params["tool_choice"])
+	assert.NotContains(t, params, "max_completion_tokens")
+	assert.NotContains(t, params, "messages")
+	after, err := common.Marshal(request)
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "building the supplier request must not alter the caller's history or material")
+	var stale map[string]any
+	require.NoError(t, common.Unmarshal(before, &stale))
+	stale["lane_id"] = "gpt-6-luna@ROU:oai-enterprise"
+	staleBefore, err := common.Marshal(stale)
+	require.NoError(t, err)
+	_, err = ChatEnvelope("ycapi-gpt-6-luna", stale)
+	require.Error(t, err, "a caller cannot force the retired route back into a new request")
+	staleAfter, err := common.Marshal(stale)
+	require.NoError(t, err)
+	assert.Equal(t, staleBefore, staleAfter, "a rejected override must retain the original input for the caller")
 }
 
 func TestChatEnvelopeUsesDefaultsOnlyWhenOutputBudgetsAreOmitted(t *testing.T) {

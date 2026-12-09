@@ -1066,6 +1066,183 @@ func TestUnifiedModelConfigurationTextHTTPPricesAndCapacityPairs(t *testing.T) {
 	writeUnifiedFixtures(t, "text-http-fixtures.json", fixtures)
 }
 
+func TestUnifiedLunaFixedLaneRepairPublicationAndSingleSettlement(t *testing.T) {
+	f := unifiedConfigurationFixture(t)
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300 // The normal application initializes STREAMING_TIMEOUT to this default.
+	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
+	oldFX, oldQPU := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	oldGroups, oldSpecial := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"product":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
+	t.Cleanup(func() {
+		operation_setting.USDExchangeRate, common.QuotaPerUnit = oldFX, oldQPU
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+	})
+	const name = "ycapi-gpt-6-luna"
+	const expression = `len < 272000 ? tier("standard", (p * 0.84997013304 + c * 4.2498506652) / 7.3) : tier("long", (p * 1.69994026608 + c * 6.3747759978) / 7.3)`
+	base := "https://luna-fixed.fixture"
+	ch := model.Channel{Id: 24, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "Synthetic Luna fixed lane", Models: name + ",ys-glm-5.1,luna-sibling", Group: "default,product", Key: "synthetic-luna-key", BaseURL: &base, ModelMapping: common.GetPointer(`{"ycapi-gpt-6-luna":"gpt-6-luna"}`)}
+	require.NoError(t, ch.Insert())
+	preserved := map[string]model.PublishedModelConfiguration{}
+	for _, sibling := range []string{"luna-sibling", "ys-glm-5.1"} {
+		preserved[sibling] = publishUnifiedFixture(t, sibling, func(def *model.ModelConfiguration) {
+			def.Enabled = sibling != "ys-glm-5.1"
+			def.Routes = []model.ModelConfigurationRoute{{ChannelID: ch.Id, Group: "default", UpstreamModel: sibling, TextProtocol: "openai", Enabled: true}}
+		})
+	}
+	oldCost := model.ModelProfitCostRule{ChannelID: ch.Id, ModelName: name, Kind: "token", EffectiveFrom: time.Now().Unix() - 60, InputCostPerMillionCNY: common.GetPointer(0.06986), OutputCostPerMillionCNY: common.GetPointer(0.3493), Source: "Synthetic prior Luna procurement history"}
+	_, err := model.SaveModelProfitCostRules(context.Background(), model.ModelProfitCostRules{SchemaVersion: 1, Rules: []model.ModelProfitCostRule{oldCost}})
+	require.NoError(t, err)
+	old := publishUnifiedFixture(t, name, func(def *model.ModelConfiguration) {
+		def.Enabled = false
+		def.ContextWindow, def.MaxOutputTokens = common.GetPointer(1050000), common.GetPointer(128000)
+		def.BudgetField = "max_tokens"
+		def.Routes = []model.ModelConfigurationRoute{
+			{ChannelID: ch.Id, Group: "default", UpstreamModel: "gpt-6-luna", TextProtocol: "ycapi_fixed_lane", Enabled: true},
+			{ChannelID: ch.Id, Group: "product", UpstreamModel: "gpt-6-luna", TextProtocol: "ycapi_fixed_lane", Enabled: true},
+		}
+		def.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("old", (p * 0.21586 + c * 1.0793) / 7.3)`}
+		def.CostRules = []model.ModelProfitCostRule{oldCost}
+	})
+	oldVersion := model.ModelExecutionConfigurationVersion(name, old)
+	root := model.User{Username: "luna-configuration-root", AffCode: "lunaroot", Role: common.RoleRootUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	require.NoError(t, f.db.Create(&root).Error)
+	login, err := service.CreateLoginSession(root.Id, "password", "127.0.0.1", "synthetic-luna-repair")
+	require.NoError(t, err)
+	admin := func(method, path string, body any) model.ModelConfigurationSnapshot {
+		encoded, err := common.Marshal(body)
+		require.NoError(t, err)
+		request := httptest.NewRequest(method, path, bytes.NewReader(encoded))
+		request.Header.Set("Authorization", "Bearer "+login.AccessToken)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		f.engine.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result struct {
+			Success bool                             `json:"success"`
+			Data    model.ModelConfigurationSnapshot `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		return result.Data
+	}
+	current := admin("GET", "/api/option/model_catalog?model="+name, nil)
+	require.Len(t, current.Entries, 1)
+	definition := current.Entries[0].Definition
+	definition.Enabled = true
+	require.Len(t, definition.Routes, 2)
+	for i := range definition.Routes {
+		require.False(t, definition.Routes[i].Enabled, "a disabled model's dashboard snapshot reflects disabled abilities")
+		require.Equal(t, "ycapi_fixed_lane", definition.Routes[i].TextProtocol)
+		require.Equal(t, "gpt-6-luna", definition.Routes[i].UpstreamModel)
+		definition.Routes[i].Enabled = true
+	}
+	definition.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression}
+	newCost := oldCost
+	newCost.InputCostPerMillionCNY, newCost.OutputCostPerMillionCNY = common.GetPointer(0.7083084442), common.GetPointer(3.541542221)
+	newCost.InputThresholdTokens = common.GetPointer(int64(272000))
+	newCost.LongInputCostPerMillionCNY, newCost.LongOutputCostPerMillionCNY = common.GetPointer(1.4166168884), common.GetPointer(5.3123133315)
+	newCost.LongCacheCostPerMillionCNY = nil
+	newCost.Source = "Synthetic OLX standard and long-context procurement evidence"
+	definition.CostRules = []model.ModelProfitCostRule{newCost}
+	draft := admin("PUT", "/api/option/model_catalog/draft?model="+name, map[string]any{"revision": current.Revision, "base_version": current.Entries[0].BaseVersion, "definition": definition})
+	admin("POST", "/api/option/model_catalog/publish", map[string]any{"revision": draft.Revision, "models": []string{name}})
+	published, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	require.Equal(t, definition.Routes, published[name].Definition.Routes, "publication retains the explicit fixed-lane adapter in both groups")
+	require.Equal(t, expression, published[name].Definition.Pricing["billing_setting.billing_expr"])
+	for sibling, before := range preserved {
+		require.Equal(t, before, published[sibling], "a Luna-only publication cannot modify its sibling or reenable GLM")
+	}
+	costs, err := model.GetModelProfitCostRules(context.Background())
+	require.NoError(t, err)
+	require.Len(t, costs.Rules, 2)
+	require.Equal(t, oldCost, costs.Rules[0], "old financial evidence is immutable")
+	require.Greater(t, costs.Rules[1].EffectiveFrom, oldCost.EffectiveFrom)
+	require.Equal(t, *newCost.InputCostPerMillionCNY, *costs.Rules[1].InputCostPerMillionCNY)
+	require.Equal(t, *newCost.OutputCostPerMillionCNY, *costs.Rules[1].OutputCostPerMillionCNY)
+	require.Equal(t, newCost.InputThresholdTokens, costs.Rules[1].InputThresholdTokens)
+	require.Equal(t, newCost.LongInputCostPerMillionCNY, costs.Rules[1].LongInputCostPerMillionCNY)
+	require.Equal(t, newCost.LongOutputCostPerMillionCNY, costs.Rules[1].LongOutputCostPerMillionCNY)
+	require.Nil(t, costs.Rules[1].LongCacheCostPerMillionCNY, "an unverified long-context cache price cannot become a verified zero cost")
+	version := model.ModelExecutionConfigurationVersion(name, published[name])
+	require.NotEqual(t, oldVersion, version)
+	posts, promptTokens := 0, 1000
+	service.GetHttpClient().Transport = imageUploadRoundTripper(func(request *http.Request) (*http.Response, error) {
+		require.Equal(t, "luna-fixed.fixture", request.URL.Host, "all provider IO is intercepted")
+		require.Equal(t, "POST", request.Method)
+		require.Equal(t, "/api/v1/model-runtime/invoke", request.URL.Path)
+		posts++
+		f.posts++
+		var body map[string]any
+		require.NoError(t, common.DecodeJson(request.Body, &body))
+		require.Equal(t, "gpt-6-luna", body["model_id"])
+		require.Equal(t, "gpt-6-luna@OLX:openai-gpt-1", body["lane_id"])
+		require.Equal(t, true, body["stream"])
+		params, ok := body["params"].(map[string]any)
+		require.True(t, ok)
+		require.EqualValues(t, 1024, params["max_tokens"])
+		require.Contains(t, params, "tools")
+		stream := "data: " + `{"id":"synthetic-luna","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"synthetic Luna answer","tool_calls":[{"index":0,"id":"call_luna_read","type":"function","function":{"name":"read","arguments":"{\"file_path\":\"synthetic.txt\"}"}}]},"finish_reason":"tool_calls"}],"billing":{"private":true},"lane":{"id":"private-lane"}}` + "\n\n"
+		stream += fmt.Sprintf("data: {\"id\":\"synthetic-luna\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":100,\"total_tokens\":%d,\"cost_rmb\":900}}\n\n", promptTokens, promptTokens+100)
+		stream += "data: " + `{"id":"synthetic-luna","object":"chat.completion.chunk","choices":[],"usage":{"cost_rmb":900,"balance_rmb":1},"billing":{"private":true},"lane":{"id":"private-lane"}}` + "\n\ndata: [DONE]\n\n"
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream)), Request: request}, nil
+	})
+	payload := `{"model":"ycapi-gpt-6-luna","messages":[{"role":"user","content":"one synthetic Luna operation"}],"max_tokens":1024,"stream":true,"stream_options":{"include_usage":true},"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object","properties":{"file_path":{"type":"string"}},"required":["file_path"]}}}]}`
+	before := unifiedObservations(t, f)
+	var beforeFunding int64
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Count(&beforeFunding).Error)
+	stale := unifiedRequest(t, f, "POST", "/v1/chat/completions", payload, oldVersion)
+	require.Equal(t, http.StatusBadRequest, stale.Code, stale.Body.String())
+	require.Equal(t, "rejected-before-billing", stale.Header().Get(service.ModelConfigurationResultHeader))
+	require.Equal(t, before, unifiedObservations(t, f))
+	var afterFunding int64
+	require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Count(&afterFunding).Error)
+	require.Equal(t, beforeFunding, afterFunding, "stale configuration creates no funding intent")
+	for _, tc := range []struct {
+		name   string
+		prompt int
+	}{{"standard", 271999}, {"long", 272000}} {
+		t.Run(tc.name, func(t *testing.T) {
+			promptTokens = tc.prompt
+			wallet, token := f.balance(t)
+			beforePosts := posts
+			var beforeLogs int64
+			require.NoError(t, f.logDB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&beforeLogs).Error)
+			response := unifiedRequest(t, f, "POST", "/v1/chat/completions", payload, version)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			require.Equal(t, beforePosts+1, posts, "a fresh operation is sent exactly once")
+			require.Contains(t, response.Body.String(), "synthetic Luna answer")
+			require.Contains(t, response.Body.String(), "call_luna_read")
+			for _, private := range []string{`"billing"`, `"lane"`, "cost_rmb", "balance_rmb", "private-lane"} {
+				require.NotContains(t, response.Body.String(), private)
+			}
+			require.NotContains(t, response.Body.String(), `"usage":{}`, "a finance-only tail cannot overwrite cumulative public usage")
+			require.Contains(t, response.Body.String(), fmt.Sprintf(`"prompt_tokens":%d`, tc.prompt))
+			var logs []model.Log
+			require.NoError(t, f.logDB.Where("request_id = ? AND type = ?", response.Header().Get(common.RequestIdKey), model.LogTypeConsume).Find(&logs).Error)
+			require.Len(t, logs, 1)
+			require.Equal(t, tc.prompt, logs[0].PromptTokens)
+			require.Equal(t, 100, logs[0].CompletionTokens)
+			amount, trace, err := billingexpr.RunExpr(expression, billingexpr.TokenParams{P: float64(tc.prompt), Len: float64(tc.prompt), C: 100})
+			require.NoError(t, err)
+			require.Equal(t, tc.name, trace.MatchedTier)
+			expected, clamp := common.QuotaRoundChecked(amount / 1000000 * common.QuotaPerUnit)
+			require.Nil(t, clamp)
+			require.Equal(t, expected, logs[0].Quota, "settle the tier once, without multiplying supplier charges again")
+			afterWallet, afterToken := f.balance(t)
+			require.Equal(t, expected, wallet-afterWallet)
+			require.Equal(t, expected, token-afterToken)
+			var afterLogs int64
+			require.NoError(t, f.logDB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&afterLogs).Error)
+			require.Equal(t, beforeLogs+1, afterLogs)
+		})
+	}
+}
+
 func TestUnifiedModelConfigurationQuoteVersionAndQueueOldSchema(t *testing.T) {
 	f := unifiedConfigurationFixture(t)
 	oldDisplay := operation_setting.GetGeneralSetting().QuotaDisplayType
