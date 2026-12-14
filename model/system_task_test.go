@@ -167,6 +167,26 @@ func TestDeleteFinishedSystemTasksDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestDeleteFinishedSystemTasksCancellationBetweenBatches(t *testing.T) {
+	db := useSystemTaskMatrixDB(t, "sqlite")
+	rows := make([]SystemTask, systemTaskCleanupBatchSize+2)
+	for i := range rows {
+		rows[i] = SystemTask{TaskID: fmt.Sprintf("cleanup-%d", i), Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusSucceeded, CreatedAt: 1, UpdatedAt: 1}
+	}
+	require.NoError(t, db.CreateInBatches(&rows, 100).Error)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, db.Callback().Delete().After("gorm:commit_or_rollback_transaction").Register("test:cancel_after_commit", func(tx *gorm.DB) {
+		cancel()
+	}))
+	deleted, err := DeleteFinishedSystemTasks(ctx, 2)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.EqualValues(t, systemTaskCleanupBatchSize, deleted)
+	var kept []string
+	require.NoError(t, db.Model(&SystemTask{}).Order("id").Pluck("task_id", &kept).Error)
+	assert.Equal(t, []string{rows[len(rows)-2].TaskID, rows[len(rows)-1].TaskID}, kept)
+}
+
 type testSystemTaskPayload struct {
 	TargetTimestamp int64 `json:"target_timestamp"`
 	BatchSize       int   `json:"batch_size"`

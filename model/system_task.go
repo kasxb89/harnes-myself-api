@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -330,16 +331,21 @@ func GetLatestSystemTasks(taskTypes []string) (map[string]*SystemTask, error) {
 // scheduler and the node sync read it. A row that becomes the newest later is
 // newer than cutoff.
 func DeleteFinishedSystemTasks(ctx context.Context, cutoff int64) (int64, error) {
+	db := DB.WithContext(ctx)
 	var newestIDs []int64
-	if err := DB.Model(&SystemTask{}).Group("type").Pluck("MAX(id)", &newestIDs).Error; err != nil {
+	if err := db.Model(&SystemTask{}).Group("type").Pluck("MAX(id)", &newestIDs).Error; err != nil {
 		return 0, err
 	}
-	var deleted int64
+	var deleted, lastID int64
+	terminal := []SystemTaskStatus{SystemTaskStatusSucceeded, SystemTaskStatusFailed}
 	for {
 		if err := ctx.Err(); err != nil {
 			return deleted, err
 		}
-		query := DB.Model(&SystemTask{}).Where("status IN ? AND updated_at < ?", []SystemTaskStatus{SystemTaskStatusSucceeded, SystemTaskStatusFailed}, cutoff)
+		query := db.Model(&SystemTask{}).Where("status IN ? AND updated_at < ?", terminal, cutoff)
+		if lastID != 0 {
+			query = query.Where("id > ?", lastID)
+		}
 		if len(newestIDs) > 0 {
 			query = query.Where("id NOT IN ?", newestIDs)
 		}
@@ -351,13 +357,21 @@ func DeleteFinishedSystemTasks(ctx context.Context, cutoff int64) (int64, error)
 		if len(ids) == 0 {
 			return deleted, nil
 		}
-		result := DB.Where("id IN ?", ids).Delete(&SystemTask{})
+		result := db.Where("id IN ? AND status IN ? AND updated_at < ?", ids, terminal, cutoff).Delete(&SystemTask{})
 		if result.Error != nil {
 			return deleted, result.Error
 		}
 		deleted += result.RowsAffected
 		if len(ids) < systemTaskCleanupBatchSize {
 			return deleted, nil
+		}
+		// Advance past the scanned range even when a row changed before the
+		// delete. Yield between transactions so foreground work can proceed.
+		lastID = ids[len(ids)-1]
+		select {
+		case <-ctx.Done():
+			return deleted, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -13,6 +15,23 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestSystemTaskCleanupWaitsOnlyOnStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := newSystemTaskCleanupHandler()
+		assert.False(t, handler.Enabled())
+		// Advance the virtual clock through the runner's first six ticks.
+		for range 5 {
+			time.Sleep(15 * time.Second)
+			assert.False(t, handler.Enabled())
+		}
+		time.Sleep(15 * time.Second)
+		assert.True(t, handler.Enabled())
+		assert.Equal(t, 24*time.Hour, handler.Interval())
+		time.Sleep(handler.Interval())
+		assert.True(t, handler.Enabled())
+	})
+}
 
 func TestSystemTaskListFiltersAndPaginationResponse(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

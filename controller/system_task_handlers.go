@@ -22,22 +22,39 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
-	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(newSystemTaskCleanupHandler())
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks
-// older than the configured retention.
-type systemTaskCleanupHandler struct{}
+// older than the configured retention. Keep the first history sweep out of
+// startup and the first relay health checks without delaying other handlers.
+type systemTaskCleanupHandler struct {
+	notBefore time.Time
+}
+
+func newSystemTaskCleanupHandler() systemTaskCleanupHandler {
+	return systemTaskCleanupHandler{notBefore: time.Now().Add(90 * time.Second)}
+}
 
 func (systemTaskCleanupHandler) Type() string { return model.SystemTaskTypeCleanup }
 
-func (systemTaskCleanupHandler) Enabled() bool { return true }
+func (h systemTaskCleanupHandler) Enabled() bool { return !time.Now().Before(h.notBefore) }
 
 func (systemTaskCleanupHandler) Interval() time.Duration { return 24 * time.Hour }
 
 func (systemTaskCleanupHandler) NewPayload() any { return nil }
 
-func (systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+func (h systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	// An already pending row can be claimed independently of Enabled. Only
+	// its own dispatch goroutine waits, under the normal lease heartbeat.
+	if remaining := time.Until(h.notBefore); remaining > 0 {
+		select {
+		case <-ctx.Done():
+			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, ctx.Err())
+			return
+		case <-time.After(remaining):
+		}
+	}
 	days := max(operation_setting.GetSystemTaskSetting().RetentionDays, 1)
 	deleted, err := model.DeleteFinishedSystemTasks(ctx, common.GetTimestamp()-int64(days)*24*60*60)
 	status := model.SystemTaskStatusSucceeded
