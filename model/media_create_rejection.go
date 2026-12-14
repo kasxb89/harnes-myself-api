@@ -91,14 +91,11 @@ func validMediaCreateRejection(task *Task, proof *MediaCreateRejection) bool {
 	if task == nil || proof == nil || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
 		return false
 	}
-	plugin := task.PrivateData.Execution.TaskPlugin
 	hash := sha256.Sum256([]byte(proof.Body))
-	return proof.SchemaVersion == 1 && proof.TaskID == task.TaskID && proof.RequestID != "" && proof.RequestID == task.PrivateData.Execution.RequestID &&
-		proof.RouteDigest != "" && proof.RouteDigest == task.PrivateData.RouteDigest && proof.AccountIdentityDigest == mediaIdentityDigest(task.PrivateData.Key, MediaVideo) && plugin.Key == "blackrxai-video" && plugin.APIVersion == 1 && plugin.Version == "1.0.2" &&
-		proof.PluginVersion == plugin.Version && plugin.SourceHash == BlackrxCreateRejectionSourceHash && proof.PluginSourceHash == plugin.SourceHash && proof.PluginGeneration == plugin.Generation && proof.PluginGeneration > 0 && task.Platform == "blackrxai-video" &&
-		task.PrivateData.MediaKind == MediaVideo && task.PrivateData.MediaAdmissionID == task.TaskID && task.PrivateData.Key != "" && task.PrivateData.UpstreamTaskID == "" &&
-		proof.UpstreamModel == task.Properties.UpstreamModelName && proof.URL == "https://hi.blackrxai.com/v1/videos" && proof.Method == "POST" && proof.HTTPStatus == 404 &&
-		proof.BodySHA256 == hex.EncodeToString(hash[:]) && IsBlackrxModelMissingCreateBody([]byte(proof.Body), proof.UpstreamModel) &&
+	return MediaCreateRejectionReason(task, *proof) != "" && proof.TaskID == task.TaskID && proof.RequestID != "" && proof.RequestID == task.PrivateData.Execution.RequestID &&
+		proof.RouteDigest != "" && proof.RouteDigest == task.PrivateData.RouteDigest && proof.AccountIdentityDigest == mediaIdentityDigest(task.PrivateData.Key, task.PrivateData.MediaKind) &&
+		task.PrivateData.MediaAdmissionID == task.TaskID && task.PrivateData.Key != "" && task.PrivateData.UpstreamTaskID == "" &&
+		proof.UpstreamModel == task.Properties.UpstreamModelName && proof.BodySHA256 == hex.EncodeToString(hash[:]) &&
 		proof.OriginalQuota >= 0 && proof.OriginalQuota <= common.MaxWalletQuota && proof.FundingReserved >= 0 && proof.FundingReserved <= common.MaxWalletQuota &&
 		proof.TokenReserved >= 0 && proof.TokenReserved <= common.MaxWalletQuota && proof.SubscriptionExtra >= 0 && proof.SubscriptionExtra <= common.MaxWalletQuota &&
 		proof.FundingSource == task.PrivateData.BillingSource && proof.TokenID == task.PrivateData.TokenId && proof.SubscriptionID == task.PrivateData.SubscriptionId &&
@@ -112,7 +109,7 @@ func SaveMediaCreateRejection(ctx context.Context, task *Task, proof MediaCreate
 	if task == nil {
 		return ErrMediaAdmissionUnavailable
 	}
-	proof.AccountIdentityDigest = mediaIdentityDigest(task.PrivateData.Key, MediaVideo)
+	proof.AccountIdentityDigest = mediaIdentityDigest(task.PrivateData.Key, task.PrivateData.MediaKind)
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := lockMediaPolicy(tx); err != nil {
 			return err
@@ -122,7 +119,7 @@ func SaveMediaCreateRejection(ctx context.Context, task *Task, proof MediaCreate
 			return err
 		}
 		var pool MediaPool
-		if err := tx.Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, MediaVideo, mediaIdentityDigest(task.PrivateData.Key, MediaVideo)).First(&pool).Error; err != nil {
+		if err := tx.Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, task.PrivateData.MediaKind, mediaIdentityDigest(task.PrivateData.Key, task.PrivateData.MediaKind)).First(&pool).Error; err != nil {
 			return ErrMediaAdmissionUnavailable
 		}
 		var persisted Task
@@ -180,7 +177,7 @@ func RefundMediaCreateRejection(ctx context.Context, task *Task) error {
 			return err
 		}
 		var pool MediaPool
-		if err := tx.Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, MediaVideo, mediaIdentityDigest(task.PrivateData.Key, MediaVideo)).First(&pool).Error; err != nil {
+		if err := tx.Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, task.PrivateData.MediaKind, mediaIdentityDigest(task.PrivateData.Key, task.PrivateData.MediaKind)).First(&pool).Error; err != nil {
 			return ErrMediaAdmissionUnavailable
 		}
 		var persisted Task
@@ -188,7 +185,7 @@ func RefundMediaCreateRejection(ctx context.Context, task *Task) error {
 			return err
 		}
 		var proof MediaCreateRejection
-		if !decodeMediaCreateRejection(admission.CreateRejection, &proof) || !validMediaCreateRejection(&persisted, &proof) || proof.SendingAt != admission.SendingAt || admission.SendingAt <= 0 || admission.ProviderTerminal {
+		if !decodeMediaCreateRejection(admission.CreateRejection, &proof) || !validMediaCreateRejection(&persisted, &proof) || pool.IdentityDigest != proof.AccountIdentityDigest || pool.MediaKind != persisted.PrivateData.MediaKind || proof.SendingAt != admission.SendingAt || admission.SendingAt <= 0 || admission.ProviderTerminal {
 			return ErrMediaAdmissionUnavailable
 		}
 		if admission.State == MediaReleased && admission.BillingState == "refunded" && persisted.Status == TaskStatusFailure && persisted.Quota == 0 {
@@ -247,7 +244,11 @@ func RefundMediaCreateRejection(ctx context.Context, task *Task) error {
 				return errors.New("original media token reservation is unconfirmed")
 			}
 		}
-		if err := tx.Model(&Task{}).Where("id = ?", persisted.ID).Updates(map[string]any{"status": TaskStatusFailure, "progress": "100%", "finish_time": time.Now().Unix(), "quota": 0, "fail_reason": "Upstream rejected video creation because the model is unavailable"}).Error; err != nil {
+		reason := "Upstream rejected video creation because the model is unavailable"
+		if proof.SchemaVersion == 2 {
+			reason = "The upstream service rejected creation. The reservation has been released."
+		}
+		if err := tx.Model(&Task{}).Where("id = ?", persisted.ID).Updates(map[string]any{"status": TaskStatusFailure, "progress": "100%", "finish_time": time.Now().Unix(), "quota": 0, "fail_reason": reason}).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&MediaAdmission{}).Where("id = ?", admission.ID).Updates(map[string]any{"billing_state": "refunded", "updated_at": time.Now().Unix()}).Error; err != nil {
@@ -265,30 +266,40 @@ func RefundMediaCreateRejection(ctx context.Context, task *Task) error {
 // MediaConfirmedCreateRejectionState is read-only and deliberately separate
 // from the historical not-sent proof, whose sending_at=0 invariant stays intact.
 func MediaConfirmedCreateRejectionState(ctx context.Context, task *Task) (bool, error) {
+	reason, err := MediaConfirmedCreateRejectionReason(ctx, task)
+	return reason != "", err
+}
+
+// MediaConfirmedCreateRejectionReason returns a public classification only
+// after the transaction is durable. A pending refund is never a receipt.
+func MediaConfirmedCreateRejectionReason(ctx context.Context, task *Task) (string, error) {
 	if task == nil || task.ID <= 0 || task.PrivateData.MediaAdmissionID == "" {
-		return false, nil
+		return "", nil
 	}
 	var admission MediaAdmission
 	err := DB.WithContext(ctx).Where("id = ? AND task_db_id = ? AND channel_id = ?", task.PrivateData.MediaAdmissionID, task.ID, task.ChannelId).First(&admission).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if strings.TrimSpace(admission.CreateRejection) == "" {
-		return false, nil
+		return "", nil
 	}
 	var pool MediaPool
-	if err := DB.WithContext(ctx).Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, MediaVideo, mediaIdentityDigest(task.PrivateData.Key, MediaVideo)).First(&pool).Error; err != nil {
-		return false, nil
+	if err := DB.WithContext(ctx).Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, task.PrivateData.MediaKind, mediaIdentityDigest(task.PrivateData.Key, task.PrivateData.MediaKind)).First(&pool).Error; err != nil {
+		return "", nil
 	}
 	var persisted Task
 	if err := DB.WithContext(ctx).Where("id = ? AND task_id = ? AND user_id = ?", task.ID, task.TaskID, task.UserId).First(&persisted).Error; err != nil {
-		return false, err
+		return "", err
 	}
 	var proof MediaCreateRejection
-	return decodeMediaCreateRejection(admission.CreateRejection, &proof) && validMediaCreateRejection(&persisted, &proof) && admission.SendingAt > 0 && proof.SendingAt == admission.SendingAt && !admission.ProviderTerminal && admission.State == MediaReleased && admission.BillingState == "refunded" && persisted.Status == TaskStatusFailure && persisted.Quota == 0, nil
+	if decodeMediaCreateRejection(admission.CreateRejection, &proof) && validMediaCreateRejection(&persisted, &proof) && pool.IdentityDigest == proof.AccountIdentityDigest && pool.MediaKind == persisted.PrivateData.MediaKind && admission.SendingAt > 0 && proof.SendingAt == admission.SendingAt && !admission.ProviderTerminal && admission.State == MediaReleased && admission.BillingState == "refunded" && persisted.Status == TaskStatusFailure && persisted.Quota == 0 {
+		return MediaCreateRejectionReason(&persisted, proof), nil
+	}
+	return "", nil
 }
 
 func decodeMediaCreateRejection(encoded string, proof *MediaCreateRejection) bool {

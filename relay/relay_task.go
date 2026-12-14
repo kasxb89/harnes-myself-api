@@ -616,9 +616,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (_ *TaskSubmit
 			return nil, rejected
 		}
 		if readErr == nil && service.ClassifyMediaCreateRejection(c, info, resp, responseBody) {
-			rejected := service.TaskErrorWrapperLocal(errors.New("Upstream rejected video creation because the model is unavailable"), service.MediaRejectedCode, http.StatusBadRequest)
-			rejected.NoRetry = true
-			return nil, rejected
+			return nil, service.MediaSubmissionFromContext(c).CreateRejectionError()
 		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 	}

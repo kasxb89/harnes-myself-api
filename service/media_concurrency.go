@@ -36,8 +36,7 @@ type MediaSubmission struct {
 	BillingUncertain    bool
 	Unknown             bool
 	SlotReleased        bool
-	Rejected            bool
-	RejectionBody       []byte
+	rejection           *model.MediaCreateRejection
 	RefundConfirmed     bool
 	NotSubmittedReceipt *MediaSubmissionReceipt
 }
@@ -329,11 +328,15 @@ func RecordMediaAttemptFailure(c *gin.Context, info *relaycommon.RelayInfo, chan
 	safe.Data = nil
 	recording := c.Copy()
 	recording.Set("auto_ban", false)
+	reason := MediaUnknownCode
 	if submission := MediaSubmissionFromContext(c); submission != nil && submission.Task != nil {
 		recording.Set("task_id", submission.Task.TaskID)
+		if submission.rejection != nil && safe.Code == MediaRejectedCode {
+			reason = MediaRejectedCode
+		}
 	}
 	apiErr := types.NewOpenAIError(safe.Error, types.ErrorCode(safe.Code), safe.StatusCode)
-	RecordPolicyFailure(recording, channelID, apiErr, PolicyDecision{Action: "stop", Reason: MediaUnknownCode, Source: "system"})
+	RecordPolicyFailure(recording, channelID, apiErr, PolicyDecision{Action: "stop", Reason: reason, Source: "system"})
 	RecordRelayError(recording, apiErr, info)
 	return &safe
 }
@@ -376,14 +379,18 @@ func ProjectMediaTaskSubmission(ctx context.Context, task *model.Task) (*MediaSu
 		receipt.Recovery.Method, receipt.Recovery.Path = http.MethodGet, "/v1/tasks/"+task.TaskID
 		return receipt, false, nil
 	}
-	rejected, rejectionErr := model.MediaConfirmedCreateRejectionState(ctx, task)
+	reason, rejectionErr := model.MediaConfirmedCreateRejectionReason(ctx, task)
 	if rejectionErr != nil {
 		return nil, false, rejectionErr
 	}
-	if rejected {
+	if reason != "" {
 		// This request crossed the durable send fence and received a verified
 		// refusal. It must never masquerade as the older not-sent proof.
-		receipt := &MediaSubmissionReceipt{H3SubmissionReceipt: H3SubmissionReceipt{ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: MediaRejectedCode, SubmissionState: "not_submitted", BillingState: "refunded", UpstreamSubmitted: true, Resubmittable: true, RefundConfirmed: true}, SchemaVersion: 1, Model: task.Properties.OriginModelName, MediaKind: task.PrivateData.MediaKind, RejectionReason: "upstream_model_not_available", ProviderResponseReceived: true}
+		receipt := &MediaSubmissionReceipt{H3SubmissionReceipt: H3SubmissionReceipt{
+			ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: MediaRejectedCode,
+			SubmissionState: "not_submitted", BillingState: "refunded", UpstreamSubmitted: true,
+			Resubmittable: reason == "upstream_model_not_available", RefundConfirmed: true,
+		}, SchemaVersion: 1, Model: task.Properties.OriginModelName, MediaKind: task.PrivateData.MediaKind, RejectionReason: reason, ProviderResponseReceived: true}
 		receipt.Recovery.Method, receipt.Recovery.Path = http.MethodGet, "/v1/tasks/"+task.TaskID
 		return receipt, false, nil
 	}
@@ -455,48 +462,99 @@ func mediaSubmissionRouteDigest(c *gin.Context, info *relaycommon.RelayInfo) str
 	return model.MediaTaskPluginRouteDigest(info.ChannelMeta, pinned.Plugin.Meta)
 }
 
-// ClassifyMediaCreateRejection examines only the response to this request's
-// original vendor POST. A GET 404 and plugin-authored receipt never reach it.
-func ClassifyMediaCreateRejection(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, body []byte) bool {
-	submission := MediaSubmissionFromContext(c)
-	if submission == nil || !submission.MayHaveSent || submission.Task == nil || info == nil || info.ChannelMeta == nil || resp == nil || resp.StatusCode != http.StatusNotFound || resp.Request == nil || resp.Request.URL == nil {
-		return false
-	}
-	if info.ApiKey != submission.Task.PrivateData.Key {
-		return false
-	}
-	authorization := resp.Request.Header.Values("Authorization")
-	if len(authorization) != 1 || authorization[0] != "Bearer "+submission.Task.PrivateData.Key {
-		return false
-	}
-	contentType, _, contentErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if contentErr != nil || contentType != "application/json" {
-		return false
-	}
-	for name, values := range resp.Header {
-		normalized := strings.ToLower(strings.ReplaceAll(name, "-", ""))
-		if normalized == "location" || normalized == "operationlocation" || normalized == "xtaskid" || normalized == "xjobid" || normalized == "xgenerationid" {
+func hasMediaReceiptHeader(headers http.Header) bool {
+	for name, values := range headers {
+		normalized := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(name, "-", ""), "_", ""))
+		switch normalized {
+		case "location", "operationlocation", "contentlocation", "xoperationlocation",
+			"taskid", "xtaskid", "xnewapitaskid", "xupstreamtaskid", "xprovidertaskid",
+			"jobid", "xjobid", "generationid", "xgenerationid", "operationid", "xoperationid",
+			"receipt", "xreceipt", "xsubmissionreceipt", "xmediasubmissionreceipt":
 			for _, value := range values {
 				if strings.TrimSpace(value) != "" {
-					return false
+					return true
 				}
 			}
 		}
 	}
-	value, _ := c.Get(jsplugin.ContextKeyPinnedPlugin)
-	pinned, _ := value.(jsplugin.PinnedPlugin)
-	if pinned.Plugin == nil || pinned.Generation == nil || pinned.Plugin.Meta.Key != "blackrxai-video" || pinned.Plugin.Meta.Version != "1.0.2" || pinned.Plugin.Meta.APIVersion != 1 || pinned.Plugin.SourceHash != model.BlackrxCreateRejectionSourceHash ||
-		info.ChannelBaseUrl != "https://hi.blackrxai.com" || info.ChannelSetting.TLSInsecureSkipVerify || info.ChannelType != constant.ChannelTypeTaskPlugin ||
-		resp.Request.Method != http.MethodPost || resp.Request.URL.String() != "https://hi.blackrxai.com/v1/videos" ||
-		submission.Task.PrivateData.Execution == nil || submission.Task.PrivateData.Execution.TaskPlugin == nil ||
-		submission.Task.PrivateData.Execution.TaskPlugin.Generation != pinned.Generation.Number ||
-		submission.Task.PrivateData.RouteDigest != model.MediaTaskPluginRouteDigest(info.ChannelMeta, pinned.Plugin.Meta) ||
-		!model.IsBlackrxModelMissingCreateBody(body, info.UpstreamModelName) {
+	return false
+}
+
+// ClassifyMediaCreateRejection examines only a complete response to this
+// task's original supplier POST. A redirected request, a GET, or any sign of
+// an accepted submission must keep the original send fence intact.
+func ClassifyMediaCreateRejection(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, body []byte) bool {
+	submission := MediaSubmissionFromContext(c)
+	if submission == nil || !submission.MayHaveSent || submission.Task == nil || submission.Unknown ||
+		submission.BillingUncertain || submission.SlotReleased || submission.rejection != nil ||
+		info == nil || info.ChannelMeta == nil || resp == nil || resp.Request == nil || resp.Request.URL == nil ||
+		resp.StatusCode/100 != 4 || len(body) == 0 || len(body) > 4096 {
 		return false
 	}
-	submission.Rejected = true
-	submission.RejectionBody = append([]byte(nil), body...)
+	task, req := submission.Task, resp.Request
+	if task.Status != model.TaskStatusUnknown || task.PrivateData.UpstreamTaskID != "" || task.PrivateData.ResultURL != "" ||
+		len(task.Data) != 0 || len(task.PrivateData.PluginState) != 0 || task.PrivateData.ResultDiscarded ||
+		task.TaskID == "" || task.PrivateData.MediaAdmissionID != task.TaskID || task.PrivateData.MediaKind != submission.MediaKind ||
+		task.UserId != info.UserId || task.ChannelId != info.ChannelId || task.Properties.UpstreamModelName != info.UpstreamModelName ||
+		task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil ||
+		info.ApiKey == "" || info.ApiKey != task.PrivateData.Key {
+		return false
+	}
+	if info.ChannelSetting.TLSInsecureSkipVerify || info.ChannelType != constant.ChannelTypeTaskPlugin ||
+		req.Method != http.MethodPost || req.Response != nil || req.URL.Scheme != "https" || req.URL.User != nil ||
+		req.Host != "" && req.Host != req.URL.Host || info.ChannelBaseUrl != "https://"+req.URL.Host ||
+		hasMediaReceiptHeader(resp.Header) || hasMediaReceiptHeader(resp.Trailer) {
+		return false
+	}
+	authorization := req.Header.Values("Authorization")
+	if len(authorization) != 1 || authorization[0] != "Bearer "+task.PrivateData.Key {
+		return false
+	}
+	contentType, _, contentErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if contentErr != nil || contentType != "application/json" || len(resp.Header.Values("Content-Type")) != 1 {
+		return false
+	}
+	value, _ := c.Get(jsplugin.ContextKeyPinnedPlugin)
+	pinned, _ := value.(jsplugin.PinnedPlugin)
+	execution := task.PrivateData.Execution
+	plugin := execution.TaskPlugin
+	if pinned.Plugin == nil || pinned.Generation == nil || plugin.Generation == 0 || plugin.Generation != pinned.Generation.Number ||
+		plugin.Key != pinned.Plugin.Meta.Key || plugin.Version != pinned.Plugin.Meta.Version ||
+		plugin.APIVersion != pinned.Plugin.Meta.APIVersion || plugin.SourceHash != pinned.Plugin.SourceHash ||
+		execution.RequestID == "" || execution.RequestID != c.GetString(common.RequestIdKey) ||
+		task.PrivateData.RouteDigest == "" || task.PrivateData.RouteDigest != model.MediaTaskPluginRouteDigest(info.ChannelMeta, pinned.Plugin.Meta) {
+		return false
+	}
+	hash := sha256.Sum256(body)
+	proof := model.MediaCreateRejection{
+		SchemaVersion: 2, TaskID: task.TaskID, RequestID: execution.RequestID, RouteDigest: task.PrivateData.RouteDigest,
+		PluginVersion: plugin.Version, PluginSourceHash: plugin.SourceHash, PluginGeneration: plugin.Generation,
+		UpstreamModel: info.UpstreamModelName, URL: req.URL.String(), Method: req.Method, HTTPStatus: resp.StatusCode,
+		Body: string(body), BodySHA256: hex.EncodeToString(hash[:]),
+	}
+	if plugin.Key == "blackrxai-video" {
+		proof.SchemaVersion = 1
+	}
+	if model.MediaCreateRejectionReason(task, proof) == "" {
+		return false
+	}
+	submission.rejection = &proof
 	return true
+}
+
+// CreateRejectionError exposes no supplier diagnostics or financial outcome.
+// Refund confirmation is projected separately from the committed ledger.
+func (submission *MediaSubmission) CreateRejectionError() *dto.TaskError {
+	if submission == nil || submission.rejection == nil {
+		return nil
+	}
+	message := "Upstream rejected media creation before accepting the task"
+	if submission.rejection.SchemaVersion == 1 {
+		message = "Upstream rejected video creation because the model is unavailable"
+	}
+	rejected := TaskErrorWrapperLocal(errors.New(message), MediaRejectedCode, http.StatusBadRequest)
+	rejected.NoRetry = true
+	return rejected
 }
 
 // ResolveMediaCreateRejection uses the exact original BillingSession. Funds,
@@ -504,22 +562,23 @@ func ClassifyMediaCreateRejection(c *gin.Context, info *relaycommon.RelayInfo, r
 // recovery is left pending; it never falls back to the ordinary Refund path.
 func ResolveMediaCreateRejection(c *gin.Context, info *relaycommon.RelayInfo) error {
 	submission := MediaSubmissionFromContext(c)
-	if submission == nil || !submission.Rejected || info == nil {
+	if submission == nil || submission.rejection == nil || submission.Task == nil || submission.Unknown || info == nil {
 		return model.ErrMediaAdmissionUnavailable
 	}
 	session, ok := info.Billing.(*BillingSession)
-	if !ok {
+	if !ok || session == nil {
 		return model.ErrMediaAdmissionUnavailable
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if session.settled || session.fundingSettled || session.relayInfo != info || submission.Task.PrivateData.Execution == nil || submission.Task.PrivateData.Execution.TaskPlugin == nil {
+	if session.refunded || session.settled || session.fundingSettled || session.funding == nil || session.relayInfo != info {
 		return model.ErrMediaAdmissionUnavailable
 	}
 	task := submission.Task
-	plugin := task.PrivateData.Execution.TaskPlugin
-	hash := sha256.Sum256(submission.RejectionBody)
-	proof := model.MediaCreateRejection{SchemaVersion: 1, TaskID: task.TaskID, RequestID: task.PrivateData.Execution.RequestID, RouteDigest: task.PrivateData.RouteDigest, PluginVersion: plugin.Version, PluginSourceHash: plugin.SourceHash, PluginGeneration: plugin.Generation, UpstreamModel: info.UpstreamModelName, URL: "https://hi.blackrxai.com/v1/videos", Method: http.MethodPost, HTTPStatus: http.StatusNotFound, Body: string(submission.RejectionBody), BodySHA256: hex.EncodeToString(hash[:]), OriginalQuota: task.Quota, FundingSource: session.funding.Source(), TokenID: task.PrivateData.TokenId, TokenReserved: session.tokenConsumed, SubscriptionID: task.PrivateData.SubscriptionId, SubscriptionExtra: session.extraReserved}
+	proof := *submission.rejection
+	proof.OriginalQuota, proof.FundingSource = task.Quota, session.funding.Source()
+	proof.TokenID, proof.TokenReserved = task.PrivateData.TokenId, session.tokenConsumed
+	proof.SubscriptionID, proof.SubscriptionExtra = task.PrivateData.SubscriptionId, session.extraReserved
 	switch funding := session.funding.(type) {
 	case *WalletFunding:
 		if funding.userId != task.UserId || funding.purpose != "relay" || funding.requestId != task.PrivateData.FundingRequestId || funding.tokenID != task.PrivateData.TokenId {
@@ -556,7 +615,8 @@ func ResolveMediaCreateRejection(c *gin.Context, info *relaycommon.RelayInfo) er
 	if err != nil {
 		return err
 	}
-	if receipt == nil {
+	if receipt == nil || !receipt.RefundConfirmed || receipt.SubmissionCode != MediaRejectedCode ||
+		receipt.RejectionReason != model.MediaCreateRejectionReason(task, proof) {
 		return model.ErrMediaAdmissionUnavailable
 	}
 	*task = persisted

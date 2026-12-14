@@ -676,6 +676,11 @@ type mediaNativeFixture struct {
 
 func newMediaNativeFixture(t *testing.T) *mediaNativeFixture {
 	t.Helper()
+	return newMediaNativeFixtureWithImageSource(t, nil)
+}
+
+func newMediaNativeFixtureWithImageSource(t *testing.T, imageSource []byte) *mediaNativeFixture {
+	t.Helper()
 	base := newH3RouterFixture(t, 0)
 	require.NoError(t, base.db.Migrator().DropTable(&model.MediaAdmission{}, &model.MediaPool{}))
 	require.NoError(t, model.MigrateMediaAdmission(base.db))
@@ -683,8 +688,12 @@ func newMediaNativeFixture(t *testing.T) *mediaNativeFixture {
 	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(previousConfig)) })
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: `{"blackrxai-video::bt-seedance-2.0":"u(\"seconds\") * 0.02","toapis-image::yunshu-internal-gpt-image-2":"u(\"image_count\") * 0.02"}`}))
 	for index, pluginKey := range []string{"blackrxai-video", "toapis-image"} {
-		source, err := os.ReadFile("../deploy/instance/" + pluginKey + "-plugin.js")
-		require.NoError(t, err)
+		source := imageSource
+		if pluginKey != "toapis-image" || source == nil {
+			var err error
+			source, err = os.ReadFile("../deploy/instance/" + pluginKey + "-plugin.js")
+			require.NoError(t, err)
+		}
 		plugin, err := jsplugin.DefaultRegistry.Register(string(source), jsplugin.Options{})
 		require.NoError(t, err)
 		t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
@@ -1407,12 +1416,113 @@ func TestMediaCreateRejectionExactResponseRefundAndRecovery(t *testing.T) {
 	}
 }
 
+func toAPIs122Source(t *testing.T) []byte {
+	t.Helper()
+	path := os.Getenv("TEST_TOAPIS_IMAGE_122_SOURCE")
+	if path == "" {
+		t.Skip("set TEST_TOAPIS_IMAGE_122_SOURCE to the reviewed ToAPIs 1.2.2 source")
+	}
+	source, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, model.ToAPIsImageRejectionSourceHash, fmt.Sprintf("%x", sha256.Sum256(source)))
+	return source
+}
+
+func TestMediaCreateRejectionToAPIs(t *testing.T) {
+	// The deployed 1.2.2 is a separate reviewed plugin, not the repository's
+	// earlier 1.2.1. A changed source may not inherit the newer refund rule.
+	for _, tc := range []struct {
+		name     string
+		approved bool
+	}{{"unapproved-source", false}, {"approved-source", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source []byte
+			if tc.approved {
+				source = toAPIs122Source(t)
+			}
+			f := newMediaNativeFixtureWithImageSource(t, source)
+			f.postStatus = http.StatusForbidden
+			f.postBody = `{"code":"quota_not_enough","message":"账户余额不足. 请充值后重试.","data":null}`
+			wallet, token := f.balance(t)
+			post := f.request(t, http.MethodPost, "/toapis/v1/images/generations", `{"model":"yunshu-internal-gpt-image-2","prompt":"offline creation refusal","resolution":"1k","n":1}`)
+			id := post.Header().Get("X-New-Api-Task-Id")
+			require.NotEmpty(t, id, post.Body.String())
+			task := f.task(t, id)
+			var admission model.MediaAdmission
+			require.NoError(t, f.db.First(&admission, "id = ?", id).Error)
+			assert.Positive(t, admission.SendingAt)
+			assert.Empty(t, task.PrivateData.UpstreamTaskID)
+			if tc.approved {
+				require.Equal(t, 400, post.Code, post.Body.String())
+				assert.Equal(t, model.MediaReleased, admission.State)
+				assert.Equal(t, "refunded", admission.BillingState)
+				assert.Equal(t, model.TaskStatus(model.TaskStatusFailure), task.Status)
+				assert.Zero(t, task.Quota)
+				require.NoError(t, model.RefundMediaCreateRejection(t.Context(), task))
+				require.NoError(t, model.RefundMediaCreateRejection(t.Context(), task))
+			} else {
+				require.Equal(t, 202, post.Code, post.Body.String())
+				assert.Equal(t, model.MediaUnknown, admission.State)
+				assert.Empty(t, admission.CreateRejection)
+				assert.Error(t, model.RefundMediaCreateRejection(t.Context(), task))
+			}
+			get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "")
+			require.Equal(t, 200, get.Code, get.Body.String())
+			for _, response := range []*httptest.ResponseRecorder{post, get} {
+				assert.NotContains(t, response.Body.String(), "充值")
+				var wire struct {
+					Receipt *service.MediaSubmissionReceipt `json:"media_submission_receipt"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &wire))
+				if tc.approved {
+					require.NotNil(t, wire.Receipt)
+					assert.Equal(t, id, wire.Receipt.TaskID)
+					assert.Equal(t, "upstream_create_rejected", wire.Receipt.RejectionReason)
+					assert.True(t, wire.Receipt.RefundConfirmed)
+					assert.True(t, wire.Receipt.UpstreamSubmitted)
+					assert.True(t, wire.Receipt.ProviderResponseReceived)
+					assert.False(t, wire.Receipt.Retryable)
+					assert.False(t, wire.Receipt.Resubmittable)
+				} else {
+					assert.Nil(t, wire.Receipt)
+				}
+			}
+			var events int64
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("user_id = ? AND request_id = ?", task.UserId, task.PrivateData.FundingRequestId).Count(&events).Error)
+			afterWallet, afterToken := f.balance(t)
+			if tc.approved {
+				assert.EqualValues(t, 2, events, "only the reserve and a single reversal")
+				assert.Equal(t, wallet, afterWallet)
+				assert.Equal(t, token, afterToken)
+			} else {
+				assert.EqualValues(t, 1, events, "unverified source retains the reservation")
+				assert.Less(t, afterWallet, wallet)
+				assert.Less(t, afterToken, token)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			assert.Equal(t, 1, f.posts)
+			assert.Zero(t, f.gets)
+		})
+	}
+}
+
 func TestMediaCreateRejectionRefundFailureIsAtomicAndRecoverable(t *testing.T) {
-	for _, failure := range []string{"proof_write", "token_refund", "subscription_refund"} {
+	for _, failure := range []string{"proof_write", "token_refund", "subscription_refund", "image_token_refund"} {
 		t.Run(failure, func(t *testing.T) {
-			f := newMediaNativeFixture(t)
+			var source []byte
+			if failure == "image_token_refund" {
+				source = toAPIs122Source(t)
+			}
+			f := newMediaNativeFixtureWithImageSource(t, source)
+			path, payload := "/v1/videos", `{"model":"bt-seedance-2.0","prompt":"free atomic refund fixture","seconds":10,"size":"1792x1024"}`
 			f.postStatus = 404
 			f.postBody = `{"error":{"message":"模型不存在：bt-seedance-2.0","type":"invalid_request_error"}}`
+			if failure == "image_token_refund" {
+				path, payload = "/toapis/v1/images/generations", `{"model":"yunshu-internal-gpt-image-2","prompt":"offline creation refusal","resolution":"1k","n":1}`
+				f.postStatus = http.StatusForbidden
+				f.postBody = `{"code":"quota_not_enough","message":"账户余额不足. 请充值后重试.","data":null}`
+			}
 			if failure == "subscription_refund" {
 				require.NoError(t, f.db.Model(&model.User{}).Where("id = ?", 791).Update("setting", `{"billing_preference":"subscription_only"}`).Error)
 				plan := model.SubscriptionPlan{Id: 791, Title: "local rejection test", TotalAmount: 100000000, QuotaResetPeriod: "never"}
@@ -1427,12 +1537,12 @@ func TestMediaCreateRejectionRefundFailureIsAtomicAndRecoverable(t *testing.T) {
 				if !ok {
 					return
 				}
-				fail := failure == "proof_write" && tx.Statement.Table == "media_admissions" && values["create_rejection"] != nil || failure == "token_refund" && tx.Statement.Table == "tokens" && values["remain_quota"] != nil && values["accessed_time"] == nil || failure == "subscription_refund" && tx.Statement.Table == "subscription_pre_consume_records" && values["status"] == "refunded"
+				fail := failure == "proof_write" && tx.Statement.Table == "media_admissions" && values["create_rejection"] != nil || (failure == "token_refund" || failure == "image_token_refund") && tx.Statement.Table == "tokens" && values["remain_quota"] != nil && values["accessed_time"] == nil || failure == "subscription_refund" && tx.Statement.Table == "subscription_pre_consume_records" && values["status"] == "refunded"
 				if fail {
 					tx.AddError(fmt.Errorf("synthetic %s failure", failure))
 				}
 			}))
-			response := f.request(t, http.MethodPost, "/v1/videos", `{"model":"bt-seedance-2.0","prompt":"free atomic refund fixture","seconds":10,"size":"1792x1024"}`)
+			response := f.request(t, http.MethodPost, path, payload)
 			require.NoError(t, f.db.Callback().Update().Remove(callback))
 			require.Equal(t, 202, response.Code, response.Body.String())
 			var wire struct {
@@ -1476,6 +1586,11 @@ func TestMediaCreateRejectionRefundFailureIsAtomicAndRecoverable(t *testing.T) {
 					require.NoError(t, err)
 				}
 				require.NoError(t, model.RefundMediaCreateRejection(context.Background(), task))
+				if failure == "image_token_refund" {
+					var events int64
+					require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("user_id = ? AND request_id = ?", task.UserId, task.PrivateData.FundingRequestId).Count(&events).Error)
+					assert.EqualValues(t, 2, events, "one reserve and one refund after rollback and concurrent retry")
+				}
 				wallet, token = f.balance(t)
 				assert.Equal(t, beforeWallet, wallet)
 				assert.Equal(t, beforeToken, token)

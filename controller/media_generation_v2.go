@@ -499,10 +499,24 @@ func mediaV2QuoteForClient(c *gin.Context, q *model.MediaGenerationQuote) (servi
 }
 func projectMediaV2TaskForClient(c *gin.Context, t *model.Task, q *model.MediaGenerationQuote) (map[string]any, error) {
 	p, err := projectMediaV2Task(t, q)
-	if err == nil && q.Kind == "image" && !service.MediaGenerationFullBatchClientSupported(c) {
+	if err != nil {
+		return nil, err
+	}
+	if q.Kind == "image" && !service.MediaGenerationFullBatchClientSupported(c) {
 		delete(p, "batch")
 	}
-	return p, err
+	// Only a terminal failed original operation without a provider ID can
+	// have this proof. A zero task quota alone never proves a refund.
+	if t.Status == model.TaskStatusFailure && p["status"] == "failed" && p["is_final"] == true && t.Quota == 0 &&
+		t.PrivateData.MediaAdmissionID != "" && t.PrivateData.MediaAdmissionID == t.TaskID &&
+		t.PrivateData.UpstreamTaskID == "" && t.PrivateData.SubmissionErrorCode == "" &&
+		q.TaskID == t.TaskID && q.TaskDBID == t.ID && q.UserID == t.UserId && q.TokenID == t.PrivateData.TokenId {
+		reason, proofErr := model.MediaConfirmedCreateRejectionReason(c.Request.Context(), t)
+		if proofErr == nil && reason != "" {
+			p["failure"] = map[string]any{"code": service.MediaRejectedCode, "message": "上游已明确拒绝受理，退款已确认。原任务已保留，不会自动重新生成。"}
+		}
+	}
+	return p, nil
 }
 func projectMediaV2Task(t *model.Task, q *model.MediaGenerationQuote) (map[string]any, error) {
 	kind := q.Kind

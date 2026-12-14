@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -76,6 +77,95 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+func TestMediaRefusalRequiresOriginalAuthenticatedPost(t *testing.T) {
+	const quota = `{"code":"quota_not_enough","message":"账户余额不足. 请充值后重试.","data":null}`
+	const funds = `{"error":{"code":"insufficient_funds","message":"wallet balance insufficient for video seedance-2-0 (本次需预留约 ⚡1.20)","type":"insufficient_funds","param":null}}`
+	const unavailable = `{"error":{"code":"pinned_channel_unavailable","type":"pinned_channel_unavailable","message":"指定渠道已下架或不适用当前模型 seedance-2-0, 本次未生成未扣费, 请重新选择渠道"}}`
+	for _, tc := range []struct {
+		name, key, version, hash, kind, endpoint string
+		status                                   int
+		body                                     string
+	}{
+		{"image", "toapis-image", "1.2.2", model.ToAPIsImageRejectionSourceHash, model.MediaImage, "https://toapis.cn/v1/images/generations", 403, quota},
+		{"invoke", "ycapi", "1.0.5", model.YCAPIRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/api/v1/model-runtime/invoke", 402, funds},
+		{"video", "ycapi", "1.0.5", model.YCAPIRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/v1/videos/generations", 422, unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, scenario := range []string{"exact", "redirect", "mixed-auth", "wrong-host", "insecure", "receipt", "trailer", "conflicting-type", "wrong-account", "changed-plugin", "wrong-request", "already-accepted", "unknown", "mixed-result", "no-response"} {
+				t.Run(scenario, func(t *testing.T) {
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/tasks", nil)
+					c.Set(common.RequestIdKey, "synthetic-operation")
+					pinned := jsplugin.PinnedPlugin{Generation: &jsplugin.RoutingGeneration{Number: 42}, Plugin: &jsplugin.LoadedPlugin{}}
+					pinned.Plugin.Meta = jsplugin.Meta{APIVersion: 1, Key: tc.key, Version: tc.version}
+					pinned.Plugin.SourceHash = tc.hash
+					c.Set(jsplugin.ContextKeyPinnedPlugin, pinned)
+					req, err := http.NewRequest(http.MethodPost, tc.endpoint, nil)
+					require.NoError(t, err)
+					req.Header.Set("Authorization", "Bearer synthetic-account")
+					info := &relaycommon.RelayInfo{UserId: 42, ChannelMeta: &relaycommon.ChannelMeta{
+						ChannelId: 9, ChannelType: constant.ChannelTypeTaskPlugin, ChannelBaseUrl: "https://" + req.URL.Host,
+						ApiKey: "synthetic-account", UpstreamModelName: "synthetic-model",
+					}}
+					task := model.InitTask(constant.TaskPlatform(tc.key), info)
+					task.Status = model.TaskStatusUnknown
+					task.PrivateData.MediaAdmissionID, task.PrivateData.MediaKind = task.TaskID, tc.kind
+					task.PrivateData.Key, task.PrivateData.Execution = info.ApiKey, TaskExecutionSnapshotFromContext(c)
+					task.PrivateData.RouteDigest = model.MediaTaskPluginRouteDigest(info.ChannelMeta, pinned.Plugin.Meta)
+					media := &MediaSubmission{Task: task, MayHaveSent: true, MediaKind: tc.kind}
+					c.Set(mediaSubmissionContextKey, media)
+					resp := &http.Response{StatusCode: tc.status, Request: req, Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}}}
+					switch scenario {
+					case "redirect":
+						req.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
+					case "mixed-auth":
+						req.Header.Add("Authorization", "Bearer unrelated")
+					case "wrong-host":
+						req.Host = "other.invalid"
+					case "insecure":
+						info.ChannelSetting.TLSInsecureSkipVerify = true
+					case "receipt":
+						resp.Header.Set("X-New-Api-Task-Id", "accepted")
+					case "trailer":
+						resp.Trailer = http.Header{"Operation-Location": {"/tasks/prior"}}
+					case "conflicting-type":
+						resp.Header.Add("Content-Type", "text/html")
+					case "wrong-account":
+						info.ApiKey = "different-account"
+					case "changed-plugin":
+						pinned.Plugin.SourceHash = "unverified"
+					case "wrong-request":
+						c.Set(common.RequestIdKey, "unrelated-operation")
+					case "already-accepted":
+						task.PrivateData.UpstreamTaskID = "prior-provider-id"
+					case "unknown":
+						media.Unknown = true
+					case "mixed-result":
+						task.PrivateData.ResultURL = "https://other.invalid/result"
+					case "no-response":
+						resp = nil
+					}
+					accepted := ClassifyMediaCreateRejection(c, info, resp, []byte(tc.body))
+					rejection := media.CreateRejectionError()
+					if scenario != "exact" {
+						assert.False(t, accepted)
+						assert.Nil(t, rejection)
+						return
+					}
+					require.True(t, accepted)
+					require.NotNil(t, rejection)
+					assert.Equal(t, MediaRejectedCode, rejection.Code)
+					assert.True(t, rejection.NoRetry)
+					assert.NotContains(t, rejection.Message, "video")
+					assert.NotContains(t, rejection.Message, "充值")
+					require.ErrorIs(t, ResolveMediaCreateRejection(c, info), model.ErrMediaAdmissionUnavailable)
+					assert.False(t, media.RefundConfirmed, "a refusal without the original billing session is not a refund")
+				})
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

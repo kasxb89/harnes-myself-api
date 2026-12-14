@@ -1048,7 +1048,10 @@ func executeTaskSubmissionWith(
 			continue
 		}
 		lastCatalogError = nil
-		if media := service.MediaSubmissionFromContext(c); media != nil && media.Rejected {
+		media := service.MediaSubmissionFromContext(c)
+		// An error code alone never proves a refusal. The resolver requires
+		// the original bound POST evidence and a committed refund receipt.
+		if media != nil && media.MayHaveSent && result == nil && taskErr != nil && taskErr.Code == service.MediaRejectedCode && taskErr.NoRetry {
 			diagnosticErr := service.RecordMediaAttemptFailure(c, relayInfo, channel.Id, taskErr)
 			diagnostics.attemptFailed(retryParam.GetRetry()+1, channel, diagnosticErr, false)
 			if err := service.ResolveMediaCreateRejection(c, relayInfo); err != nil {
@@ -1057,7 +1060,7 @@ func executeTaskSubmissionWith(
 			}
 			return nil, taskErr
 		}
-		if media := service.MediaSubmissionFromContext(c); media != nil && media.MayHaveSent && (taskErr != nil || result == nil) {
+		if media != nil && media.MayHaveSent && (taskErr != nil || result == nil) {
 			diagnosticErr := service.RecordMediaAttemptFailure(c, relayInfo, channel.Id, taskErr)
 			diagnostics.attemptFailed(retryParam.GetRetry()+1, channel, diagnosticErr, false)
 			service.PreserveMediaUnknown(media)
@@ -1504,7 +1507,7 @@ func respondMediaNotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, p
 	body := gin.H{"id": receipt.ID, "task_id": receipt.TaskID, "model": receipt.Model,
 		"media_kind": receipt.MediaKind,
 		"code":       taskErr.Code, "message": taskErr.Message, "data": nil,
-		"submission_state": receipt.SubmissionState, "retryable": false, "resubmittable": true,
+		"submission_state": receipt.SubmissionState, "retryable": receipt.Retryable, "resubmittable": receipt.Resubmittable,
 		"media_submission_receipt": receipt, "recovery": receipt.Recovery}
 	if protocol {
 		body["error"] = gin.H{"code": taskErr.Code, "type": "new_api_error", "message": taskErr.Message}

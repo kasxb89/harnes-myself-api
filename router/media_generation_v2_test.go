@@ -2164,6 +2164,16 @@ func TestMediaGenerationV2RejectedOriginalOperationsNeverChargeOrMultiplyTasks(t
 		t.Run(condition, func(t *testing.T) { testMediaGenerationV2RouterReferenceReceipt(t, "image", condition) })
 	}
 }
+
+func TestMediaGenerationV2ConfirmedCreateRefusal(t *testing.T) {
+	if os.Getenv("TEST_YCAPI_105_SOURCE") == "" {
+		t.Skip("set TEST_YCAPI_105_SOURCE to the reviewed, assembled YCAPI 1.0.5 source")
+	}
+	for _, condition := range []string{"provider-funds", "provider-lane"} {
+		t.Run(condition, func(t *testing.T) { testMediaGenerationV2RouterReferenceReceipt(t, "video", condition) })
+	}
+}
+
 func TestMediaGenerationV2QualifiedNativeBatchAccountingAndCompleteness(t *testing.T) {
 	for _, meter := range []string{"count", "seconds", "unmetered"} {
 		t.Run(meter, func(t *testing.T) { testMediaGenerationV2RouterReferenceReceipt(t, "video", "batch-"+meter) })
@@ -2172,6 +2182,7 @@ func TestMediaGenerationV2QualifiedNativeBatchAccountingAndCompleteness(t *testi
 
 func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition string) {
 	batch := strings.HasPrefix(condition, "batch-")
+	providerRefusal := condition == "provider-funds" || condition == "provider-lane"
 	rejected := condition == "capacity" || condition == "balance"
 	var batchPoll atomic.Int64
 	var batchPartial, batchUnknown, batchContradictory, batchExcess, batchMaxQuote, batchLegacySingleQuote map[string]any
@@ -2199,6 +2210,16 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 	t.Setenv("MEDIA_ASSET_STORAGE_DIR", t.TempDir())
 	source, err := plugins.Source("ycapi")
 	require.NoError(t, err)
+	if providerRefusal {
+		data, err := os.ReadFile(os.Getenv("TEST_YCAPI_105_SOURCE"))
+		require.NoError(t, err)
+		require.Equal(t, model.YCAPIRejectionSourceHash, fmt.Sprintf("%x", sha256.Sum256(data)))
+		source = string(data)
+		// Match main.go: original request identity is mandatory for a refund.
+		f.engine = gin.New()
+		f.engine.Use(middleware.RequestId())
+		SetRouter(f.engine, WebAssets{})
+	}
 	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
@@ -2317,7 +2338,7 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 	require.NoError(t, gif.Encode(&outputGIF, image.NewPaletted(image.Rect(0, 0, 32, 24), color.Palette{color.Black, color.White}), nil))
 	mediaBytes := map[string][]byte{"/main.png": outputPNG.Bytes(), "/motion.gif": outputGIF.Bytes(), "/layer.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="blue"/></svg>`)}
 	mimeTypes := map[string]string{"/main.png": "image/png", "/motion.gif": "image/gif", "/layer.svg": "image/svg+xml"}
-	if kind == "video" {
+	if kind == "video" && !providerRefusal {
 		path := filepath.Join(t.TempDir(), "result.mp4")
 		require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=48x32:r=24:d=0.5", "-c:v", "mpeg4", "-f", "mp4", "-y", path).Run())
 		data, e := os.ReadFile(path)
@@ -2403,6 +2424,14 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 			}
 			require.Contains(t, fmt.Sprint(params[referenceField]), referenceSHA)
 			body = fmt.Sprintf(`{"task_id":"v2_original_provider_task","status":"pending","is_final":false,"model":{"public_model":%q}}`, contract.UpstreamPublicID)
+			switch condition {
+			case "provider-funds":
+				status = http.StatusPaymentRequired
+				body = `{"error":{"code":"insufficient_funds","message":"wallet balance insufficient for video seedance-2-5 (本次需预留约 ⚡1.20)","type":"insufficient_funds","param":null}}`
+			case "provider-lane":
+				status = http.StatusUnprocessableEntity
+				body = `{"error":{"code":"pinned_channel_unavailable","type":"pinned_channel_unavailable","reason":"graylisted","transient":true,"message":"指定渠道已下架或不适用当前模型 seedance-2-5, 本次未生成未扣费, 请重新选择渠道"}}`
+			}
 		case "/v1/tasks/v2_original_provider_task":
 			if batch && batchPoll.Load() < 0 {
 				status = http.StatusServiceUnavailable
@@ -2659,6 +2688,43 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 	task := result["data"].(map[string]any)["task"].(map[string]any)
 	require.NotEmpty(t, task["id"])
 	require.Equal(t, task["id"], envelopes[0]["client_request_id"])
+	if providerRefusal {
+		id := task["id"].(string)
+		path := "/v1/media-v2/tasks/" + id
+		for _, reply := range []*httptest.ResponseRecorder{first,
+			nativeRequest(t, "GET", path, "", "h3routermember"),
+			nativeRequest(t, "GET", "/v1/media-v2/operations/"+request["client_operation_id"].(string), "", "h3routermember"),
+			nativeRequest(t, "POST", "/v1/media-v2/tasks", string(wire), "h3routermember"),
+		} {
+			require.Equal(t, http.StatusOK, reply.Code, reply.Body.String())
+			var envelope struct {
+				Data struct {
+					Task map[string]any `json:"task"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(reply.Body.Bytes(), &envelope))
+			projected := envelope.Data.Task
+			require.Equal(t, id, projected["id"])
+			require.Equal(t, "failed", projected["status"], reply.Body.String())
+			require.Equal(t, true, projected["is_final"])
+			failure := projected["failure"].(map[string]any)
+			assert.Equal(t, service.MediaRejectedCode, failure["code"])
+			assert.Contains(t, failure["message"], "退款已确认")
+			assert.NotContains(t, reply.Body.String(), "insufficient_funds")
+			assert.NotContains(t, reply.Body.String(), "graylisted")
+		}
+		wallet, token := mediaGenerationMemberBalance(t, f)
+		assert.Equal(t, walletBeforeSubmit, wallet)
+		assert.Equal(t, tokenBeforeSubmit, token)
+		assert.EqualValues(t, 1, posts.Load(), "same operation never invokes the supplier twice")
+		// A failed, zero-quota row without its verified proof is inconclusive.
+		require.NoError(t, f.db.Model(&model.MediaAdmission{}).Where("id = ?", id).Update("create_rejection", "").Error)
+		uncertain := nativeRequest(t, "GET", path, "", "h3routermember")
+		require.Equal(t, http.StatusOK, uncertain.Code)
+		assert.NotContains(t, uncertain.Body.String(), "退款已确认")
+		assert.Contains(t, uncertain.Body.String(), "generation_failed")
+		return
+	}
 	expectedRows := int64(1)
 	if rejected {
 		if condition == "capacity" {
