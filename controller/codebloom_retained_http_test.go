@@ -30,6 +30,8 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -174,6 +176,12 @@ func TestCodeBloomRetainedImageHTTPFixturesDatabase(t *testing.T) {
 }
 
 func codeBloomRetainedImageHTTPFixture(t *testing.T, modelID, upstreamID string, imagesEndpoint bool, observed ...codeBloomObservedImageFixture) map[string]any {
+	// The fixture generates synthetic terminal outcomes. Do not leak those
+	// into the process-wide live metrics of other database fixtures.
+	metrics := config.GlobalConfig.Get("perf_metrics_setting").(*perf_metrics_setting.PerfMetricsSetting)
+	wasEnabled := metrics.Enabled
+	metrics.Enabled = false
+	t.Cleanup(func() { metrics.Enabled = wasEnabled })
 	var original *codeBloomObservedImageFixture
 	if len(observed) != 0 {
 		require.Len(t, observed, 1)

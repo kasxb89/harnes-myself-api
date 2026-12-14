@@ -49,9 +49,11 @@ func MergeUsageNonZero(current *Usage, incoming *Usage) *Usage {
 		if details.CachedTokens > 0 ||
 			details.CachedCreationTokens > 0 ||
 			details.CacheWriteTokens > 0 ||
+			details.CacheCreationInputTokens > 0 ||
 			details.TextTokens > 0 ||
 			details.AudioTokens > 0 ||
-			details.ImageTokens > 0 || details.CachedTokensDetails != nil || len(details.CacheCreationInputTokens) != 0 || len(details.CacheWriteTokensDetails) != 0 || details.PrivateCacheCounterConflict {
+			details.ImageTokens > 0 || details.CachedTokensDetails != nil ||
+			details.CacheWriteTokensDetails != nil || len(details.PrivateCacheCreationInputTokens) != 0 || len(details.PrivateCacheWriteTokensDetails) != 0 || details.PrivateCacheCounterConflict {
 			if current.InputTokensDetails == nil {
 				current.InputTokensDetails = &InputTokenDetails{}
 			}
@@ -202,6 +204,10 @@ func MergeClaudeUsageNonZero(current *ClaudeUsage, incoming *ClaudeUsage) *Claud
 			merged.ServerToolUse.ToolSearchRequests = incoming.ServerToolUse.ToolSearchRequests
 		}
 	}
+	if incoming.OutputTokensDetails != nil {
+		outputTokensDetails := *incoming.OutputTokensDetails
+		merged.OutputTokensDetails = &outputTokensDetails
+	}
 	// cloneClaudeUsage strips BillingUsage so a nested Claude snapshot cannot
 	// recurse. Restore the client-visible sidecar here: incoming wins when
 	// present (authoritative/upstream), otherwise keep current's.
@@ -295,14 +301,14 @@ func mergeInputTokenDetails(current *InputTokenDetails, incoming InputTokenDetai
 	// Private cost evidence keeps original bytes, including explicit zero and
 	// unknown producer shapes. Only the opt-in host cost parser interprets it.
 	current.PrivateCacheCounterConflict = current.PrivateCacheCounterConflict || incoming.PrivateCacheCounterConflict
-	if len(incoming.CacheCreationInputTokens) != 0 {
-		value, conflict := mergePrivateCacheCounter(current.CacheCreationInputTokens, incoming.CacheCreationInputTokens, false)
-		current.CacheCreationInputTokens = value
+	if len(incoming.PrivateCacheCreationInputTokens) != 0 {
+		value, conflict := mergePrivateCacheCounter(current.PrivateCacheCreationInputTokens, incoming.PrivateCacheCreationInputTokens, false)
+		current.PrivateCacheCreationInputTokens = value
 		current.PrivateCacheCounterConflict = current.PrivateCacheCounterConflict || conflict
 	}
-	if len(incoming.CacheWriteTokensDetails) != 0 {
-		value, conflict := mergePrivateCacheCounter(current.CacheWriteTokensDetails, incoming.CacheWriteTokensDetails, true)
-		current.CacheWriteTokensDetails = value
+	if len(incoming.PrivateCacheWriteTokensDetails) != 0 {
+		value, conflict := mergePrivateCacheCounter(current.PrivateCacheWriteTokensDetails, incoming.PrivateCacheWriteTokensDetails, true)
+		current.PrivateCacheWriteTokensDetails = value
 		current.PrivateCacheCounterConflict = current.PrivateCacheCounterConflict || conflict
 	}
 	if incoming.CachedTokensDetails != nil {
@@ -332,6 +338,24 @@ func mergeInputTokenDetails(current *InputTokenDetails, incoming InputTokenDetai
 	}
 	if incoming.CacheWriteTokens > 0 {
 		current.CacheWriteTokens = incoming.CacheWriteTokens
+	}
+	if incoming.CacheCreationInputTokens > 0 {
+		current.CacheCreationInputTokens = incoming.CacheCreationInputTokens
+	}
+	if incoming.CacheWriteTokensDetails != nil {
+		// A detached copy; like the scalar counts, a later zero keeps the
+		// earlier value.
+		var merged CacheWriteTokenDetails
+		if current.CacheWriteTokensDetails != nil {
+			merged = *current.CacheWriteTokensDetails
+		}
+		if incoming.CacheWriteTokensDetails.TTL30mTokens > 0 {
+			merged.TTL30mTokens = incoming.CacheWriteTokensDetails.TTL30mTokens
+		}
+		if incoming.CacheWriteTokensDetails.TTL12hTokens > 0 {
+			merged.TTL12hTokens = incoming.CacheWriteTokensDetails.TTL12hTokens
+		}
+		current.CacheWriteTokensDetails = &merged
 	}
 	if incoming.TextTokens > 0 {
 		current.TextTokens = incoming.TextTokens

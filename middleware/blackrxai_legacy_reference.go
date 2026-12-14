@@ -115,7 +115,8 @@ func normalizeBlackRxAILegacyReferences(c *gin.Context, pinned pluginruntime.Pin
 		default:
 			return fmt.Errorf("unsupported legacy video field shape")
 		}
-		if len(text) > maxTaskPluginFieldValueBytes {
+		const legacyReferenceLimit = 1 << 20
+		if len(text) > legacyReferenceLimit {
 			return fmt.Errorf("legacy video field exceeds the size limit")
 		}
 		if err := writer.WriteField(key, text); err != nil {

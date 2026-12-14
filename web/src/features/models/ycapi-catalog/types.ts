@@ -18,7 +18,69 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-export const ycapiModelSchema = z.object({
+const catalogPrice = z.object({
+  modelId: z.string(),
+  quoteId: z.string().optional(),
+  direction: z.enum(['input', 'output']).optional(),
+  params: z.record(z.string(), z.unknown()),
+  unit: z.string(),
+  procurementCny: z.number().nonnegative(),
+  retailCny: z.number().nonnegative(),
+  officialCny: z.number().positive(),
+  procurementZhe: z.number().nonnegative(),
+  retailZhe: z.number().nonnegative().lt(10),
+  laneId: z.string().max(500),
+  nativeQuantity: z.number().positive().optional(),
+  retailTotalCny: z.number().nonnegative().optional(),
+  procurementTotalCny: z.number().nonnegative().optional(),
+  officialTotalCny: z.number().positive().optional(),
+  source: z.string().url().startsWith('https://'),
+  officialConditions: z.string().optional(),
+  rateVerifiedAt: z.string(),
+})
+
+// Snapshot() includes a second, token-only format from the supplemental
+// approval. Parse decimal strings strictly for display. Never use these
+// display numbers as a quote or a price update.
+const decimalAmount = z
+  .string()
+  .regex(/^(?:0|[1-9]\d*)(?:\.\d+)?$/)
+  .transform(Number)
+  .pipe(z.number().finite().nonnegative())
+
+const supplementalPrice = catalogPrice
+  .pick({
+    modelId: true,
+    params: true,
+    laneId: true,
+    source: true,
+    officialConditions: true,
+  })
+  .extend({
+    direction: z.enum(['input', 'output']),
+    procurementCny: decimalAmount,
+    retailCny: decimalAmount,
+    officialCny: decimalAmount.pipe(z.number().positive()),
+    procurementTotalCny: decimalAmount,
+    retailTotalCny: decimalAmount,
+    officialTotalCny: decimalAmount.pipe(z.number().positive()),
+    officialCheckedAt: z.iso.date(),
+    retailPolicy: z.literal('cost_plus_20').optional(),
+  })
+  .refine(
+    (row) =>
+      row.procurementCny < row.retailCny &&
+      (row.retailCny <= row.officialCny || row.retailPolicy === 'cost_plus_20')
+  )
+  .transform((row): z.output<typeof catalogPrice> => ({
+    ...row,
+    unit: 'CNY / million tokens',
+    procurementZhe: (row.procurementCny / row.officialCny) * 10,
+    retailZhe: (row.retailCny / row.officialCny) * 10,
+    rateVerifiedAt: row.officialCheckedAt,
+  }))
+
+const catalogModel = z.object({
   id: z.string().max(256).startsWith('ycapi-'),
   upstreamModelId: z.string().min(1).max(250),
   upstreamPublicId: z.string().optional(),
@@ -44,31 +106,28 @@ export const ycapiModelSchema = z.object({
   retailOffers: z.array(
     z.object({ id: z.string(), params: z.record(z.string(), z.unknown()) })
   ),
-  priceRows: z
-    .array(
-      z.object({
-        modelId: z.string(),
-        quoteId: z.string().optional(),
-        direction: z.enum(['input', 'output']).optional(),
-        params: z.record(z.string(), z.unknown()),
-        unit: z.string(),
-        procurementCny: z.number().nonnegative(),
-        retailCny: z.number().nonnegative(),
-        officialCny: z.number().positive(),
-        procurementZhe: z.number().nonnegative(),
-        retailZhe: z.number().nonnegative().lt(10),
-        laneId: z.string().max(500),
-        nativeQuantity: z.number().positive().optional(),
-        retailTotalCny: z.number().nonnegative().optional(),
-        procurementTotalCny: z.number().nonnegative().optional(),
-        officialTotalCny: z.number().positive().optional(),
-        source: z.string().url().startsWith('https://'),
-        officialConditions: z.string().optional(),
-        rateVerifiedAt: z.string(),
-      })
-    )
-    .optional(),
+  priceRows: z.array(catalogPrice).optional(),
 })
+
+const supplementalTextModel = catalogModel
+  .extend({
+    kind: z.literal('text'),
+    provider: catalogModel.shape.provider.default(''),
+    description: catalogModel.shape.description.default(''),
+    catalogBillingMode: z.literal('token_metered').default('token_metered'),
+    catalogBillingUnit: z.literal('token').default('token'),
+    tags: catalogModel.shape.tags.default([]),
+    capabilities: catalogModel.shape.capabilities.default([]),
+    linkages: catalogModel.shape.linkages.default([]),
+    priceRows: z.array(supplementalPrice).length(2),
+  })
+  .refine(
+    (model) =>
+      model.priceRows.every((row) => row.modelId === model.upstreamModelId) &&
+      new Set(model.priceRows.map((row) => row.direction)).size === 2
+  )
+
+export const ycapiModelSchema = z.union([catalogModel, supplementalTextModel])
 
 export const ycapiCatalogSchema = z.object({
   schema: z.literal(1),

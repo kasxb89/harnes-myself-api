@@ -22,6 +22,10 @@ func TestCodeBloomUnverifiedRequestFence(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 			apiErr := ClampModelCapacityRequest(c, &relaycommon.RelayInfo{OriginModelName: m.ID})
+			if m.Kind == "text" && m.ActivationReady {
+				require.Nil(t, apiErr, "reviewed text entry can pass the text capacity check")
+				return
+			}
 			require.NotNil(t, apiErr)
 			assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
 			if m.ActivationReady {

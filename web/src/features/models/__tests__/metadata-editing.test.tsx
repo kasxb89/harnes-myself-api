@@ -29,6 +29,8 @@ import {
   screen,
   waitFor,
   cleanup,
+  act,
+  fireEvent,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AxiosError } from 'axios'
@@ -56,16 +58,14 @@ function render(ui: ReactNode) {
 }
 
 function stubUnifiedEntry(currentModel: Model) {
-  const get = vi
-    .spyOn(api, 'get')
-    .mockImplementation(async (url) => ({
-      data: {
-        success: true,
-        data: String(url).startsWith('/api/models/')
-          ? currentModel
-          : { items: [] },
-      },
-    }))
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: String(url).startsWith('/api/models/')
+        ? currentModel
+        : { items: [] },
+    },
+  }))
   const post = vi.spyOn(api, 'post')
   const put = vi.spyOn(api, 'put')
   const patch = vi.spyOn(api, 'patch')
@@ -278,6 +278,96 @@ describe('metadata editing', () => {
         }),
         { skipBusinessError: true, skipErrorHandler: true }
       )
+      client.clear()
+    }
+  )
+
+  it.each([undefined, 0])(
+    'does not copy a vendor to the next model when its vendor_id is %s',
+    async (vendorId) => {
+      const second = {
+        ...model,
+        id: 8,
+        model_name: 'unassigned-model',
+        vendor_id: vendorId,
+      }
+      let resolveDetail!: (value: Awaited<ReturnType<typeof api.get>>) => void
+      const detail = new Promise<Awaited<ReturnType<typeof api.get>>>(
+        (resolve) => {
+          resolveDetail = resolve
+        }
+      )
+      const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+        if (url === '/api/models/7') {
+          return { data: { success: true, data: model } }
+        }
+        if (url === '/api/models/8') return detail
+        if (url === '/api/vendors/') {
+          return {
+            data: {
+              success: true,
+              data: {
+                items: [{ id: 3, name: 'Existing vendor' }],
+              },
+            },
+          }
+        }
+        throw new Error(`Unexpected GET ${url}`)
+      })
+      const put = vi
+        .spyOn(api, 'put')
+        .mockResolvedValue({ data: { success: true } })
+      const client = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      })
+      const close = vi.fn()
+      const tree = (currentRow: Model, open: boolean) => (
+        <QueryClientProvider client={client}>
+          <ModelMutateDrawer
+            open={open}
+            currentRow={currentRow}
+            onOpenChange={close}
+          />
+        </QueryClientProvider>
+      )
+      const view = render(tree(model, true))
+      await waitFor(() =>
+        expect(screen.getByRole('combobox', { name: 'Vendor' })).toHaveValue(
+          'Existing vendor'
+        )
+      )
+      fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+      expect(close).toHaveBeenCalledWith(false)
+      view.rerender(tree(model, false))
+      await waitFor(() =>
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      )
+      view.rerender(tree(second, true))
+      await waitFor(() => expect(get).toHaveBeenCalledWith('/api/models/8'))
+      expect(
+        screen.getByRole('button', { name: 'Save metadata' })
+      ).toBeDisabled()
+      await act(async () =>
+        resolveDetail({ data: { success: true, data: second } })
+      )
+      await waitFor(() =>
+        expect(screen.getByLabelText('Model Name *')).toHaveValue(
+          'unassigned-model'
+        )
+      )
+      expect(screen.getByRole('combobox', { name: 'Vendor' })).toHaveValue('')
+      fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }))
+      await waitFor(() =>
+        expect(put).toHaveBeenCalledWith(
+          '/api/models/',
+          expect.objectContaining({ id: 8, vendor_id: 0 }),
+          { skipBusinessError: true, skipErrorHandler: true }
+        )
+      )
+      view.unmount()
       client.clear()
     }
   )

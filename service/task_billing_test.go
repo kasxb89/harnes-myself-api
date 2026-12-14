@@ -245,6 +245,49 @@ func TestWalletFundingRequestPreservesMixedSourcesThroughImageReserveAndRefund(t
 	assert.True(t, cash.Equal(*settled.CashRevenueCNY))
 }
 
+func TestWalletFundingTaskRetryStrictlyReservesOnlyTheIncrease(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		wallet, token int
+		code          relaytypes.ErrorCode
+	}{
+		{"wallet", 200, 300, relaytypes.ErrorCodeInsufficientUserQuota},
+		{"token", 300, 200, relaytypes.ErrorCodePreConsumeTokenQuotaFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const userID, tokenID = 1607, 1607
+			seedUser(t, userID, 0)
+			require.NoError(t, model.CreditUserGiftQuota(userID, tc.wallet, "gift-task-retry-test"))
+			seedToken(t, tokenID, userID, "retry-token-test", tc.token)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+			info := &relaycommon.RelayInfo{UserId: userID, RequestId: "task-retry-" + tc.name, TokenId: tokenID, TokenKey: "retry-token-test", ForcePreConsume: true}
+			require.Nil(t, PreConsumeBilling(c, 100, info))
+			require.Nil(t, PreConsumeBilling(c, 175, info))
+			require.Nil(t, PreConsumeBilling(c, 125, info))
+			apiErr := PreConsumeBilling(c, 201, info)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.code, apiErr.GetErrorCode())
+			assert.True(t, relaytypes.IsSkipRetryError(apiErr))
+			assert.Equal(t, 175, info.Billing.GetPreConsumedQuota())
+			assert.Equal(t, tc.wallet-175, getUserQuota(t, userID))
+			assert.Equal(t, tc.token-175, getTokenRemainQuota(t, tokenID))
+			snapshot, err := model.GetWalletFundingSnapshot(userID, info.FundingRequestId, "relay")
+			require.NoError(t, err)
+			assert.Equal(t, int64(175), snapshot.GiftQuota)
+
+			info.Billing.Refund(c)
+			info.Billing.Refund(c)
+			assert.Equal(t, tc.wallet, getUserQuota(t, userID))
+			assert.Equal(t, tc.token, getTokenRemainQuota(t, tokenID))
+			snapshot, err = model.GetWalletFundingSnapshot(userID, info.FundingRequestId, "relay")
+			require.NoError(t, err)
+			assert.Zero(t, snapshot.Quota)
+		})
+	}
+}
+
 func TestWalletFundingImageReserveTokenFailureRestoresOnlyExtraAllocation(t *testing.T) {
 	truncate(t)
 	const userID, tokenID = 1602, 1602
@@ -610,7 +653,9 @@ func TestWalletFundingRealtimeInterimUsageSettlesOnlyOnce(t *testing.T) {
 	require.Nil(t, apiErr)
 	info.Billing = session
 	for range 2 {
-		require.NoError(t, PreWssConsumeQuota(c, info, &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}}))
+		reserved, err := PreWssConsumeQuota(c, info, &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}})
+		require.NoError(t, err)
+		assert.Equal(t, 20, reserved)
 	}
 	assert.Equal(t, 110, getUserQuota(t, userID))
 	assert.Equal(t, 110, getTokenRemainQuota(t, tokenID))

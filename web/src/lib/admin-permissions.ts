@@ -131,7 +131,13 @@ export function canAccessAdminRoute(
     }
     return false
   }
-  if (matches('/system-info') || matches('/task-plugins')) return false
+  if (
+    matches('/system-info') ||
+    matches('/task-plugins') ||
+    matches('/request-processing')
+  ) {
+    return false
+  }
   if (matches('/usage-logs/operations')) {
     return read('operations') || read('upstream_topups')
   }

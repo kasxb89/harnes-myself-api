@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/pkg/codebloom"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -20,8 +21,20 @@ import (
 
 func TestCodeBloomUnavailableBillingDoesNotStartOrReprice(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	for _, name := range []string{"ys-gpt-6.1-sol", "codebloom-gpt-6.1-sol", "codebloom-unknown"} {
+	const unqualified = "ys-kimi-k2.7-code"
+	candidate, found := codebloom.Lookup(unqualified)
+	require.True(t, found)
+	require.False(t, candidate.ActivationReady)
+	for _, tc := range []struct{ name, code string }{
+		{unqualified, "model_not_available"},
+		{"codebloom-gpt-6.1-sol", "model_not_available"},
+		{"codebloom-unknown", "model_not_available"},
+		// Qualifying this model does not provide a configured retail tariff.
+		{"ys-gpt-6.1-sol", "model_price_unavailable"},
+	} {
+		name := tc.name
 		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.code == "model_price_unavailable", codebloom.PubliclyAvailable(name))
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}],"max_tokens":16}`))
 			ctx.Request.Header.Set("Content-Type", "application/json")
@@ -29,7 +42,7 @@ func TestCodeBloomUnavailableBillingDoesNotStartOrReprice(t *testing.T) {
 			info := &relaycommon.RelayInfo{OriginModelName: name, UsingGroup: "default", UserGroup: "default", ChannelMeta: &relaycommon.ChannelMeta{ChannelType: 1, UpstreamModelName: name}, Request: &dto.GeneralOpenAIRequest{Model: name, Messages: []dto.Message{{Role: "user", Content: "hello"}}, MaxTokens: common.GetPointer(uint(16))}}
 			err := PrepareRequestBilling(ctx, info)
 			require.NotNil(t, err)
-			assert.Equal(t, "model_not_available", string(err.GetErrorCode()))
+			assert.Equal(t, tc.code, string(err.GetErrorCode()))
 			assert.True(t, types.IsSkipRetryError(err))
 			assert.Nil(t, info.Billing)
 
@@ -37,7 +50,7 @@ func TestCodeBloomUnavailableBillingDoesNotStartOrReprice(t *testing.T) {
 			info.BillingModelName = "preserved-billing-identity"
 			err = ReprepareFallbackBilling(ctx, info, name)
 			require.NotNil(t, err)
-			assert.Equal(t, "model_not_available", string(err.GetErrorCode()))
+			assert.Equal(t, tc.code, string(err.GetErrorCode()))
 			assert.True(t, types.IsSkipRetryError(err))
 			assert.Equal(t, "preserved-model", info.OriginModelName)
 			assert.Equal(t, "preserved-billing-identity", info.BillingModelName)
@@ -60,6 +73,7 @@ func TestCodeBloomBillingFencePreservesLegacyYsModel(t *testing.T) {
 	constant.CountToken = false
 	quotaSetting.EnableFreeModelPreConsume = false
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	ctx.Set(string(constant.ContextKeyUsingGroup), "default")
 	info := &relaycommon.RelayInfo{OriginModelName: "ys-1.0", UsingGroup: "default", UserGroup: "default", ChannelMeta: &relaycommon.ChannelMeta{ChannelType: 1, UpstreamModelName: "ys-1.0"}, Request: &dto.GeneralOpenAIRequest{Model: "ys-1.0"}}
 	require.Nil(t, PrepareRequestBilling(ctx, info))

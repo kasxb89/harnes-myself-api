@@ -142,6 +142,16 @@ func validateMediaGenerationRecord(name string, record model.PublishedModelConfi
 	return contract, nil
 }
 
+// resolveMediaTaskPrice never treats a shared model's chat price as a task price.
+func resolveMediaTaskPrice(name string) (string, bool) {
+	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
+	if !ok {
+		return "", false
+	}
+	expression, overridden, configured := billing_setting.ResolveTaskBillingExpr("ycapi", name, name)
+	return expression, configured && billing_setting.TaskPriceExpr(expression, overridden, plugin.Meta.RelaysModel(name))
+}
+
 func MediaGenerationModels(c *gin.Context) ([]map[string]any, error) {
 	records, err := model.CurrentPublishedModelConfigurations()
 	if err != nil {
@@ -209,7 +219,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		if e != nil || versions[id] == "" {
 			continue
 		}
-		expression, priced := billing_setting.ResolveTaskBillingExpr("ycapi", id, id)
+		expression, priced := resolveMediaTaskPrice(id)
 		usageSchema, _ := plugin.Meta.UsageForModels(id)
 		if !priced || !billing_setting.TaskExprCompatible(expression, usageSchema) || !mediaGenerationBatchPriceConfigured(record.Definition, contract, expression) {
 			continue
@@ -761,7 +771,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if !slices.Contains(record.Definition.MediaExecution.Intents, string(request.Intent)) {
 		return nil, errors.New("invalid_parameters")
 	}
-	expr, priced := billing_setting.ResolveTaskBillingExpr("ycapi", request.Model, request.Model)
+	expr, priced := resolveMediaTaskPrice(request.Model)
 	if !priced {
 		return nil, errors.New("model_price_unavailable")
 	}

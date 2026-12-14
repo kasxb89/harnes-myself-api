@@ -223,9 +223,18 @@ func (s *BillingSession) GetPreConsumedQuota() int {
 }
 
 func (s *BillingSession) Reserve(targetQuota int) error {
+	return s.reserve(targetQuota, false)
+}
+
+// ReserveBeforeSubmit 在发起上游请求前补扣，钱包余额必须覆盖差额。
+func (s *BillingSession) ReserveBeforeSubmit(targetQuota int) error {
+	return s.reserve(targetQuota, true)
+}
+
+func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reserveLocked(targetQuota, false)
+	return s.reserveLocked(targetQuota, requireAvailableQuota, false)
 }
 
 // ReserveRealtimeQuota adds measured streaming usage to the same reservation
@@ -236,17 +245,15 @@ func (s *BillingSession) ReserveRealtimeQuota(quota int) error {
 	if quota < 0 {
 		return errors.New("streaming quota cannot be negative")
 	}
-	return s.reserveLocked(s.preConsumedQuota+quota, true)
+	return s.reserveLocked(s.preConsumedQuota+quota, false, true)
 }
 
-func (s *BillingSession) reserveLocked(targetQuota int, measuredUsage bool) error {
-
-	imageRequest := false
+func (s *BillingSession) reserveLocked(targetQuota int, requireAvailableQuota, measuredUsage bool) error {
 	if s.relayInfo != nil {
-		_, imageRequest = s.relayInfo.Request.(*dto.ImageRequest)
-		imageRequest = imageRequest || s.relayInfo.ImageRequestCount > 0
+		_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
+		requireAvailableQuota = requireAvailableQuota || imageRequest || s.relayInfo.ImageRequestCount > 0
 	}
-	if s.settled || s.refunded || s.trusted && !imageRequest && !measuredUsage || targetQuota <= s.preConsumedQuota {
+	if s.settled || s.refunded || s.trusted && !requireAvailableQuota && !measuredUsage || targetQuota <= s.preConsumedQuota {
 		return nil
 	}
 
@@ -255,7 +262,7 @@ func (s *BillingSession) reserveLocked(targetQuota int, measuredUsage bool) erro
 		return nil
 	}
 
-	if err := s.reserveFunding(delta, imageRequest); err != nil {
+	if err := s.reserveFunding(delta, requireAvailableQuota); err != nil {
 		return err
 	}
 	if _, wallet := s.funding.(*WalletFunding); !wallet {
@@ -268,7 +275,7 @@ func (s *BillingSession) reserveLocked(targetQuota int, measuredUsage bool) erro
 	s.preConsumedQuota += delta
 	s.tokenConsumed += delta
 	s.extraReserved += delta
-	if imageRequest {
+	if requireAvailableQuota {
 		s.trusted = false
 	}
 	s.syncRelayInfo()
@@ -374,9 +381,12 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 	case *WalletFunding:
 		funding.setRelayMetadata(s.relayInfo)
 		if requireAvailableQuota {
-			// Image quantity is known before submission, including retries and
-			// overrides. Reserve atomically instead of admitting wallet debt.
+			// Image quantities and task retry prices are known before
+			// submission. Reserve atomically instead of admitting wallet debt.
 			if err := funding.PreConsume(delta); err != nil {
+				if errors.Is(err, errInsufficientWalletTokenQuota) {
+					return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+				}
 				if errors.Is(err, ErrInsufficientWalletQuota) {
 					return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 				}

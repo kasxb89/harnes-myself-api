@@ -45,7 +45,7 @@ interface LogStatCardsProps {
   onDataUpdate?: (data: QuotaDataItem[], loading: boolean) => void
 }
 
-const MAX_INLINE_STAT_CHARS = 9
+const MAX_INLINE_STAT_CHARS = 7
 
 function formatStatNumber(value: number, locale: Intl.LocalesArgument) {
   const fullValue = formatNumber(value, locale)
@@ -78,11 +78,9 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
   const { i18n } = useTranslation()
   const statCardsConfig = useModelStatCardsConfig()
   const isAdmin = props.isAdmin
-  const [stats, setStats] = useState<{
-    totalQuota: number
-    totalCount: number
-    totalTokens: number
-  } | null>(null)
+  const [stats, setStats] = useState<ReturnType<
+    typeof calculateDashboardStats
+  > | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
@@ -134,6 +132,8 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
     rpm: stats?.totalCount ?? 0,
     quota: stats?.totalQuota ?? 0,
     tpm: stats?.totalTokens ?? 0,
+    cacheRead: stats?.totalCacheReadTokens ?? 0,
+    cacheCreation: stats?.totalCacheCreationTokens ?? 0,
   }
 
   const items = statCardsConfig.map((config) => {
@@ -148,6 +148,7 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
         : formatStatNumber(rawValue, locale)
 
     return {
+      key: config.key,
       title: config.title,
       value: formatted.displayValue,
       fullValue: formatted.fullValue,
@@ -159,7 +160,7 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
 
   return (
     <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-5'>
+      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-7'>
         {items.map((it, idx) => {
           const Icon = it.icon
           let valueContent
@@ -199,9 +200,12 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
 
           return (
             <div
-              key={it.title}
+              key={it.key}
+              role='group'
+              aria-label={it.title}
+              aria-busy={loading}
               className={cn(
-                'min-w-0 px-2.5 py-1.5 sm:px-5 sm:py-4',
+                'min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-4 xl:px-4',
                 idx === items.length - 1 &&
                   items.length % 2 !== 0 &&
                   'col-span-2 sm:col-span-1'
@@ -215,7 +219,10 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
                 >
                   <Icon />
                 </IconBadge>
-                <div className='text-muted-foreground truncate text-[11px] leading-4 font-medium tracking-wide uppercase sm:text-xs sm:tracking-wider'>
+                <div
+                  className='text-muted-foreground truncate text-[11px] leading-4 font-medium tracking-wide uppercase sm:text-xs sm:tracking-wider'
+                  title={it.title}
+                >
                   {it.title}
                 </div>
               </div>
@@ -225,6 +232,11 @@ function ScopedLogStatCards(props: LogStatCardsProps & { isAdmin: boolean }) {
           )
         })}
       </div>
+      {/*<p className='text-muted-foreground border-t px-3 py-2 text-xs'>*/}
+      {/*  {t(*/}
+      {/*    'Cache usage is recorded only after the upgrade; historical data is not backfilled.'*/}
+      {/*  )}*/}
+      {/*</p>*/}
     </div>
   )
 }

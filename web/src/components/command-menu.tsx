@@ -31,6 +31,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { useSearch } from '@/context/search-context'
+import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 
 import { ScrollArea } from './ui/scroll-area'
@@ -39,7 +40,21 @@ export function CommandMenu() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { open, setOpen } = useSearch()
-  const { navGroups } = useSidebarView()
+  const { navGroups, view } = useSidebarView()
+  // Personal pages live in the avatar menu. Apply the same module visibility
+  // rules to these shortcuts without duplicating them in the sidebar.
+  const accountGroups = useSidebarConfig([
+    {
+      id: 'personal',
+      title: t('Account menu'),
+      items: [
+        { title: t('Wallet'), url: '/wallet' },
+        { title: t('Profile'), url: '/profile' },
+        { title: t('Security & Access'), url: '/security' },
+      ],
+    },
+  ])
+  const groups = view ? navGroups : [...navGroups, ...accountGroups]
 
   const runCommand = React.useCallback(
     (command: () => unknown) => {
@@ -56,13 +71,13 @@ export function CommandMenu() {
         <CommandList>
           <ScrollArea className='h-72 pe-1'>
             <CommandEmpty>{t('No results found.')}</CommandEmpty>
-            {navGroups.map((group) => (
+            {groups.map((group) => (
               <CommandGroup key={group.id || group.title} heading={group.title}>
                 {group.items.map((navItem) => {
                   if (navItem.url) {
                     return (
                       <CommandItem
-                        key={navItem.url}
+                        key={`${navItem.title}-${navItem.url}`}
                         value={navItem.title}
                         onSelect={() => {
                           runCommand(() => navigate({ to: navItem.url }))

@@ -1,23 +1,18 @@
 package relay
 
 import (
-	"errors"
-	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/codebloom"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -27,9 +22,8 @@ import (
 // Settle reads that snapshot, so every model the relay actually serves has to
 // pass through here before the attempt runs.
 func resolveRequestPrice(c *gin.Context, info *relaycommon.RelayInfo) (func(), *types.NewAPIError) {
-	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
-	if info.Request != nil && (needSensitiveCheck || constant.CountToken) {
+	if info.Request != nil && constant.CountToken {
 		meta = info.Request.GetTokenCountMeta()
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
@@ -42,15 +36,6 @@ func resolveRequestPrice(c *gin.Context, info *relaycommon.RelayInfo) (func(), *
 			meta.MaxTokens = int(lo.FromPtr(request.MaxTokens))
 		case *dto.ImageRequest:
 			meta = request.GetTokenCountMeta()
-		}
-	}
-
-	if needSensitiveCheck && meta != nil {
-		if contains, words := service.CheckSensitiveText(meta.CombineText); contains {
-			service.RequestPolicy(c).AddEvent(service.PolicyEvent{ErrorCode: string(types.ErrorCodeSensitiveWordsDetected), ErrorSource: "local", Decision: service.PolicyDecision{Action: "stop", Reason: "local_rejection", Source: "global"}, Health: "unchanged"})
-			message := fmt.Sprintf("user sensitive words detected: %s", strings.Join(words, ", "))
-			logger.LogWarn(c, message)
-			return func() {}, types.NewError(errors.New(message), types.ErrorCodeSensitiveWordsDetected)
 		}
 	}
 
@@ -128,18 +113,18 @@ func ReprepareFallbackBilling(c *gin.Context, info *relaycommon.RelayInfo, model
 	if service.DeferReviewedTextCostFunding(info) || service.DeferSupplierLiabilityFunding(info) {
 		return nil
 	}
-	if info.PriceData.FreeModel || info.Billing == nil {
+	if info.PriceData.FreeModel {
 		return nil
 	}
-	if err := info.Billing.Reserve(info.PriceData.QuotaToPreConsume); err != nil {
-		return types.NewError(err, types.ErrorCodeModelPriceError)
-	}
-	return nil
+	// A free first attempt has no session. The paid fallback must start one,
+	// or strictly fund the increase on the existing session before sending.
+	c.Set("model_configuration_billing_started", true)
+	return service.PreConsumeBilling(c, info.PriceData.QuotaToPreConsume, info)
 }
 
 func checkModelBillingAvailability(c *gin.Context, name string) *types.NewAPIError {
 	if codebloom.PubliclyAvailable(name) {
-		if !model.ModelBillingConfigured(name) {
+		if !helper.HasModelBillingConfig(name) {
 			return service.CheckModelBillingConfiguration(c, name)
 		}
 		return nil

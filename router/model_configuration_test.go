@@ -1777,9 +1777,21 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	posts, secondHop := 0, 0
 	mode := "normal"
 	var expectedFunds int64
+	// Official DeepSeek requests select HTTP/1 even in auto mode. Intercept
+	// the exact client the relay uses, and fail closed on the default client.
 	shared := service.GetHttpClient()
-	previousRedirect := shared.CheckRedirect
-	shared.Transport = imageUploadRoundTripper(func(req *http.Request) (*http.Response, error) {
+	h1Client, err := service.GetHttpClientWithProxySettings("", kitdto.ChannelSettings{HTTPProtocol: kitdto.HTTPProtocolHTTP1, HTTP2ConnectionShards: 1})
+	require.NoError(t, err)
+	previousRedirect := h1Client.CheckRedirect
+	sharedTransport, h1Transport := shared.Transport, h1Client.Transport
+	t.Cleanup(func() {
+		shared.Transport, h1Client.Transport = sharedTransport, h1Transport
+	})
+	shared.Transport = imageUploadRoundTripper(func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected default transport for official Flash")
+		return nil, fmt.Errorf("synthetic egress denied")
+	})
+	h1Client.Transport = imageUploadRoundTripper(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "api.deepseek.com" {
 			secondHop++
 			return nil, fmt.Errorf("synthetic egress denied")
@@ -1877,7 +1889,7 @@ func TestUnifiedReviewedOfficialFlashCostGuard(t *testing.T) {
 	require.Zero(t, secondHop)
 	require.Empty(t, redirect.Header().Get(service.ModelConfigurationResultHeader))
 	require.NotContains(t, redirect.Body.String(), `"accepted":false`)
-	require.Equal(t, fmt.Sprintf("%p", previousRedirect), fmt.Sprintf("%p", shared.CheckRedirect), "per-request redirect callback never mutates shared client")
+	require.Equal(t, fmt.Sprintf("%p", previousRedirect), fmt.Sprintf("%p", h1Client.CheckRedirect), "per-request redirect callback never mutates the cached HTTP/1 client")
 
 	// Fresh invalid cost/domain requests may not even create a funding journal,
 	// unlike the earlier before-provider-only qualification.
@@ -2109,7 +2121,7 @@ func TestOfficialFlashHTTP1SettingRebindPreservesPublishedContract(t *testing.T)
 	body := `{"model":"yunshu-flash","messages":[{"role":"user","content":"one independent local transport check"}],"max_tokens":100}`
 	baseline := unifiedRequest(t, f, "POST", "/v1/chat/completions", body, versionBefore)
 	require.Equal(t, 200, baseline.Code, baseline.Body.String())
-	require.Equal(t, map[string]int{"auto": 1, "http1": 0}, posts)
+	require.Equal(t, map[string]int{"auto": 0, "http1": 1}, posts)
 	retainedTask := model.Task{TaskID: "synthetic-retained-transport-task", UserId: 791, ChannelId: 48, Status: model.TaskStatusSuccess, Quota: 17, Data: []byte(`{"retained":"original output"}`)}
 	require.NoError(t, f.db.Create(&retainedTask).Error)
 	var retainedFunding model.WalletFundingRequest
@@ -2220,7 +2232,7 @@ func TestOfficialFlashHTTP1SettingRebindPreservesPublishedContract(t *testing.T)
 	require.Contains(t, intermediate.Body.String(), `"code":"model_not_found"`)
 	require.Empty(t, intermediate.Header().Get(service.ModelConfigurationResultHeader))
 	require.Equal(t, beforeFinancial, financialSnapshot())
-	require.Equal(t, map[string]int{"auto": 1, "http1": 0}, posts)
+	require.Equal(t, map[string]int{"auto": 0, "http1": 1}, posts)
 	snapshotReply := admin("GET", "/api/option/model_catalog?model=yunshu-flash", nil)
 	var snapshot struct {
 		Data model.ModelConfigurationSnapshot `json:"data"`
@@ -2270,10 +2282,10 @@ func TestOfficialFlashHTTP1SettingRebindPreservesPublishedContract(t *testing.T)
 	require.Equal(t, "rejected-before-billing", stale.Header().Get(service.ModelConfigurationResultHeader))
 	require.Contains(t, stale.Body.String(), `"code":"model_config_changed"`)
 	require.Equal(t, beforeFinancial, financialSnapshot())
-	require.Equal(t, map[string]int{"auto": 1, "http1": 0}, posts)
+	require.Equal(t, map[string]int{"auto": 0, "http1": 1}, posts)
 	newRequest := unifiedRequest(t, f, "POST", "/v1/chat/completions", body, versionAfter)
 	require.Equal(t, 200, newRequest.Code, newRequest.Body.String())
-	require.Equal(t, map[string]int{"auto": 1, "http1": 1}, posts, "only a new independent synthetic request reaches the HTTP1 client")
+	require.Equal(t, map[string]int{"auto": 0, "http1": 2}, posts, "only a new independent synthetic request adds a second HTTP/1 call")
 	require.Equal(t, retainedLedgerSHA, retainedLedger(), "the new synthetic request cannot rewrite the original funding/event/allocation/task/consume receipt")
 	if output := os.Getenv("TEST_FLASH_HTTP1_REBIND_OUTPUT"); output != "" {
 		raw, err := common.Marshal(map[string]any{"synthetic": true, "scope": "actual local SQLite admin PUT/draft/publish and intercepted supplier; no network or production",
@@ -2576,7 +2588,10 @@ func TestUnifiedSupplierMediaLiabilityGuard(t *testing.T) {
 			wallet, token := f.balance(t)
 			r := unifiedRequest(t, f, "POST", "/v1/images/generations", tc.body, version)
 			if tc.name == "wrong-public-model" {
-				require.Equal(t, http.StatusServiceUnavailable, r.Code, r.Body.String())
+				// rc.52 distinguishes an unconfigured model from a configured
+				// model whose channels are temporarily unavailable.
+				require.Equal(t, http.StatusNotFound, r.Code, r.Body.String())
+				require.Contains(t, r.Body.String(), `"code":"model_not_found"`)
 			} else {
 				require.Equal(t, 400, r.Code, r.Body.String())
 				if tc.name == "reference-not-in-domain" {

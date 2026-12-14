@@ -113,6 +113,8 @@ func systemPerformanceCheckWithCPUWait(check func() *types.NewAPIError, wait *cp
 
 // checkSystemPerformance 检查系统性能是否超过阈值
 func checkSystemPerformance() *types.NewAPIError {
+	// Yunshu waits only on CPU peaks. Disk and memory are immediate refusals,
+	// even before the consecutive samples used for overload diagnostics.
 	config := common.GetPerformanceMonitorConfig()
 	return systemPerformanceError(config, common.GetSystemStatus())
 }

@@ -33,6 +33,8 @@ import {
 } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Switch } from '@/components/ui/switch'
+import { parseSidebarModulesAdmin } from '@/features/system-settings/maintenance/config'
+import { useStatus } from '@/hooks/use-status'
 import { canAccessAdminRoute } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -46,6 +48,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export function SidebarModulesCard() {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const [loading, setLoading] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -66,6 +69,21 @@ export function SidebarModulesCard() {
         )
     ),
   })).filter((section) => section.modules.length > 0)
+
+  const adminConfig = parseSidebarModulesAdmin(
+    status?.SidebarModulesAdmin as string | null | undefined
+  )
+  const visibleSectionDefs = status
+    ? sectionDefs.flatMap((section) => {
+        const adminSection = adminConfig[section.key]
+        if (!adminSection?.enabled) return []
+
+        const modules = section.modules.filter(
+          (module) => adminSection[module.key] === true
+        )
+        return modules.length ? [{ ...section, modules }] : []
+      })
+    : []
 
   const loadConfig = useCallback(async () => {
     setIsLoading(true)
@@ -145,6 +163,8 @@ export function SidebarModulesCard() {
     toast.success(t('Reset to default configuration'))
   }
 
+  if (!status) return null
+
   let content: ReactNode
   if (isLoading) {
     content = <LoadingState />
@@ -156,7 +176,7 @@ export function SidebarModulesCard() {
       />
     )
   } else {
-    content = sectionDefs.map((section) => {
+    content = visibleSectionDefs.map((section) => {
       const sectionEnabled = config[section.key]?.enabled !== false
       return (
         <div

@@ -139,7 +139,7 @@ func supplierTokenCounters(usage *dto.Usage, maximum int64) (supplierTokenCounte
 
 func supplierTokenPrefixCounters(details dto.InputTokenDetails, prompt int) (supplierTokenCounterView, bool) {
 	view := supplierTokenCounterView{Prompt: prompt}
-	if details.PrivateCacheCounterConflict || details.ImageTokens != 0 || details.AudioTokens != 0 || details.TextTokens < 0 || details.TextTokens > prompt || details.CachedTokens < 0 || details.CacheWriteTokens < 0 || details.CachedCreationTokens < 0 {
+	if details.PrivateCacheCounterConflict || details.ImageTokens != 0 || details.AudioTokens != 0 || details.TextTokens < 0 || details.TextTokens > prompt || details.CachedTokens < 0 || details.CacheWriteTokens < 0 || details.CachedCreationTokens < 0 || details.CacheCreationInputTokens < 0 {
 		return view, false
 	}
 	if cached := details.CachedTokensDetails; cached != nil {
@@ -152,11 +152,11 @@ func supplierTokenPrefixCounters(details dto.InputTokenDetails, prompt int) (sup
 	if view.ReadUnreported {
 		view.Read = prompt
 	}
-	view.Write = max(details.CacheWriteTokens, details.CachedCreationTokens)
-	view.WriteUnreported = view.Write == 0 && len(details.CacheCreationInputTokens) == 0
-	if len(details.CacheCreationInputTokens) != 0 {
+	view.Write = max(details.CacheWriteTokens, details.CachedCreationTokens, details.CacheCreationInputTokens)
+	view.WriteUnreported = view.Write == 0 && len(details.PrivateCacheCreationInputTokens) == 0
+	if len(details.PrivateCacheCreationInputTokens) != 0 {
 		var count *int
-		if common.Unmarshal(details.CacheCreationInputTokens, &count) != nil || count == nil || *count < 0 {
+		if common.Unmarshal(details.PrivateCacheCreationInputTokens, &count) != nil || count == nil || *count < 0 {
 			return view, false
 		}
 		view.Write = max(view.Write, *count)
@@ -167,9 +167,9 @@ func supplierTokenPrefixCounters(details dto.InputTokenDetails, prompt int) (sup
 	if view.Read > prompt || view.Write > prompt {
 		return view, false
 	}
-	if len(details.CacheWriteTokensDetails) != 0 {
+	if len(details.PrivateCacheWriteTokensDetails) != 0 {
 		var split map[string]any
-		if common.Unmarshal(details.CacheWriteTokensDetails, &split) != nil || split == nil {
+		if common.Unmarshal(details.PrivateCacheWriteTokensDetails, &split) != nil || split == nil {
 			return view, false
 		}
 		for key := range split {
@@ -181,18 +181,21 @@ func supplierTokenPrefixCounters(details dto.InputTokenDetails, prompt int) (sup
 			Short *int `json:"ttl_30m_tokens"`
 			Long  *int `json:"ttl_12h_tokens"`
 		}
-		if common.Unmarshal(details.CacheWriteTokensDetails, &counts) != nil {
+		if common.Unmarshal(details.PrivateCacheWriteTokensDetails, &counts) != nil {
 			return view, false
 		}
 		view.Write30m, view.Write12h = counts.Short, counts.Long
-		remaining := view.Write
-		for _, count := range []*int{view.Write30m, view.Write12h} {
-			if count != nil {
-				if *count < 0 || *count > remaining {
-					return view, false
-				}
-				remaining -= *count
+	} else if typed := details.CacheWriteTokensDetails; typed != nil {
+		// A locally constructed rc.52 usage value need not have a wire sidecar.
+		view.Write30m, view.Write12h = &typed.TTL30mTokens, &typed.TTL12hTokens
+	}
+	remaining := view.Write
+	for _, count := range []*int{view.Write30m, view.Write12h} {
+		if count != nil {
+			if *count < 0 || *count > remaining {
+				return view, false
 			}
+			remaining -= *count
 		}
 	}
 	return view, true
@@ -235,6 +238,25 @@ func supplierTokenCounterCostCNY(snapshot *supplierTokenCounterSnapshot, view su
 		return nil, false
 	}
 	return cost, true
+}
+
+// The reviewed v1 prefix contract treats the new alias and the 12h split as
+// supplier evidence only. Preserve its original retail counts without changing
+// the raw producer usage, the cost audit, or ordinary rc.52 tariffs.
+func supplierCounterRetailUsage(info *relaycommon.RelayInfo, usage *dto.Usage) *dto.Usage {
+	if info == nil || usage == nil || info.TieredBillingSnapshot == nil {
+		return usage
+	}
+	snapshot, _ := info.SupplierLiabilitySnapshot.(*supplierTextLiabilitySnapshot)
+	if snapshot == nil || snapshot.CounterCost == nil ||
+		snapshot.CounterCost.Token.CounterRecipe != billingexpr.SupplierTokenCounterPrefixUpperV1 ||
+		snapshot.CounterCost.RetailExpressionSHA256 != info.TieredBillingSnapshot.ExprHash {
+		return usage
+	}
+	retail := *usage
+	retail.PromptTokensDetails.CacheCreationInputTokens = 0
+	retail.PromptTokensDetails.CacheWriteTokensDetails = nil
+	return &retail
 }
 
 func auditSupplierTokenCounterMargin(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, quota int) map[string]any {

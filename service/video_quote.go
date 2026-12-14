@@ -194,7 +194,7 @@ func QuoteVideo(c *gin.Context, request *types.VideoQuoteRequest) (*types.VideoQ
 				facts[key] = value
 			}
 			schema, _ := candidate.Plugin.Meta.UsageForModels(candidate.Model, request.Model)
-			if factsErr != nil || !factsOK || validateVideoQuoteFacts(facts, schema) != nil {
+			if factsErr != nil || !factsOK || validateVideoQuoteFacts(facts, schema, allowApprovedQuality && candidate.PluginKey == "ycapi", candidate.Expr) != nil {
 				return nil, unavailable
 			}
 			releaseConfiguration, configErr := LockModelConfiguration(c, request.Model, body, facts)
@@ -434,9 +434,9 @@ func snapshotVideoQuotePricing(c *gin.Context, requestedModel string, generation
 		if !slices.Contains(plugin.Meta.Models, mapped) || !plugin.Engine.HasExport("extractUsage") {
 			return pricing, fmt.Errorf("unsupported mapped video model")
 		}
-		expression, configured := billing_setting.ResolveTaskBillingExpr(plugin.Meta.Key, requestedModel, mapped)
+		expression, overridden, configured := billing_setting.ResolveTaskBillingExpr(plugin.Meta.Key, requestedModel, mapped)
 		schema, _ := plugin.Meta.UsageForModels(mapped, requestedModel)
-		if !configured || !billing_setting.TaskExprCompatible(expression, schema) {
+		if !configured || !billing_setting.TaskPriceExpr(expression, overridden, plugin.Meta.RelaysModel(requestedModel)) || !billing_setting.TaskExprCompatible(expression, schema) {
 			return pricing, fmt.Errorf("video expression is not configured")
 		}
 		metasoH3 := false
@@ -683,7 +683,7 @@ func validateVideoQuoteParameters(value any, depth int) error {
 	return nil
 }
 
-func validateVideoQuoteFacts(facts map[string]any, schema map[string]jsplugin.UsageFieldSchema) error {
+func validateVideoQuoteFacts(facts map[string]any, schema map[string]jsplugin.UsageFieldSchema, legacyYCVideo bool, expr string) error {
 	for key, field := range schema {
 		value, present := facts[key]
 		if !present {
@@ -701,6 +701,17 @@ func validateVideoQuoteFacts(facts map[string]any, schema map[string]jsplugin.Us
 				return fmt.Errorf("invalid usage flag")
 			}
 			continue
+		}
+		// Legacy YC video offers share a schema with the credit-based V2
+		// route. Only its unused literal zero is a placeholder. A price
+		// that reads credits still requires independent supplier evidence.
+		if legacyYCVideo && key == "vendor_credits" && field.Unit == "credit" && field.Type == "number" {
+			n, ok := videoQuoteNumber(value)
+			if ok && n == 0 && !billingexpr.MayReadUsageKey(expr, key) {
+				delete(facts, key)
+				continue
+			}
+			return fmt.Errorf("vendor credits are not independently quotable")
 		}
 		// The supported native video drivers have deterministic seconds/count
 		// facts. Token/credit estimation requires measured provider data.

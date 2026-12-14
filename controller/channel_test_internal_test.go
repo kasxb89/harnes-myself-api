@@ -183,12 +183,14 @@ func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 	ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", origin.Id)}}
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy", nil)
 
+	var before int64
+	require.NoError(t, db.Model(&model.Channel{}).Count(&before).Error)
 	CopyChannel(ctx)
 
 	assert.Contains(t, recorder.Body.String(), "invalid channel settings")
 	var channelCount int64
 	require.NoError(t, db.Model(&model.Channel{}).Count(&channelCount).Error)
-	assert.Equal(t, int64(1), channelCount)
+	assert.Equal(t, before, channelCount)
 }
 
 func TestDeleteChannelResetsProxyCacheWhenPreReadFails(t *testing.T) {

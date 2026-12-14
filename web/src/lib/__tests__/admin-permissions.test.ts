@@ -78,6 +78,7 @@ describe('administrative route permissions', () => {
       '/system-settings/content/customer-service-unsafe',
       '/system-info',
       '/task-plugins',
+      '/request-processing',
     ]) {
       expect(canAccessAdminRoute(user, url), url).toBe(false)
     }

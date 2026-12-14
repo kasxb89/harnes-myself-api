@@ -176,9 +176,9 @@ func BlackrxCatalogAllowsModel(channel *Channel, requestedModel string) bool {
 	}
 	_, priced := ratio_setting.GetModelPrice(requestedModel, false)
 	_, ratioPriced, _ := ratio_setting.GetModelRatio(requestedModel)
-	expression, expressionPriced := billing_setting.ResolveTaskBillingExpr("blackrxai-video", requestedModel, upstreamModel)
+	expression, overridden, expressionPriced := billing_setting.ResolveTaskBillingExpr("blackrxai-video", requestedModel, upstreamModel)
 	schema, _ := plugin.Meta.UsageForModels(upstreamModel, requestedModel)
-	if !priced && !ratioPriced && (!expressionPriced || !billing_setting.TaskExprCompatible(expression, schema)) {
+	if !priced && !ratioPriced && (!expressionPriced || !billing_setting.TaskPriceExpr(expression, overridden, plugin.Meta.RelaysModel(requestedModel)) || !billing_setting.TaskExprCompatible(expression, schema)) {
 		return false
 	}
 	keys := BlackrxEnabledKeys(channel)

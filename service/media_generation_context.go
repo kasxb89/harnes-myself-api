@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -54,7 +53,7 @@ func AttachMediaGenerationQuote(c *gin.Context, q *model.MediaGenerationQuote) e
 	if err := ycapi.ValidateMediaParameterConditions(contract, frozen.Parameters); err != nil {
 		return err
 	}
-	expression, priced := billing_setting.ResolveTaskBillingExpr("ycapi", q.Model, q.Model)
+	expression, priced := resolveMediaTaskPrice(q.Model)
 	if !priced {
 		return errors.New("model_price_unavailable")
 	}

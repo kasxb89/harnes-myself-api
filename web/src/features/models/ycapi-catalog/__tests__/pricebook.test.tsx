@@ -41,7 +41,7 @@ beforeEach(async () => {
 })
 afterEach(cleanup)
 
-it('shows separate procurement, retail and official prices with billing units', () => {
+it('shows separate procurement, retail and official prices with billing units', async () => {
   render(<PricebookTable models={catalog.models} />)
   expect(
     screen.getByRole('columnheader', { name: 'Procurement price' })
@@ -53,6 +53,12 @@ it('shows separate procurement, retail and official prices with billing units', 
     screen.getByRole('columnheader', { name: 'Official benchmark' })
   ).toBeVisible()
   expect(screen.getAllByText('CNY / 1M tokens').length).toBeGreaterThan(0)
+  await userEvent
+    .setup()
+    .type(
+      screen.getByRole('textbox', { name: 'Search prices' }),
+      'gemini-4-argon'
+    )
   expect(screen.getAllByText(/33\.3055$/).length).toBeGreaterThan(0)
 })
 

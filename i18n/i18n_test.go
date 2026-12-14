@@ -134,12 +134,35 @@ func TestLocalesRenderEveryKey(t *testing.T) {
 	})
 	slices.Sort(declared)
 
+	// Yunshu demand workflows also translate literal English messages.
+	// They have no symbolic Go key. Verify them across all languages separately.
+	english, err := localeFS.ReadFile("locales/en.yaml")
+	require.NoError(t, err)
+	var literals map[string]string
+	require.NoError(t, yaml.Unmarshal(english, &literals))
+	for k, v := range literals {
+		if k != v {
+			delete(literals, k)
+		}
+	}
 	keysByLang := make(map[string][]string)
 	for _, lang := range SupportedLanguages() {
 		data, err := localeFS.ReadFile("locales/" + lang + ".yaml")
 		require.NoError(t, err)
 		var messages map[string]string
 		require.NoError(t, yaml.Unmarshal(data, &messages))
+		for key := range literals {
+			require.NotEmpty(t, messages[key], "%s: %s", lang, key)
+			// Literal web messages use named {{param}} substitutions, not
+			// the Go templates used by the symbolic backend keys.
+			rendered := common.NewMessage(messages[key], map[string]any{"count": 5, "image": 8, "video": 128}).Error()
+			assert.NotEmpty(t, rendered)
+			assert.NotContains(t, rendered, "{{")
+			if lang != "en" {
+				assert.NotEqual(t, key, rendered)
+			}
+			delete(messages, key)
+		}
 		for key := range messages {
 			keysByLang[lang] = append(keysByLang[lang], key)
 		}

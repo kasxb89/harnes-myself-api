@@ -39,6 +39,7 @@ import { Route } from '@/routes/_authenticated/video-usage'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { VideoUsagePage } from '..'
+import type { VideoUsageQuery } from '../schema'
 import { emptyVideoPayload, videoPayload } from './fixtures'
 
 const clients: QueryClient[] = []
@@ -81,20 +82,31 @@ function renderPage() {
   )
 }
 function mockResult(data = videoPayload) {
-  return vi.spyOn(api, 'get').mockImplementation(async (_url, options) => ({
-    data: {
-      success: true,
+  return vi.spyOn(api, 'get').mockImplementation(async (_url, options) => {
+    const params = options?.params as VideoUsageQuery
+    return {
       data: {
-        ...data,
-        tasks: {
-          ...data.tasks,
-          page: options?.params.p ?? 1,
-          page_size: options?.params.page_size ?? 20,
-          scope: options?.params.task_scope ?? 'history',
+        success: true,
+        data: {
+          ...data,
+          tasks: {
+            ...data.tasks,
+            page: params?.p ?? 1,
+            page_size: params?.page_size ?? 20,
+            scope: params?.task_scope ?? 'history',
+          },
         },
       },
-    },
-  }))
+    }
+  })
+}
+
+function lastQuery(get: ReturnType<typeof mockResult>): VideoUsageQuery {
+  const params = get.mock.lastCall?.[1]?.params
+  if (!params || typeof params !== 'object') {
+    throw new Error('Expected a video usage query')
+  }
+  return params as VideoUsageQuery
 }
 
 it('restoring read permission starts a fresh request while a cancelled identical request is still settling', async () => {
@@ -248,7 +260,7 @@ it('server pagination, task scope and four explicit filters keep their exact que
   const user = userEvent.setup()
   await user.click(screen.getByRole('tab', { name: 'Task details' }))
   await user.click(screen.getByRole('button', { name: 'Go to next page' }))
-  await waitFor(() => expect(get.mock.lastCall?.[1]?.params.p).toBe(2))
+  await waitFor(() => expect(lastQuery(get).p).toBe(2))
   expect(screen.getByRole('tab', { name: 'Task details' })).toHaveAttribute(
     'aria-selected',
     'true'
@@ -258,7 +270,7 @@ it('server pagination, task scope and four explicit filters keep their exact que
     await screen.findByRole('option', { name: 'Current nonterminal records' })
   )
   await waitFor(() =>
-    expect(get.mock.lastCall?.[1]?.params).toEqual(
+    expect(lastQuery(get)).toEqual(
       expect.objectContaining({ p: 1, task_scope: 'current' })
     )
   )
@@ -465,7 +477,7 @@ it('invalid dates block applying and a today preset is capped to the current tim
   await user.click(screen.getByRole('button', { name: 'Today' }))
   await user.click(screen.getByRole('button', { name: 'Apply filters' }))
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
-  expect(get.mock.lastCall?.[1]?.params.end_timestamp).toBeLessThanOrEqual(
+  expect(lastQuery(get).end_timestamp).toBeLessThanOrEqual(
     Math.floor(Date.now() / 1000)
   )
 })
@@ -591,7 +603,7 @@ it('channel and provider filters apply explicitly while recent windows preserve 
   expect(get).toHaveBeenCalledOnce()
   await user.click(screen.getByRole('button', { name: 'Apply filters' }))
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
-  const applied = get.mock.lastCall?.[1]?.params
+  const applied = lastQuery(get)
   expect(applied).toEqual(
     expect.objectContaining({
       user_id: 7,
@@ -606,7 +618,7 @@ it('channel and provider filters apply explicitly while recent windows preserve 
     await screen.findByRole('button', { name: 'Last 5 minutes' })
   )
   await waitFor(() => expect(get).toHaveBeenCalledTimes(3))
-  const recent = get.mock.lastCall?.[1]?.params
+  const recent = lastQuery(get)
   expect(recent).toEqual(
     expect.objectContaining({
       ...applied,
@@ -618,7 +630,7 @@ it('channel and provider filters apply explicitly while recent windows preserve 
   expect(recent.end_timestamp - recent.start_timestamp).toBe(300)
   await user.click(await screen.findByRole('button', { name: 'Last 1 hour' }))
   await waitFor(() => expect(get).toHaveBeenCalledTimes(4))
-  const hour = get.mock.lastCall?.[1]?.params
+  const hour = lastQuery(get)
   expect(hour.end_timestamp - hour.start_timestamp).toBe(3600)
   expect(hour).toEqual(
     expect.objectContaining({
@@ -655,5 +667,5 @@ it('a missing channel remains an explicit zero-id filter and channel rows use re
     await screen.findByRole('option', { name: 'Unknown channel' })
   )
   await user.click(screen.getByRole('button', { name: 'Apply filters' }))
-  await waitFor(() => expect(get.mock.lastCall?.[1]?.params.channel_id).toBe(0))
+  await waitFor(() => expect(lastQuery(get).channel_id).toBe(0))
 })

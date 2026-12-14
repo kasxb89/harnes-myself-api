@@ -1,11 +1,14 @@
 package claude
 
 import (
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -19,6 +22,47 @@ import (
 
 func commonPointer[T any](value T) *T {
 	return &value
+}
+
+func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, startUsage, deltaUsage, stopReason string // no deltaUsage: the stream broke before message_delta
+		streamText                               bool
+		wantInput, wantOutput                    int
+		wantLocalCount                           bool
+	}{
+		{name: "cache-only refusal keeps zeros", startUsage: `{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20000}}`, deltaUsage: `{"output_tokens":0}`, stopReason: "refusal"},
+		{name: "broken stream keeps cache-only input", startUsage: `{"input_tokens":0,"output_tokens":1,"cache_read_input_tokens":50000}`, streamText: true, wantOutput: 2, wantLocalCount: true},
+		{name: "zeros after streamed text are estimated", startUsage: `{"input_tokens":0,"output_tokens":0}`, deltaUsage: `{"output_tokens":0}`, stopReason: "end_turn", streamText: true, wantInput: 1200, wantOutput: 2, wantLocalCount: true},
+		{name: "zero delta input keeps start input", startUsage: `{"input_tokens":1000,"output_tokens":1}`, deltaUsage: `{"input_tokens":0,"output_tokens":50}`, stopReason: "end_turn", streamText: true, wantInput: 1000, wantOutput: 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"}}
+			info.SetEstimatePromptTokens(1200)
+			state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+			start := fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":%s}}`, tc.startUsage)
+			require.Nil(t, HandleStreamResponseData(c, info, state, start))
+			if tc.streamText {
+				require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`))
+			}
+			if tc.deltaUsage != "" {
+				delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q},"usage":%s}`, tc.stopReason, tc.deltaUsage)
+				require.Nil(t, HandleStreamResponseData(c, info, state, delta))
+				require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"message_stop"}`))
+			}
+			HandleStreamFinalResponse(c, info, state)
+			assert.Equal(t, tc.wantInput, state.Usage.PromptTokens)
+			assert.Equal(t, tc.wantOutput, state.Usage.CompletionTokens)
+			assert.Equal(t, tc.wantLocalCount, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			canonical, ok := state.Usage.BillingUsage.CanonicalUsage()
+			require.True(t, ok)
+			assert.Equal(t, tc.wantInput, canonical.PromptTokens, "settlement must bill the same input")
+			assert.Equal(t, tc.wantOutput, canonical.CompletionTokens)
+		})
+	}
 }
 
 func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
@@ -58,7 +102,11 @@ func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
 
 			require.Len(t, resp.Content, 1)
 			assert.Equal(t, "tool_use", resp.Content[0].Type)
-			assert.Equal(t, tt.want, resp.Content[0].Input)
+			encoded, err := common.Marshal(resp.Content[0].Input)
+			require.NoError(t, err)
+			want, err := common.Marshal(tt.want)
+			require.NoError(t, err)
+			assert.Equal(t, string(want), string(encoded))
 		})
 	}
 }
@@ -453,4 +501,76 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 		transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
 	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
+}
+
+func TestClaudeThinkingTokensMapToOpenAIReasoningTokens(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("non-stream", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatOpenAI,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-5-5"},
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5",` +
+			`"content":[{"type":"thinking","thinking":"short summary","signature":"sig"},{"type":"text","text":"hi"}],` +
+			`"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":120,"output_tokens_details":{"thinking_tokens":40}}}`
+		claudeInfo := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+		require.Nil(t, HandleClaudeResponseData(c, info, claudeInfo, nil, []byte(body)))
+
+		var resp dto.OpenAITextResponse
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, 120, resp.Usage.CompletionTokens)
+		assert.Equal(t, 40, resp.Usage.CompletionTokenDetails.ReasoningTokens)
+	})
+
+	t.Run("stream message_delta", func(t *testing.T) {
+		claudeInfo := &ClaudeResponseInfo{Usage: &dto.Usage{PromptTokens: 4, CompletionTokens: 2}}
+		ok := FormatClaudeResponseInfo(&dto.ClaudeResponse{
+			Type: "message_delta",
+			Usage: &dto.ClaudeUsage{
+				OutputTokens:        300,
+				OutputTokensDetails: &dto.ClaudeOutputTokensDetails{ThinkingTokens: 75},
+			},
+		}, nil, claudeInfo)
+		require.True(t, ok)
+		usage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
+		assert.Equal(t, 300, usage.CompletionTokens)
+		assert.Equal(t, 75, usage.CompletionTokenDetails.ReasoningTokens)
+	})
+
+	t.Run("stream message_delta reported zero replaces, absent keeps", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			details *dto.ClaudeOutputTokensDetails
+			want    int
+		}{
+			{name: "explicit zero", details: &dto.ClaudeOutputTokensDetails{ThinkingTokens: 0}, want: 0},
+			{name: "absent", details: nil, want: 40},
+		} {
+			claudeInfo := &ClaudeResponseInfo{Usage: &dto.Usage{PromptTokens: 4, CompletionTokens: 50}}
+			claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = 40
+			require.True(t, FormatClaudeResponseInfo(&dto.ClaudeResponse{
+				Type:  "message_delta",
+				Usage: &dto.ClaudeUsage{OutputTokens: 120, OutputTokensDetails: tc.details},
+			}, nil, claudeInfo))
+			assert.Equal(t, tc.want, claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens, tc.name)
+		}
+	})
+
+	t.Run("bounded by output_tokens", func(t *testing.T) {
+		for _, tc := range []struct{ thinking, output, want int }{
+			{thinking: 500, output: 100, want: 100},
+			{thinking: -5, output: 100, want: 0},
+		} {
+			usage := relayconvert.UsageFromClaudeAPIUsage(&dto.ClaudeUsage{
+				InputTokens:         1,
+				OutputTokens:        tc.output,
+				OutputTokensDetails: &dto.ClaudeOutputTokensDetails{ThinkingTokens: tc.thinking},
+			})
+			assert.Equal(t, tc.want, usage.CompletionTokenDetails.ReasoningTokens)
+		}
+	})
 }

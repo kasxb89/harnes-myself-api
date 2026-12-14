@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/codebloom"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/modelpricebook"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	builtinplugins "github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/service"
@@ -107,12 +108,19 @@ func TestConfiguredModelPricebookNativeQuoteUsesCurrentEvidenceAndExpression(t *
 	row := read()
 	assert.Equal(t, "enabled", row.State)
 	assert.Nil(t, row.Pricing, "zero-valued default usage must not masquerade as the native price")
+	assert.Nil(t, row.ApprovedQuote, "credits without conversion evidence cannot be advertised as CNY")
+	def.MediaExecution.PriceExamples.CostConversion = &model.ModelMediaPriceCostConversion{
+		SchemaVersion: 1, Unit: "CREDIT", PerUSD: "7.2", CNYPerUSD: "7.3", BalanceEvidenceSHA256: strings.Repeat("e", 64),
+	}
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+	row = read()
+	require.Nil(t, row.Pricing)
 	require.NotNil(t, row.ApprovedQuote)
-	assert.Equal(t, "account_credit_snapshot", row.ApprovedQuote.Basis)
+	assert.Equal(t, "frozen_credit_to_cny", row.ApprovedQuote.Basis)
 	assert.Equal(t, "CNY", row.ApprovedQuote.Currency)
 	require.Len(t, row.ApprovedQuote.Prices, 1)
 	price := row.ApprovedQuote.Prices[0]
-	assert.Equal(t, float64(2), price.ProcurementCNY)
+	assert.InDelta(t, 2*7.3/7.2, price.ProcurementCNY, 1e-12)
 	assert.Equal(t, "CNY / image", price.Unit)
 	assert.Equal(t, "output", price.Direction)
 	assert.Equal(t, params, price.Params)
@@ -120,8 +128,11 @@ func TestConfiguredModelPricebookNativeQuoteUsesCurrentEvidenceAndExpression(t *
 	result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
 	require.NoError(t, err)
 	require.NotNil(t, price.RetailCNY)
-	assert.InDelta(t, float64(result.ActualQuotaAfterGroup)/common.QuotaPerUnit*7.3, *price.RetailCNY, 1e-12)
-	assert.Contains(t, row.ApprovedQuote.Source, "免费账号整单报价示例")
+	// This positive affine tariff has zero intercept. Its frozen, positive
+	// vendor-credit quote includes exactly one quota for the rounding margin.
+	assert.InDelta(t, float64(result.ActualQuotaAfterGroup+1)/common.QuotaPerUnit*7.3, *price.RetailCNY, 1e-12)
+	assert.Greater(t, *price.RetailCNY, price.ProcurementCNY)
+	assert.Contains(t, row.ApprovedQuote.Source, "免费整单报价及冻结换算")
 	assert.Contains(t, row.ApprovedQuote.Source, "旧接口原价保留")
 	def.MediaExecution.PriceExamples.ExpressionSHA256 = strings.Repeat("d", 64)
 	row = read()
@@ -257,7 +268,13 @@ func TestConfiguredModelPricebookDatabase(t *testing.T) {
 		require.True(t, envelope.Success)
 		assert.Contains(t, response.Body.String(), "registry-only-model")
 		assert.Contains(t, response.Body.String(), "ycapi-minimax-h3")
-		require.Len(t, envelope.Data.Rows, 109)
+		quotes, err := modelpricebook.Snapshot()
+		require.NoError(t, err)
+		candidates, err := codebloom.Models()
+		require.NoError(t, err)
+		// The inventory includes all approved quotes plus the four fixture
+		// identities without a quote: retired, excluded, and two metadata rows.
+		require.Len(t, envelope.Data.Rows, len(quotes)+4)
 		row := envelope.Data.Rows[0]
 		assert.Equal(t, "MiniMax-H3", row.ModelName)
 		assert.Equal(t, "metaso.cn", row.UpstreamHost)
@@ -313,8 +330,8 @@ func TestConfiguredModelPricebookDatabase(t *testing.T) {
 				}
 			}
 		}
-		assert.Equal(t, 42, codebloomCandidates, "38 current candidates and four retained historical quotes")
-		assert.Equal(t, 105, approved)
+		assert.Equal(t, len(candidates), codebloomCandidates, "include every reviewed CodeBloom identity")
+		assert.Equal(t, len(quotes), approved)
 		for _, secret := range []string{"secret-channel-key", "secret-url-password", "secret-query", "secret-old-key", "secret-new-key"} {
 			assert.NotContains(t, response.Body.String(), secret)
 		}

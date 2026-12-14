@@ -330,7 +330,11 @@ func TestYcapiApprovedCatalogPricesAndSafeOrdinaryDiscovery(t *testing.T) {
 			assert.Equal(t, approved.Prices[i].Official.String(), reference["official_cny"])
 			assert.Equal(t, approved.Prices[i].OfficialModel, reference["model"])
 			assert.Equal(t, approved.Prices[i].OfficialSource, reference["source_url"])
-			assert.Equal(t, "2026-10-31", reference["checked_at"])
+			checkedAt := approved.Prices[i].OfficialCheckedAt
+			if checkedAt == "" {
+				checkedAt = "2026-10-31"
+			}
+			assert.Equal(t, checkedAt, reference["checked_at"])
 			assert.Equal(t, approved.Prices[i].Retail.String(), price["retail_cny"])
 			if approved.Kind == "video" || approved.Kind == "image" {
 				assert.Equal(t, approved.Prices[i].OfficialTotal.String(), reference["official_total_cny"])
@@ -341,8 +345,8 @@ func TestYcapiApprovedCatalogPricesAndSafeOrdinaryDiscovery(t *testing.T) {
 			assert.EqualValues(t, 8192, entry["max_output_tokens"])
 		}
 	}
-	assert.Equal(t, 43, count)
-	assert.Equal(t, 113, originalPriceRows)
+	assert.Equal(t, 58, count)
+	assert.Equal(t, 143, originalPriceRows)
 	for _, key := range []string{"procurement", "lane_id", "channel_id", "synthetic-ycapi-only", "ycapi-flux-2\"", "ycapi-seedance-2-5-special\""} {
 		assert.NotContains(t, models.Body.String(), key)
 	}
@@ -386,9 +390,10 @@ func TestYcapiApprovedCatalogPricesAndSafeOrdinaryDiscovery(t *testing.T) {
 	assert.NotContains(t, protected.Body.String(), `"procurementCny"`)
 	source, err := plugins.Source("ycapi")
 	require.NoError(t, err)
-	for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.3"} {
+	for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
 		t.Run("executing-"+version, func(t *testing.T) {
-			versionSource := strings.Replace(source, `version: "1.0.3"`, `version: "`+version+`"`, 1)
+			require.Contains(t, source, `version: "1.0.6"`)
+			versionSource := strings.Replace(source, `version: "1.0.6"`, `version: "`+version+`"`, 1)
 			_, err := jsplugin.DefaultRegistry.Register(versionSource, jsplugin.Options{})
 			require.NoError(t, err)
 			model.InvalidatePricingCache()
@@ -429,7 +434,7 @@ func TestYcapiApprovedCatalogPricesAndSafeOrdinaryDiscovery(t *testing.T) {
 				assert.Equal(t, version, item.Parameters["x-task-plugin-runtime"].(map[string]any)["version"])
 				_, recovery := item.Parameters["x-image-receipt-recovery"]
 				assert.Equal(t, version != "1.0.0", recovery)
-				if version != "1.0.2" && version != "1.0.3" {
+				if version == "1.0.0" || version == "1.0.1" {
 					for _, branch := range item.Parameters["oneOf"].([]any) {
 						properties := branch.(map[string]any)["properties"].(map[string]any)
 						assert.Equal(t, []any{"1:1"}, properties["size"].(map[string]any)["enum"])
@@ -1048,6 +1053,8 @@ func TestYcapiAll44VideoQuotesUseExactApprovedQualityAndCNY(t *testing.T) {
 				assert.False(t, quote.Charged)
 				assert.False(t, quote.Reserved)
 				assert.False(t, quote.Submitted)
+				require.Len(t, quote.Segments, 1)
+				assert.NotContains(t, quote.Segments[0].Usage, "vendor_credits")
 				actual := decimal.RequireFromString(quote.EstimatedTotal)
 				tolerance := decimal.NewFromFloat(2 * quote.USDExchangeRate / quote.QuotaPerUSD)
 				assert.True(t, actual.Sub(m.Prices[index].RetailTotal).Abs().LessThanOrEqual(tolerance), "%s differs from the exact approved total %s", actual, m.Prices[index].RetailTotal)

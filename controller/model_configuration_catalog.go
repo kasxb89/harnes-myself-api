@@ -73,7 +73,7 @@ func projectUnifiedModelCatalog(c *gin.Context, rows []any, idKey string, groups
 			}
 			for key, value := range currentRow {
 				switch key {
-				case "parameters", "retail_price_rows", "context_window", "max_output_tokens", "default_output_tokens", "display_name", "kind":
+				case "enable_groups", "parameters", "retail_price_rows", "context_window", "max_output_tokens", "default_output_tokens", "display_name", "kind":
 					continue
 				}
 				row[key] = value

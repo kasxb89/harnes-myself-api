@@ -26,7 +26,7 @@ func TestModelRedisRateLimitReservesConcurrentAdmissionAndRetainsUnknown(t *test
 	userID := 7200000 + int(modelRateLimitTestUsers.Add(1))
 	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	router := gin.New()
-	router.GET("/:outcome", func(c *gin.Context) { c.Set("id", userID) }, redisRateLimitHandler(60, 0, 1), func(c *gin.Context) {
+	router.GET("/:outcome", func(c *gin.Context) { c.Set("id", userID) }, redisRateLimitHandler(fmt.Sprint(userID), 60, 0, 1), func(c *gin.Context) {
 		status := relaycommon.NewStreamStatus()
 		switch c.Param("outcome") {
 		case "pending":
@@ -77,7 +77,7 @@ func TestModelRedisUnknownTaskFailureDoesNotFreeAdmission(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	router := gin.New()
 	userID := 7200000 + int(modelRateLimitTestUsers.Add(1))
-	router.GET("/", func(c *gin.Context) { c.Set("id", userID) }, redisRateLimitHandler(60, 0, 1), func(c *gin.Context) {
+	router.GET("/", func(c *gin.Context) { c.Set("id", userID) }, redisRateLimitHandler(fmt.Sprint(userID), 60, 0, 1), func(c *gin.Context) {
 		c.Set("media_durable_submission", &service.MediaSubmission{Unknown: true, MayHaveSent: true})
 		c.Status(http.StatusServiceUnavailable)
 	})
@@ -166,7 +166,7 @@ func TestModelRedisRejectedBeforeRelayFreesOnlyOwnReservation(t *testing.T) {
 	require.NoError(t, client.Set(context.Background(), fmt.Sprintf("rateLimit:%d", userID), "wrong-total-type", 0).Err())
 	calls := 0
 	router := gin.New()
-	router.GET("/", func(c *gin.Context) { c.Set("id", userID) }, redisRateLimitHandler(60, 1, 1), func(c *gin.Context) { calls++; c.Status(http.StatusOK) })
+	router.GET("/", func(c *gin.Context) { c.Set("id", userID) }, redisRateLimitHandler(fmt.Sprint(userID), 60, 1, 1), func(c *gin.Context) { calls++; c.Status(http.StatusOK) })
 	require.Equal(t, http.StatusInternalServerError, performRateLimitRequest(router, "/", "127.0.0.1:1000").Code)
 	require.Zero(t, calls)
 	require.False(t, server.Exists(fmt.Sprintf("rateLimit:model-success:v2:pending:%d", userID)))

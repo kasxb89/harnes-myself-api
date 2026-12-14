@@ -30,16 +30,12 @@ import { api } from '@/lib/api'
 
 import { formatCatalogCny } from '../price-format'
 import { QuotePreviewForm } from '../quote-preview'
-import { ycapiCatalogSchema } from '../types'
+import { ycapiCatalogSchema, ycapiModelSchema } from '../types'
 
-const catalog = ycapiCatalogSchema.parse(
-  JSON.parse(
-    readFileSync(
-      path.resolve(process.cwd(), '../pkg/ycapi/catalog.json'),
-      'utf8'
-    )
-  )
+const rawCatalog = JSON.parse(
+  readFileSync(path.resolve(process.cwd(), '../pkg/ycapi/catalog.json'), 'utf8')
 )
+const catalog = ycapiCatalogSchema.parse(rawCatalog)
 const clients: QueryClient[] = []
 beforeEach(async () => {
   await i18next.changeLanguage('en')
@@ -64,13 +60,58 @@ function renderPreview(id: string) {
   )
   return model
 }
-it('keeps the selected43 models and113 original price rows in the API schema', () => {
-  expect(catalog.models).toHaveLength(43)
+it('accepts the full embedded offline catalog without enabling generation', () => {
+  expect(catalog.models).toHaveLength(58)
+  expect(catalog.count).toBe(catalog.models.length)
   expect(
     catalog.models.reduce((n, m) => n + (m.priceRows?.length || 0), 0)
-  ).toBe(113)
+  ).toBe(143)
+  expect(catalog.priceRows).toBe(143)
   expect(catalog.generationEnabled).toBe(false)
 })
+it('preserves the published Luna amounts even above the official benchmark', () => {
+  const rows = catalog.models.find(
+    (m) => m.id === 'ycapi-gpt-6-luna'
+  )?.priceRows
+  expect(rows).toMatchObject([
+    {
+      direction: 'input',
+      procurementCny: 0.7083084442,
+      retailCny: 0.84997013304,
+      officialCny: 0.73,
+    },
+    {
+      direction: 'output',
+      procurementCny: 3.541542221,
+      retailCny: 4.2498506652,
+      officialCny: 3.65,
+    },
+  ])
+  expect(rows?.[0].retailZhe).toBeGreaterThan(10)
+})
+
+it('rejects blanks, missing prices, mismatched identities and unapproved premiums', () => {
+  const model = rawCatalog.models.find(
+    (m: { id: string }) => m.id === 'ycapi-gpt-6-luna'
+  )
+  for (const patch of [
+    { retailCny: '' },
+    { procurementCny: undefined },
+    { retailCny: 'Infinity' },
+    { officialCny: '0' },
+    { retailPolicy: undefined },
+    { modelId: 'other' },
+    { direction: 'output' },
+  ]) {
+    expect(
+      ycapiModelSchema.safeParse({
+        ...model,
+        priceRows: [{ ...model.priceRows[0], ...patch }, model.priceRows[1]],
+      }).success
+    ).toBe(false)
+  }
+})
+
 it('video selection submits the whole selected specification and clears an obsolete quote', async () => {
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {

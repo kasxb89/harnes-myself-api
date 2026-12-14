@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/ycapi"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -94,7 +93,7 @@ func capturedNativeSupplierPolicyScope(c *gin.Context, info *relaycommon.RelayIn
 	if !bound || binding != MediaGenerationBinding(&private.Quote) {
 		return false
 	}
-	expression, priced := billing_setting.ResolveTaskBillingExpr("ycapi", capture.Name, capture.Name)
+	expression, priced := resolveMediaTaskPrice(capture.Name)
 	return priced && validateMediaGenerationStrictQuote(&private.Quote, private.Frozen, expression) == nil
 }
 

@@ -25,7 +25,9 @@ import type {
   NavGroup,
   NavItem,
   ResolvedSidebarView,
+  SidebarBadges,
 } from '@/components/layout/types'
+import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
 import { canAccessAdminRoute } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
@@ -82,7 +84,9 @@ export function useSidebarView(): ResolvedSidebarView {
   const { t } = useTranslation()
   const pathname = useLocation({ select: (l) => l.pathname })
   const user = useAuthStore((s) => s.auth.user)
-  const rootSidebarData = useSidebarData()
+  const modelPricingBadge = useModelPricingIssueBadge()
+  const badges: SidebarBadges = { modelPricing: modelPricingBadge }
+  const rootSidebarData = useSidebarData(badges)
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 
   const rootNavGroups = useMemo<NavGroup[]>(
@@ -103,7 +107,7 @@ export function useSidebarView(): ResolvedSidebarView {
       key: view.id,
       view,
       navGroups: view
-        .getNavGroups(t)
+        .getNavGroups(t, badges)
         .map((group) => ({
           ...group,
           items: filterAccessibleItems(group.items, user),

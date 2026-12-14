@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
@@ -23,13 +24,28 @@ import { afterEach, expect, it } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { SidebarModulesCard } from '../components/sidebar-modules-card'
 
 const originalAdapter = api.defaults.adapter
+const client = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+})
+function renderSettings() {
+  client.setQueryData(STATUS_QUERY_KEY, {
+    SidebarModulesAdmin: JSON.stringify({ console: { token: false } }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <SidebarModulesCard />
+    </QueryClientProvider>
+  )
+}
 afterEach(() => {
   cleanup()
+  client.clear()
   api.defaults.adapter = originalAdapter
   useAuthStore.getState().auth.reset()
 })
@@ -71,11 +87,14 @@ it('loads legacy preferences, exposes business modules and saves independent tog
       config,
     }
   }) satisfies AxiosAdapter
-  render(<SidebarModulesCard />)
+  renderSettings()
   const profits = await screen.findByRole('switch', { name: 'Model profits' })
   expect(profits).toHaveAttribute('aria-checked', 'true')
   expect(
     screen.queryByRole('switch', { name: 'System Settings' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('switch', { name: 'API Keys' })
   ).not.toBeInTheDocument()
   await user.click(profits)
   await user.click(screen.getByRole('button', { name: 'Save Changes' }))
@@ -112,7 +131,7 @@ it('blocks saving while loading or after a failed load and allows a deliberate r
       config,
     }
   }) satisfies AxiosAdapter
-  render(<SidebarModulesCard />)
+  renderSettings()
   expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
   await waitFor(() => expect(finish).toBeTypeOf('function'))
   await act(async () => {

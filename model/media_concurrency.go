@@ -600,8 +600,16 @@ func MediaLegacyIdentityUnknown(task *Task) bool {
 	if task == nil || IsH3Task(task) || task.Status == TaskStatusSuccess || strings.TrimSpace(task.PrivateData.Key) != "" {
 		return false
 	}
+	if TaskRequiresMediaRouteBinding(task) {
+		return true
+	}
+	// OAuth task plugins pin a credential account instead of a raw API key.
+	// Never substitute it for an existing media/H3 route binding.
+	if strings.TrimSpace(task.PrivateData.CredentialAccount) != "" {
+		return false
+	}
 	_, known := mediaTaskPlugin(task.Platform)
-	return TaskRequiresMediaRouteBinding(task) || !known
+	return !known
 }
 
 func mediaTaskPlugin(platform constant.TaskPlatform) (*jsplugin.LoadedPlugin, bool) {
@@ -678,7 +686,7 @@ func guardMediaLegacyIdentity(tx *gorm.DB, kind string) error {
 		}
 		resolvedKind := TaskMediaKind(task)
 		_, knownPlugin := mediaTaskPlugin(task.Platform)
-		if resolvedKind == kind || resolvedKind == "" && (!knownPlugin || TaskRequiresMediaRouteBinding(task)) {
+		if resolvedKind == kind || resolvedKind == "" && (TaskRequiresMediaRouteBinding(task) || !knownPlugin && strings.TrimSpace(task.PrivateData.CredentialAccount) == "") {
 			return ErrMediaLegacyIdentity
 		}
 		return nil

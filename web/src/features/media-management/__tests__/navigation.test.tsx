@@ -40,6 +40,7 @@ import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { mediaPayload } from '@/features/media-operations/__tests__/fixtures'
+import type { MediaOperationsQuery } from '@/features/media-operations/schema'
 import { videoPayload } from '@/features/video-usage/__tests__/fixtures'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
@@ -673,7 +674,10 @@ it.each(['image', 'video'] as const)(
     expect(
       get.mock.calls
         .filter((call) => call[0] === '/api/media-operations')
-        .every((call) => call[1]?.params?.media_kind === kind)
+        .every(
+          (call) =>
+            (call[1]?.params as MediaOperationsQuery)?.media_kind === kind
+        )
     ).toBe(true)
   }
 )

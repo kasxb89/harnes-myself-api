@@ -44,6 +44,28 @@ import (
 // accessTokenExemptRoutes are /api routes that never reach dashboard
 // authentication, so a personal access token has no rule to satisfy there.
 var accessTokenExemptRoutes = []string{
+	// Boss login endpoints, public showcases and independently signed content.
+	"GET /api/boss/auth/state",
+	"GET /api/boss/capabilities",
+	"GET /api/community-demand-management/attachments/:attachment_id/content",
+	"GET /api/product/community-demands/attachments/:attachment_id/content",
+	"GET /api/product/demand-service-media/:profile_id/:attachment_id/content",
+	"GET /api/product/demand-showcases",
+	"GET /api/product/demand-showcases/:showcase_id",
+	"GET /api/product/demand-showcases/assets/:showcase_id/:attachment_id/content",
+	"GET /api/product/demand-showcases/config",
+	"GET /api/product/demands/attachments/:attachment_id/content",
+	"GET /api/product/forum/attachments/:attachment_id/content",
+	"HEAD /api/community-demand-management/attachments/:attachment_id/content",
+	"HEAD /api/product/community-demands/attachments/:attachment_id/content",
+	"HEAD /api/product/demand-service-media/:profile_id/:attachment_id/content",
+	"HEAD /api/product/demand-showcases/assets/:showcase_id/:attachment_id/content",
+	"HEAD /api/product/demands/attachments/:attachment_id/content",
+	"HEAD /api/product/forum/attachments/:attachment_id/content",
+	"POST /api/boss/phone/challenge",
+	"POST /api/boss/phone/login",
+	"POST /api/boss/phone/verify",
+
 	// Anonymous pages and setup.
 	"GET /api/setup",
 	"POST /api/setup",
@@ -279,6 +301,44 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 		require.True(t, ok, key)
 		assert.Equal(t, "scope", rule.Kind(), key)
 		assert.Equal(t, service.AccessTokenScopeOf(permission), rule.Scope(), key)
+	}
+}
+
+func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
+	engine := newAccessTokenScopeTestEngine(t)
+	for _, tc := range []struct {
+		name, scope string
+		role, want  int
+	}{
+		{"guest", "", 0, http.StatusUnauthorized},
+		{"member", "log:read", common.RoleCommonUser, http.StatusForbidden},
+		{"admin-profile", "profile:read", common.RoleAdminUser, http.StatusForbidden},
+		{"admin-denied", "log:read", common.RoleAdminUser, http.StatusForbidden},
+		{"admin-log", "log:read", common.RoleAdminUser, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil)
+			if tc.role != 0 {
+				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
+				require.NoError(t, model.DB.Create(&user).Error)
+				if tc.role == common.RoleAdminUser {
+					require.NoError(t, authz.SetUserPermissions(user.Id, authz.PermissionsMap{"operations": {"read": tc.name != "admin-denied"}}))
+				}
+				suffix, err := common.GenerateRandomCharsKey(43)
+				require.NoError(t, err)
+				raw := model.AccessTokenPrefix + suffix
+				token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+				require.NoError(t, token.SetScopes([]string{tc.scope}))
+				require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+				req.Header.Set("Authorization", "Bearer "+raw)
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
+			assert.Equal(t, tc.want, recorder.Code)
+			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+		})
 	}
 }
 

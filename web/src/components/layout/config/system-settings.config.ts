@@ -39,7 +39,7 @@ import { getSiteSectionNavItems } from '@/features/system-settings/site/section-
 import { canAccessAdminRoute } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { NavGroup, NavItem, SidebarView } from '../types'
+import type { NavGroup, NavItem, SidebarBadges, SidebarView } from '../types'
 
 /**
  * Sidebar nav groups for the System Settings nested view.
@@ -48,7 +48,10 @@ import type { NavGroup, NavItem, SidebarView } from '../types'
  * header already provides top-level context — the inner group label
  * scopes the items as "administration" actions.
  */
-function getSystemSettingsNavGroups(t: TFunction): NavGroup[] {
+function getSystemSettingsNavGroups(
+  t: TFunction,
+  badges: SidebarBadges
+): NavGroup[] {
   const user = useAuthStore.getState().auth.user
   const groups: NavGroup[] = [
     {
@@ -68,7 +71,10 @@ function getSystemSettingsNavGroups(t: TFunction): NavGroup[] {
         {
           title: t('Billing & Payment'),
           icon: CreditCard,
-          items: getBillingSectionNavItems(t),
+          badge: badges.modelPricing,
+          items: getBillingSectionNavItems(t, {
+            'model-pricing': badges.modelPricing,
+          }),
         },
         {
           title: t('Models'),

@@ -32,6 +32,7 @@ import {
 } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
 
+import { CommandMenu } from '@/components/command-menu'
 import { SearchProvider } from '@/context/search-provider'
 import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
@@ -87,6 +88,7 @@ function NavigationProbe() {
           </section>
         ))}
       </nav>
+      <CommandMenu />
     </SearchProvider>
   )
 }
@@ -354,6 +356,8 @@ it('places the model price list in finance and groups existing client controls u
       .getAllByRole('link')
       .map((link) => link.getAttribute('href'))
   ).toEqual([
+    '/forum-management',
+    '/demand-management',
     '/client-model-config',
     '/user-surveys',
     '/creation-content',

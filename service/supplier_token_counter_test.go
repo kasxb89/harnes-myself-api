@@ -66,6 +66,26 @@ func TestSupplierTokenCounterRecipeAdmission(t *testing.T) {
 	assert.False(t, supplierOrdinaryTokenBody(map[string]any{"messages": []any{"text"}}, "anthropic", domain.Token))
 }
 
+func TestSupplierTokenCounterTypedCountersWithoutWireEvidence(t *testing.T) {
+	details := dto.InputTokenDetails{
+		CacheCreationInputTokens: 7, CacheWriteTokens: 4,
+		CacheWriteTokensDetails: &dto.CacheWriteTokenDetails{TTL30mTokens: 5, TTL12hTokens: 2},
+	}
+	view, ok := supplierTokenPrefixCounters(details, 10)
+	require.True(t, ok)
+	assert.False(t, view.WriteUnreported)
+	assert.Equal(t, 7, view.Write)
+	require.NotNil(t, view.Write12h)
+	assert.Equal(t, 2, *view.Write12h)
+	details.CacheWriteTokensDetails.TTL12hTokens++
+	_, ok = supplierTokenPrefixCounters(details, 10)
+	assert.False(t, ok, "typed TTL buckets cannot exceed the write count")
+	details.CacheWriteTokensDetails = nil
+	details.CacheCreationInputTokens = -1
+	_, ok = supplierTokenPrefixCounters(details, 10)
+	assert.False(t, ok, "a negative alias cannot be hidden by a positive count")
+}
+
 func TestSupplierTokenCounterAliasesAndTTL(t *testing.T) {
 	for _, details := range []string{
 		`{"cached_tokens":10,"cache_write_tokens":10}`,
@@ -81,10 +101,10 @@ func TestSupplierTokenCounterAliasesAndTTL(t *testing.T) {
 	}
 	usage := supplierCounterUsage(t, `{"cache_creation_input_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}}`)
 	clone := dto.CloneBillingUsage(usage.BillingUsage)
-	usage.BillingUsage.OpenAIUsage.PromptTokensDetails.CacheCreationInputTokens[0] = '9'
-	usage.BillingUsage.OpenAIUsage.PromptTokensDetails.CacheWriteTokensDetails[0] = '['
-	assert.Equal(t, "0", string(clone.OpenAIUsage.PromptTokensDetails.CacheCreationInputTokens))
-	assert.JSONEq(t, `{"ttl_30m_tokens":0,"ttl_12h_tokens":0}`, string(clone.OpenAIUsage.PromptTokensDetails.CacheWriteTokensDetails))
+	usage.BillingUsage.OpenAIUsage.PromptTokensDetails.PrivateCacheCreationInputTokens[0] = '9'
+	usage.BillingUsage.OpenAIUsage.PromptTokensDetails.PrivateCacheWriteTokensDetails[0] = '['
+	assert.Equal(t, "0", string(clone.OpenAIUsage.PromptTokensDetails.PrivateCacheCreationInputTokens))
+	assert.JSONEq(t, `{"ttl_30m_tokens":0,"ttl_12h_tokens":0}`, string(clone.OpenAIUsage.PromptTokensDetails.PrivateCacheWriteTokensDetails))
 	usage.BillingUsage = clone
 	view, ok := supplierTokenCounters(usage, 100)
 	require.True(t, ok)
@@ -117,7 +137,7 @@ func TestSupplierTokenCounterAliasesAndTTL(t *testing.T) {
 	view, ok = supplierTokenCounters(merged, 100)
 	require.True(t, ok)
 	assert.Equal(t, 10, view.Write, "a later Responses sidecar with only the new counter must replace its earlier value")
-	last.InputTokensDetails.CacheWriteTokensDetails = []byte(`{"ttl_future_tokens":1}`)
+	last.InputTokensDetails.PrivateCacheWriteTokensDetails = []byte(`{"ttl_future_tokens":1}`)
 	last.BillingUsage = dto.NewOpenAIResponsesBillingUsage(&last)
 	merged.BillingUsage = dto.MergeBillingUsageNonZero(first.BillingUsage, last.BillingUsage)
 	_, ok = supplierTokenCounters(merged, 100)
@@ -208,6 +228,32 @@ func TestSupplierTokenCounterStrictMargin(t *testing.T) {
 	assert.False(t, supplierTokenMarginProven(`tier("original",p*(8.4/7.3)+c*(25.2/7.3))`, 1, &copy, policy), "the retained Qwen overlap counterexample stays rejected")
 }
 
+func TestSupplierTokenCounterPreservesOnlyBoundRetailSemantics(t *testing.T) {
+	_, domain := supplierCounterFixture()
+	hash := billingexpr.ExprHashString(supplierCounterRetail)
+	usage := supplierCounterUsage(t, `{"cache_write_tokens":2,"cache_creation_input_tokens":6,"cache_write_tokens_details":{"ttl_12h_tokens":6}}`)
+	canonical := effectiveBillingUsage(usage)
+	info := &relaycommon.RelayInfo{TieredBillingSnapshot: &billingexpr.BillingSnapshot{ExprHash: hash}}
+	used := billingexpr.UsedVars(supplierCounterRetail)
+	standard := BuildTieredTokenParams(supplierCounterRetailUsage(info, canonical), false, used)
+	assert.Equal(t, 12.0, standard.CC, "ordinary rc.52 bills the larger alias at the long-write price")
+	assert.Equal(t, 4.0, standard.P)
+	info.SupplierLiabilitySnapshot = &supplierTextLiabilitySnapshot{CounterCost: &supplierTokenCounterSnapshot{
+		Token: *domain.Token, RetailExpressionSHA256: hash,
+	}}
+	retail := BuildTieredTokenParams(supplierCounterRetailUsage(info, canonical), false, used)
+	assert.Equal(t, 2.0, retail.CC, "the review priced only the original write count")
+	assert.Equal(t, 8.0, retail.P)
+	assert.Equal(t, 6, canonical.PromptTokensDetails.CacheWrite12hTokens())
+	cost, ok := supplierTokenCounters(usage, 100)
+	require.True(t, ok)
+	assert.Equal(t, 6, cost.Write)
+	require.NotNil(t, cost.Write12h)
+	assert.Equal(t, 6, *cost.Write12h)
+	info.TieredBillingSnapshot.ExprHash = "unrelated-price"
+	assert.Same(t, canonical, supplierCounterRetailUsage(info, canonical))
+}
+
 func TestSupplierTokenCounterTierAndLegacyBilling(t *testing.T) {
 	policy, domain := supplierCounterFixture()
 	expression := `len<272000 ? (` + supplierCounterRetail + `) : (` + supplierCounterRetail + `)*2`
@@ -217,7 +263,7 @@ func TestSupplierTokenCounterTierAndLegacyBilling(t *testing.T) {
 		snapshot := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprVersion: 1, ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: 500000}
 		before, err := billingexpr.ComputeTieredQuota(snapshot, billingexpr.TokenParams{P: prompt, Len: prompt})
 		require.NoError(t, err)
-		usage := &dto.Usage{PromptTokens: int(prompt), PromptTokensDetails: dto.InputTokenDetails{CacheCreationInputTokens: []byte(`100`), CacheWriteTokensDetails: []byte(`{"ttl_12h_tokens":100}`)}}
+		usage := &dto.Usage{PromptTokens: int(prompt), PromptTokensDetails: dto.InputTokenDetails{PrivateCacheCreationInputTokens: []byte(`100`), PrivateCacheWriteTokensDetails: []byte(`{"ttl_12h_tokens":100}`)}}
 		params := BuildTieredTokenParams(usage, false, billingexpr.UsedVarsByHash(expression, snapshot.ExprHash))
 		assert.Zero(t, params.CC, "new cost-only aliases never reprice an old accepted snapshot")
 		after, err := billingexpr.ComputeTieredQuota(snapshot, params)

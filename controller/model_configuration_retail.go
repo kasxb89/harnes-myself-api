@@ -205,10 +205,10 @@ func unifiedRetailSpecificationPrice(ctx context.Context, name, native string, c
 	if quantity <= 0 || math.IsNaN(quantity) || math.IsInf(quantity, 0) {
 		return "", false, false
 	}
-	expression, configured := billing_setting.ResolveTaskBillingExpr(plugin.Meta.Key, name, native)
+	expression, overridden, configured := billing_setting.ResolveTaskBillingExpr(plugin.Meta.Key, name, native)
 	var usd float64
 	if configured {
-		if billingexpr.UsesFixedPricing(expression) {
+		if !billing_setting.TaskPriceExpr(expression, overridden, plugin.Meta.RelaysModel(name)) || billingexpr.UsesFixedPricing(expression) {
 			return "", false, false
 		}
 		var evalErr error

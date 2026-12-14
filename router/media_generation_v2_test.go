@@ -900,6 +900,22 @@ func TestMediaGenerationV2UploadOwnsBodyLimitAndEncoding(t *testing.T) {
 	}
 }
 
+// New quotes bind a separate supplier credit conversion, including when
+// the retail expression does not depend on credits. This is a local fixture.
+func syntheticMediaCreditRate(t *testing.T, request *http.Request, reads *atomic.Int64) *http.Response {
+	t.Helper()
+	require.Equal(t, http.MethodGet, request.Method)
+	require.Equal(t, "ycapi.token6688.com", request.URL.Host)
+	require.Equal(t, "/v1/skills/balance", request.URL.Path)
+	reads.Add(1)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"credits":{"unit":"CREDIT","per_usd":7.2}}`)),
+		Request:    request,
+	}
+}
+
 func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
 	isolateNativeMediaFixtureOptions(t)
@@ -919,7 +935,11 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 	publishSyntheticNativeMediaContracts(t, contracts)
 	var vendorUploads, estimates, dryRuns, generationPosts atomic.Int64
 	client, oldTransport := service.GetHttpClient(), service.GetHttpClient().Transport
+	var balanceReads atomic.Int64
 	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/skills/balance" {
+			return syntheticMediaCreditRate(t, r, &balanceReads), nil
+		}
 		require.Equal(t, "ycapi.token6688.com", r.URL.Host, "supplier calls are local fake transport only")
 		var body []byte
 		status := http.StatusOK
@@ -932,7 +952,7 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 			data, e := io.ReadAll(file)
 			require.NoError(t, e)
 			require.NoError(t, file.Close())
-			body, err = common.Marshal(map[string]any{"id": "synthetic-material", "object": "file", "url": fmt.Sprintf("https://assets.token6688.com/sha256/%x", sha256.Sum256(data)), "content_type": header.Header.Get("Content-Type"), "bytes": len(data)})
+			body, err = common.Marshal(map[string]any{"id": "synthetic-material", "object": "file", "url": fmt.Sprintf("https://assets.token6688.com/sha256/%x%s", sha256.Sum256(data), filepath.Ext(header.Filename)), "content_type": header.Header.Get("Content-Type"), "bytes": len(data)})
 			require.NoError(t, err)
 			status = http.StatusCreated
 		case "/v1/pricing-estimate", "/api/v1/model-runtime/dry-run":
@@ -940,7 +960,7 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 			require.NoError(t, common.DecodeJson(r.Body, &request))
 			if r.URL.Path == "/v1/pricing-estimate" {
 				estimates.Add(1)
-				body, err = common.Marshal(map[string]any{"effective_total_rmb": 0.02, "billing_mode": "fixed_amount", "price_basis": map[string]any{"output_duration_sec": request["params"].(map[string]any)["duration"]}, "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}})
+				body, err = common.Marshal(map[string]any{"effective_total_rmb": 0.02, "required_freeze_rmb": 0.02, "billing_mode": "fixed_amount", "price_basis": map[string]any{"output_duration_sec": request["params"].(map[string]any)["duration"]}, "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}})
 			} else {
 				dryRuns.Add(1)
 				body, err = common.Marshal(map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": request["lane_id"], "modality": "video", "wire": map[string]any{"channel_id": request["lane_id"], "method": "POST", "body": request["params"]}})
@@ -968,7 +988,7 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 	for _, contract := range contracts {
 		conditions := ycapi.MediaContractMaterialConditions(contract)
 		if conditions == nil {
-			assert.NotContains(t, projected[contract.ID], "conditions", "audio-only special model must not acquire the regular-model restriction")
+			assert.NotContains(t, projected[contract.ID], "conditions", "models without an audio role must not acquire regular Wan audio conditions")
 		} else {
 			raw, e := common.Marshal(conditions)
 			require.NoError(t, e)
@@ -1023,8 +1043,10 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 		{"single image reference rejects", "magi-2-special", "reference", 1, 0, 0, false},
 		{"single image with video still rejects", "magi-2-special", "reference", 1, 1, 0, false},
 		{"two images reference allowed", "magi-2-special", "reference", 2, 0, 0, true},
-		{"removed video role rejected", "magi-2-special", "reference", 0, 1, 0, false},
-		{"removed audio role rejected", "magi-2-special", "reference", 0, 0, 1, false},
+		{"restored video reference allowed", "magi-2-special", "reference", 0, 1, 0, true},
+		{"restored audio reference allowed", "magi-2-special", "reference", 0, 0, 1, true},
+		{"first frame rejects video", "magi-2-special", "first-frame", 1, 1, 0, false},
+		{"first frame rejects audio", "magi-2-special", "first-frame", 1, 0, 1, false},
 		{"explicit first frame allowed", "magi-2-special", "first-frame", 1, 0, 0, true},
 		{"no reference material rejects original intent", "magi-2-special", "reference", 0, 0, 0, false},
 		{"H3 audio alone rejects", "minimax-h3", "reference", 0, 0, 1, false},
@@ -1034,7 +1056,8 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 		{"Wan regular audio alone rejects", "wan-3-0", "reference", 0, 0, 1, false},
 		{"Wan regular audio with image allowed", "wan-3-0", "reference", 1, 0, 1, true},
 		{"Wan regular audio with video allowed", "wan-3-0", "reference", 0, 1, 1, true},
-		{"Wan special audio alone allowed", "wan-3-0-special", "reference", 0, 0, 1, true},
+		{"Wan special removed audio role rejected", "wan-3-0-special", "reference", 0, 0, 1, false},
+		{"Wan special video reference allowed", "wan-3-0-special", "reference", 0, 1, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "ycapi-" + tc.model
@@ -1051,24 +1074,25 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 			request := service.MediaGenerationRequest{ClientOperationID: uuid.NewString(), Model: id, ModelVersion: projected[id]["model_version"].(string), Intent: intent, Parameters: map[string]any{"prompt": "Keep the original source intent", "mode": tc.mode, "duration": "5"}, Assets: bindings}
 			body, e := common.Marshal(request)
 			require.NoError(t, e)
-			before := []int64{vendorUploads.Load(), estimates.Load(), dryRuns.Load(), generationPosts.Load()}
+			before := []int64{vendorUploads.Load(), estimates.Load(), dryRuns.Load(), generationPosts.Load(), balanceReads.Load()}
 			response := f.request(t, http.MethodPost, "/v1/media-v2/quotes", string(body), "h3routermember")
 			if tc.allow {
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 				assert.Equal(t, before[1]+1, estimates.Load())
 				assert.Equal(t, before[2]+1, dryRuns.Load())
+				assert.Equal(t, before[4]+1, balanceReads.Load())
 				var quote map[string]any
 				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &quote))
 				assert.Equal(t, tc.mode, quote["data"].(map[string]any)["parameters"].(map[string]any)["mode"])
 			} else {
 				require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
 				require.Contains(t, response.Body.String(), `"code":"invalid_parameters"`)
-				assert.Equal(t, before, []int64{vendorUploads.Load(), estimates.Load(), dryRuns.Load(), generationPosts.Load()}, "rejected material conditions cannot upload, quote, validate or generate with the supplier")
+				assert.Equal(t, before, []int64{vendorUploads.Load(), estimates.Load(), dryRuns.Load(), generationPosts.Load(), balanceReads.Load()}, "rejected material conditions cannot upload, quote, validate or generate with the supplier")
 			}
 			after, e := common.Marshal(request)
 			require.NoError(t, e)
 			assert.Equal(t, body, after, "original role selection and UUID stay intact")
-			rows = append(rows, map[string]any{"name": tc.name, "request": request, "expected_allowed": tc.allow, "actual_http_status": response.Code, "supplier_before": before, "supplier_after": []int64{vendorUploads.Load(), estimates.Load(), dryRuns.Load(), generationPosts.Load()}})
+			rows = append(rows, map[string]any{"name": tc.name, "request": request, "expected_allowed": tc.allow, "actual_http_status": response.Code, "supplier_before": before, "supplier_after": []int64{vendorUploads.Load(), estimates.Load(), dryRuns.Load(), generationPosts.Load(), balanceReads.Load()}})
 		})
 	}
 	for _, table := range []any{&model.Task{}, &model.WalletFundingRequest{}, &model.WalletFundingEvent{}} {
@@ -1110,7 +1134,11 @@ func TestMediaGenerationV2MJReviewedConditionsAdmissionAndReceiptFirst(t *testin
 	publishSyntheticNativeMediaContracts(t, []ycapi.MediaContract{contract})
 	var uploads, estimates, dryRuns, forbidden atomic.Int64
 	client, previous := service.GetHttpClient(), service.GetHttpClient().Transport
+	var balanceReads atomic.Int64
 	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/skills/balance" {
+			return syntheticMediaCreditRate(t, r, &balanceReads), nil
+		}
 		require.Equal(t, "ycapi.token6688.com", r.URL.Host, "this fixture has no external transport")
 		var request map[string]any
 		require.NoError(t, common.DecodeJson(r.Body, &request))
@@ -1118,7 +1146,7 @@ func TestMediaGenerationV2MJReviewedConditionsAdmissionAndReceiptFirst(t *testin
 		switch r.URL.Path {
 		case "/v1/pricing-estimate":
 			estimates.Add(1)
-			payload = map[string]any{"effective_total_rmb": 0.02, "billing_mode": "fixed_amount", "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}}
+			payload = map[string]any{"effective_total_rmb": 0.02, "required_freeze_rmb": 0.02, "billing_mode": "fixed_amount", "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}}
 		case "/api/v1/model-runtime/dry-run":
 			dryRuns.Add(1)
 			payload = map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": request["lane_id"], "modality": "image", "wire": map[string]any{"channel_id": request["lane_id"], "method": "POST", "body": request["params"]}}
@@ -1134,7 +1162,9 @@ func TestMediaGenerationV2MJReviewedConditionsAdmissionAndReceiptFirst(t *testin
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
 	})
 	t.Cleanup(func() { client.Transport = previous })
-	counters := func() []int64 { return []int64{uploads.Load(), estimates.Load(), dryRuns.Load(), forbidden.Load()} }
+	counters := func() []int64 {
+		return []int64{uploads.Load(), estimates.Load(), dryRuns.Load(), forbidden.Load(), balanceReads.Load()}
+	}
 	catalog := f.request(t, http.MethodGet, "/v1/media-v2/models", "", "h3routermember")
 	require.Equal(t, http.StatusOK, catalog.Code, catalog.Body.String())
 	var published struct {
@@ -1194,7 +1224,7 @@ func TestMediaGenerationV2MJReviewedConditionsAdmissionAndReceiptFirst(t *testin
 	require.NoError(t, err)
 	response := f.request(t, http.MethodPost, "/v1/media-v2/quotes", string(validBody), "h3routermember")
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.EqualValues(t, []int64{0, 1, 1, 0}, counters())
+	require.EqualValues(t, []int64{0, 1, 1, 0, 1}, counters())
 	var template model.MediaGenerationQuote
 	require.NoError(t, f.db.Where("client_op_id = ?", valid.ClientOperationID).Take(&template).Error)
 	var frozen service.MediaGenerationFrozen
@@ -1215,6 +1245,12 @@ func TestMediaGenerationV2MJReviewedConditionsAdmissionAndReceiptFirst(t *testin
 	frozen.Parameters, err = ycapi.ValidateMediaContractParams(contract.ID, map[string]any{"prompt": original.Parameters["prompt"], "bot_type": "MID_JOURNEY", "version": "5.1", "quality": "2"}, nil)
 	require.NoError(t, err)
 	frozen.Parameters["bot_type"] = original.Parameters["bot_type"]
+	// Bind the recomposed synthetic layout just as the current quote does.
+	// The engine/version rule must reject it, not an unrelated stale hash.
+	frozen.NativeSpecificationSHA256 = service.MediaGenerationDigest([]any{
+		"native-quote-semantics-v1", service.MediaGenerationDigest(contract), template.SupplierLane,
+		frozen.Parameters, frozen.Facts, frozen.CostCNY, frozen.VendorCost,
+	})
 	frozen.DryRunSHA256 = service.MediaGenerationDigest(map[string]any{"synthetic_prior_guard_layout": true, "params": frozen.Parameters})
 	nativeBytes, err := common.Marshal(frozen.Parameters)
 	require.NoError(t, err)
@@ -1347,13 +1383,17 @@ func TestMediaGenerationV2CapturedOldContractReceiptAfterRefresh(t *testing.T) {
 	currentContract, ok := ycapi.LookupMediaContract(oldContract.ID)
 	require.True(t, ok)
 	require.Equal(t, 3, *oldContract.Parameters["videos"].MaxItems)
-	require.Equal(t, 3, *currentContract.Parameters["videos"].MaxItems)
+	require.Equal(t, 1, *currentContract.Parameters["videos"].MaxItems, "the current Omni contract permits only one source video")
 	require.NotEqual(t, service.MediaGenerationDigest(oldContract), service.MediaGenerationDigest(currentContract))
 	require.Equal(t, capture.RequestSHA, service.MediaGenerationRequestDigest(capture.Request), "the prior request digest is fixed, not rewritten for the new schema")
 	native, err := common.Marshal(capture.NativeParameters)
 	require.NoError(t, err)
 	require.Equal(t, capture.NativeParameterSHA, fmt.Sprintf("%x", sha256.Sum256(native)))
 	_, err = ycapi.ValidateMediaContractParams(currentContract.ID, capture.NativeParameters, nil)
+	require.ErrorContains(t, err, "too many source assets", "a fresh request cannot reuse the old two-video specification")
+	single := maps.Clone(capture.NativeParameters)
+	single["videos"] = capture.NativeParameters["videos"].([]any)[:1]
+	_, err = ycapi.ValidateMediaContractParams(currentContract.ID, single, nil)
 	require.ErrorContains(t, err, "verified source asset metadata", "current source support does not bypass trusted upload metadata")
 	require.Error(t, ycapi.ValidateMediaRuntimeQuantity(currentContract, capture.Request.Parameters), "new video batches are not execution qualified")
 	source, err := plugins.Source("ycapi")
@@ -1760,7 +1800,7 @@ func nativeMediaFixtureProjection(t *testing.T, f *h3RouterFixture, contracts []
 		record, bound := published[contract.ID]
 		require.True(t, bound, contract.ID)
 		schema, _ := plugin.Meta.UsageForModels(contract.ID)
-		expression, priced := billing_setting.ResolveTaskBillingExpr("ycapi", contract.ID, contract.ID)
+		expression, _, priced := billing_setting.ResolveTaskBillingExpr("ycapi", contract.ID, contract.ID)
 		require.True(t, priced, contract.ID)
 		require.True(t, billing_setting.TaskExprCompatible(expression, schema), contract.ID)
 		visible, present := public[contract.ID]
@@ -1903,14 +1943,18 @@ func TestMediaGenerationV2SemanticQuoteDriftNeverBillsOrSends(t *testing.T) {
 	var estimates, dryRuns, vendorIO atomic.Int64
 	variant := "valid"
 	client, previous := service.GetHttpClient(), service.GetHttpClient().Transport
+	var balanceReads atomic.Int64
 	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/skills/balance" {
+			return syntheticMediaCreditRate(t, r, &balanceReads), nil
+		}
 		require.Equal(t, "ycapi.token6688.com", r.URL.Host)
 		var request, reply map[string]any
 		require.NoError(t, common.DecodeJson(r.Body, &request))
 		switch r.URL.Path {
 		case "/v1/pricing-estimate":
 			estimates.Add(1)
-			reply = map[string]any{"effective_total_rmb": 0.02, "billing_mode": "fixed_amount", "price_basis": map[string]any{"output_duration_sec": 30}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}}
+			reply = map[string]any{"effective_total_rmb": 0.02, "required_freeze_rmb": 0.02, "billing_mode": "fixed_amount", "price_basis": map[string]any{"output_duration_sec": 30}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}}
 			switch variant {
 			case "reported duration adjustment":
 				reply["price_basis"] = map[string]any{"output_duration_sec": 15}
@@ -1989,9 +2033,11 @@ func TestMediaGenerationV2SemanticQuoteDriftNeverBillsOrSends(t *testing.T) {
 			if tc.allow {
 				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 				assert.Equal(t, beforeDryRuns+1, dryRuns.Load())
+				assert.Equal(t, dryRuns.Load(), balanceReads.Load())
 			} else {
 				require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
 				assert.Equal(t, beforeDryRuns, dryRuns.Load(), "a changed quote is rejected before the native dry-run or funding")
+				assert.Equal(t, beforeDryRuns, balanceReads.Load())
 			}
 			assert.Zero(t, vendorIO.Load())
 			after, e := common.Marshal(request)
@@ -2093,6 +2139,7 @@ func TestMediaGenerationV2SemanticQuoteDriftNeverBillsOrSends(t *testing.T) {
 	assert.NotEqual(t, original.QuoteID, refreshed.Data.QuoteID)
 	assert.Equal(t, beforeEstimates+1, estimates.Load(), "only this explicit action requests one new free estimate")
 	assert.Equal(t, beforeDryRuns+1, dryRuns.Load())
+	assert.Equal(t, dryRuns.Load(), balanceReads.Load())
 	var refreshedQuote model.MediaGenerationQuote
 	require.NoError(t, f.db.Where("quote_id = ?", refreshed.Data.QuoteID).Take(&refreshedQuote).Error)
 	var refreshedFrozen map[string]any
@@ -2147,19 +2194,8 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 		return response
 	}
 	isolateNativeMediaFixtureTables(t, f)
-	common.OptionMapRWMutex.Lock()
-	previousPublished, hadPublished := common.OptionMap[model.ModelConfigurationKey]
-	delete(common.OptionMap, model.ModelConfigurationKey)
-	common.OptionMapRWMutex.Unlock()
-	t.Cleanup(func() {
-		common.OptionMapRWMutex.Lock()
-		if hadPublished {
-			common.OptionMap[model.ModelConfigurationKey] = previousPublished
-		} else {
-			delete(common.OptionMap, model.ModelConfigurationKey)
-		}
-		common.OptionMapRWMutex.Unlock()
-	})
+	// Publication updates capacity and billing alongside the model snapshot.
+	isolateNativeMediaFixtureOptions(t)
 	t.Setenv("MEDIA_ASSET_STORAGE_DIR", t.TempDir())
 	source, err := plugins.Source("ycapi")
 	require.NoError(t, err)
@@ -2294,7 +2330,11 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 	}
 	var referenceSHA string
 	var envelopes []map[string]any
+	var balanceReads atomic.Int64
 	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/skills/balance" {
+			return syntheticMediaCreditRate(t, r, &balanceReads), nil
+		}
 		if r.URL.Host == "cdn.media-fixture" {
 			require.Empty(t, r.Header.Get("Authorization"), "provider credentials must not reach artifact storage")
 			data, ok := mediaBytes[r.URL.Path]
@@ -2330,7 +2370,7 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 			} else {
 				require.Len(t, params[referenceField], 1)
 			}
-			estimate := map[string]any{"effective_total_rmb": 0.02, "billing_mode": "fixed_amount", "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": definition.MediaExecution.LaneID, "is_delivery_head": true}}}
+			estimate := map[string]any{"effective_total_rmb": 0.02, "required_freeze_rmb": 0.02, "billing_mode": "fixed_amount", "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": definition.MediaExecution.LaneID, "is_delivery_head": true}}}
 			if kind == "video" {
 				estimate["price_basis"] = map[string]any{"output_duration_sec": params["duration"]}
 			}
@@ -2820,6 +2860,7 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 		expectedQuotes = 3
 	}
 	require.EqualValues(t, expectedQuotes, quotes.Load())
+	require.EqualValues(t, expectedQuotes, balanceReads.Load())
 	var count int64
 	require.NoError(t, f.db.Model(&model.Task{}).Where("user_id = ? AND platform = ?", 792, "ycapi").Count(&count).Error)
 	require.EqualValues(t, expectedRows, count)
@@ -2843,10 +2884,13 @@ func testMediaGenerationV2RouterReferenceReceipt(t *testing.T, kind, condition s
 		var frozenQuote model.MediaGenerationQuote
 		require.NoError(t, f.db.Where("quote_id = ?", q["quote_id"]).Take(&frozenQuote).Error)
 		require.NoError(t, common.UnmarshalJsonStr(string(frozenQuote.UsageFactsJSON), &frozen))
-		require.Nil(t, frozen.VendorCost, "this legacy batch fixture has no supplier-credit billing contract")
-		settledFacts := maps.Clone(frozen.Facts)
-		settledFacts["vendor_credits"] = float64(0) // YC1.0.5's explicit unmeasured legacy default, not an actual supplier charge.
-		require.Equal(t, settledFacts, row.PrivateData.BillingContext.TieredSnapshot.UsageFacts)
+		require.NotNil(t, frozen.VendorCost)
+		require.Equal(t, "7.2", frozen.VendorCost.PerUSD)
+		require.Equal(t, "0.02", frozen.VendorCost.MaximumCredits)
+		require.NotNil(t, frozen.StrictMargin)
+		require.Equal(t, 0.02, frozen.Facts["vendor_credits"])
+		require.Equal(t, frozen.Facts, row.PrivateData.BillingContext.TieredSnapshot.UsageFacts,
+			"unmeasured supplier usage retains the frozen bound and must never be zeroed")
 		if dir := os.Getenv("YC_COMPLETION_BATCH_FIXTURE_OUTPUT"); dir != "" {
 			require.NoError(t, os.MkdirAll(dir, 0700))
 			proof := map[string]any{"schema_version": 1, "synthetic_only": true, "real_supplier_qualified": false, "meter": quantity, "catalog": models, "quote": q, "partial": batchPartial, "transport_unknown": batchUnknown, "contradictory_failed_with_outputs": batchContradictory, "excess_outputs": batchExcess, "maximum_quote": batchMaxQuote, "legacy_single_quote": batchLegacySingleQuote, "invalid_output_receipts": invalidOutputReceipts, "complete": result, "requested_count": 2, "invoke_posts": posts.Load(), "task_rows": count, "admissions": admissions, "funding_requests": len(funding), "consume_rows": len(logs), "quota": row.Quota, "wallet_delta": walletBeforeSubmit - walletAfter, "token_delta": tokenBeforeSubmit - tokenAfter, "facts": frozen.Facts, "all_artifacts_downloaded": true, "partial_downloads_supported": false}

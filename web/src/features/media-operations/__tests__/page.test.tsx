@@ -45,6 +45,7 @@ import { Route } from '@/routes/_authenticated/media-operations'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { MediaOperationsPage } from '..'
+import type { MediaOperationsQuery } from '../schema'
 import { emptyMediaPayload, mediaPayload } from './fixtures'
 
 const clients: QueryClient[] = []
@@ -302,7 +303,11 @@ it('an invalid range blocks applying and a today preset never sends a future end
   await user.click(screen.getByRole('button', { name: 'Today' }))
   await user.click(screen.getByRole('button', { name: 'Apply filters' }))
   await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
-  expect(get.mock.lastCall?.[1]?.params.end_timestamp).toBeLessThanOrEqual(
+  const query = get.mock.lastCall?.[1]?.params as
+    | MediaOperationsQuery
+    | undefined
+  expect(query).toBeDefined()
+  expect(query?.end_timestamp).toBeLessThanOrEqual(
     Math.floor(Date.now() / 1000)
   )
 })
@@ -566,5 +571,9 @@ it('switching administrator accounts resets filters and the accumulated model di
   expect(
     screen.queryByRole('option', { name: 'yunshu-internal-gpt-image-2' })
   ).not.toBeInTheDocument()
-  expect(get.mock.lastCall?.[1]?.params.model).toBeUndefined()
+  const query = get.mock.lastCall?.[1]?.params as
+    | MediaOperationsQuery
+    | undefined
+  expect(query).toBeDefined()
+  expect(query?.model).toBeUndefined()
 })

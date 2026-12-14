@@ -79,6 +79,24 @@ export function CompactDateTimeRangePicker(
   if (props.start && props.end && dayjs(props.start).isSame(props.end, 'day')) {
     mobileLabel = `${dayjs(props.start).format('MM/DD HH:mm:ss')}–${dayjs(props.end).format('HH:mm:ss')}`
   }
+  // A timestamp pasted into either date field fills the split time editor.
+  // Keep invalid values visible so parseDateTime can reject them on both ends.
+  const editDate = (side: 'start' | 'end', value: string) => {
+    setChoosingEnd(false)
+    const parts = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})$/.exec(
+      value.trim()
+    )
+    const date = parts?.[1] ?? value
+    if (side === 'start') {
+      setStartDate(date)
+      if (parts) setStartTime(parts[2])
+    } else {
+      setEndDate(date)
+      if (parts) setEndTime(parts[2])
+    }
+    const day = parseDateTime(date)
+    if (day) setMonth(day)
+  }
   const onOpenChange = (next: boolean) => {
     if (next) {
       setChoosingEnd(false)
@@ -265,12 +283,7 @@ export function CompactDateTimeRangePicker(
                   autoComplete='off'
                   className='h-10 min-w-0 px-2 font-mono text-xs tabular-nums sm:text-sm'
                   value={startDate}
-                  onChange={(event) => {
-                    setChoosingEnd(false)
-                    setStartDate(event.target.value)
-                    const day = parseDateTime(event.target.value)
-                    if (day) setMonth(day)
-                  }}
+                  onChange={(event) => editDate('start', event.target.value)}
                 />
                 <TimeInput
                   label={t('Start Time')}
@@ -295,12 +308,7 @@ export function CompactDateTimeRangePicker(
                   autoComplete='off'
                   className='h-10 min-w-0 px-2 font-mono text-xs tabular-nums sm:text-sm'
                   value={endDate}
-                  onChange={(event) => {
-                    setChoosingEnd(false)
-                    setEndDate(event.target.value)
-                    const day = parseDateTime(event.target.value)
-                    if (day) setMonth(day)
-                  }}
+                  onChange={(event) => editDate('end', event.target.value)}
                 />
                 <TimeInput
                   label={t('End Time')}

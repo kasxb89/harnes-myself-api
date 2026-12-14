@@ -206,7 +206,13 @@ func TestMediaGenerationConfiguredPriceExamplesAreEvidenceBoundRetailOnly(t *tes
 	assert.InDelta(t, 2*7.3/7.2/2, admin.Prices[0].ProcurementCNY, 1e-12, "CREDIT is converted to CNY before dividing the whole order by quantity once")
 	require.NotNil(t, admin.Prices[0].RetailCNY)
 	assert.InDelta(t, expected.Div(decimal.NewFromInt(2)).InexactFloat64(), *admin.Prices[0].RetailCNY, 1e-12)
-	for _, ratio := range []float64{0, 0.01} {
+	// A zero group is explicitly free. Never silently turn it into a charge.
+	free, err := mediaGenerationSpecificationPricing(def, contract, expression, 0, true)
+	require.NoError(t, err)
+	require.Nil(t, free)
+	_, _, _, err = buildMediaGenerationStrictMargin(expression, facts, 0, vendor)
+	require.ErrorIs(t, err, ErrMediaPricePolicyUnavailable)
+	for _, ratio := range []float64{0.01, 0.1} {
 		guarded, err := mediaGenerationSpecificationPricing(def, contract, expression, ratio, true)
 		require.NoError(t, err)
 		require.NotNil(t, guarded)
@@ -524,6 +530,25 @@ func TestMediaGenerationSpecificationPricingVersionPreview(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 	t.Logf("actual-Go typed helper fixture v1 models=2 rows=0 v2 models=2 rows=2 path=%s", output)
+}
+
+func TestLegacyVideoQuoteRejectsUnverifiedCredits(t *testing.T) {
+	schema := map[string]jsplugin.UsageFieldSchema{"vendor_credits": {Type: "number", Unit: "credit"}}
+	const approved = `tier("legacy", u("seconds") * 0.1)`
+	for _, tc := range []struct {
+		legacy bool
+		value  any
+		expr   string
+	}{
+		{false, 0, approved}, {true, 3, approved}, {true, -1, approved}, {true, nil, approved},
+		{true, 0, `tier("credit", u("vendor_credits") * 0.1)`},
+		{true, 0, `tier("credit", u(header("usage-key")) * 0.1)`},
+	} {
+		require.Error(t, validateVideoQuoteFacts(map[string]any{"vendor_credits": tc.value}, schema, tc.legacy, tc.expr))
+	}
+	facts := map[string]any{"vendor_credits": 0}
+	require.NoError(t, validateVideoQuoteFacts(facts, schema, true, approved))
+	require.NotContains(t, facts, "vendor_credits")
 }
 
 func TestMediaGenerationFreeQuotePlanNormalization(t *testing.T) {

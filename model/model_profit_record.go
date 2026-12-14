@@ -49,6 +49,9 @@ func recordModelProfitBilling(log *Log, other *LogOther) error {
 	if log == nil || log.ModelName == "" || (log.Type != LogTypeConsume && log.Type != LogTypeRefund) {
 		return nil
 	}
+	if DB == nil {
+		return gorm.ErrInvalidDB
+	}
 	ensureLogRequestId(log)
 	var facts profitLogFacts
 	if err := common.UnmarshalJsonStr(log.Other, &facts); err != nil {

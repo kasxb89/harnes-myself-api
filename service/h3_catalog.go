@@ -33,11 +33,11 @@ func NarrowH3PricingParameters(ctx context.Context, pricing []model.Pricing, gro
 	}
 	generation := jsplugin.DefaultRegistry.Generation()
 	plugin, ok := generation.Get("hailuo")
-	if !ok || plugin.Meta.Version != "1.3.0" {
+	if !ok || (plugin.Meta.Version != "1.3.0" && plugin.Meta.Version != "1.5.0-harnes.1") {
 		return pricing
 	}
-	expression, configured := billing_setting.ResolveTaskBillingExpr("hailuo", "MiniMax-H3", "MiniMax-H3")
-	if !configured || !billingexpr.UsedUsageKeys(expression)["long_video"] {
+	expression, overridden, configured := billing_setting.ResolveTaskBillingExpr("hailuo", "MiniMax-H3", "MiniMax-H3")
+	if !configured || !billing_setting.TaskPriceExpr(expression, overridden, plugin.Meta.RelaysModel("MiniMax-H3")) || !billingexpr.UsedUsageKeys(expression)["long_video"] {
 		return pricing
 	}
 	abilities, err := model.GetVideoQuoteAbilities(ctx, groups, []string{"MiniMax-H3"})

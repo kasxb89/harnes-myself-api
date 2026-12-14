@@ -3,6 +3,7 @@ package billingexpr
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 
@@ -110,12 +111,13 @@ func usesRequestProbe(node ast.Node) bool {
 }
 
 type cachedEntry struct {
-	prog          *vm.Program
-	usedVars      map[string]bool
-	usedUsageKeys map[string]bool
-	requestRules  []RequestRuleTrace
-	version       int
-	fixedPricing  bool
+	prog            *vm.Program
+	usedVars        map[string]bool
+	usedUsageKeys   map[string]bool
+	dynamicUsageKey bool
+	requestRules    []RequestRuleTrace
+	version         int
+	fixedPricing    bool
 }
 
 var (
@@ -132,6 +134,7 @@ var compileEnvPrototypeV1 = map[string]any{
 	"cr":            float64(0),
 	"cc":            float64(0),
 	"cc1h":          float64(0),
+	"cc12h":         float64(0),
 	"img":           float64(0),
 	"img_cr":        float64(0),
 	"img_o":         float64(0),
@@ -222,9 +225,21 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 		prog:          prog,
 		usedVars:      extractUsedVars(prog),
 		usedUsageKeys: extractUsedUsageKeys(prog),
-		requestRules:  patcher.requestRules,
-		version:       version,
-		fixedPricing:  fixedPricing,
+		dynamicUsageKey: ast.Find(tree.Node, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallNode)
+			if !ok || len(call.Arguments) != 1 {
+				return false
+			}
+			name, ok := call.Callee.(*ast.IdentifierNode)
+			if !ok || name.Value != "u" {
+				return false
+			}
+			_, literal := call.Arguments[0].(*ast.StringNode)
+			return !literal
+		}) != nil,
+		requestRules: patcher.requestRules,
+		version:      version,
+		fixedPricing: fixedPricing,
 	}
 	cacheMu.Lock()
 	if len(cache) >= maxCacheSize {
@@ -319,6 +334,25 @@ func UsedVarsByHash(exprStr, hash string) map[string]bool {
 		return entry.usedVars
 	}
 	return nil
+}
+
+// chatQuantityVars are the quantities a chat request fills: the token counts of
+// its response and the image count it asks for. Task usage billing has none of
+// them, so there the token counts would read 0 and image_count 1.
+var chatQuantityVars = []string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "img", "img_cr", "img_o", "ai", "ao", "image_count"}
+
+// UsesChatQuantities reports whether an expression reads a chat request
+// quantity, including in branches the current request would not evaluate.
+func UsesChatQuantities(exprStr string) bool {
+	usedVars := UsedVars(exprStr)
+	return slices.ContainsFunc(chatQuantityVars, func(name string) bool { return usedVars[name] })
+}
+
+// MayReadUsageKey treats an unknown key or invalid price as potentially
+// dependent on the field. Use it before discarding a non-billable placeholder.
+func MayReadUsageKey(expression, key string) bool {
+	entry, err := compileEntryFromCacheByHash(expression, ExprHashString(expression))
+	return err != nil || entry.dynamicUsageKey || entry.usedUsageKeys[key]
 }
 
 // UsedUsageKeys returns literal keys referenced by u("...") calls. Calls with

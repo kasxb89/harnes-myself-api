@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
@@ -349,19 +349,21 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 		return nil, errTaskArtifactPluginUnavailable
 	}
 	meta := &relaycommon.ChannelMeta{}
-	if model.MediaTaskRouteMatches(task, channelModel) {
+	if model.MediaTaskRouteMatches(task, channelModel) || !model.TaskRequiresMediaRouteBinding(task) {
 		meta.ChannelType = channelModel.Type
+		meta.ChannelId = channelModel.Id
 		meta.ChannelBaseUrl = channelModel.GetBaseURL()
+		if meta.ChannelBaseUrl == "" {
+			meta.ChannelBaseUrl = constant.GetChannelBaseURL(channelModel.Type)
+		}
 		meta.ApiKey = task.PrivateData.Key
+		if meta.ApiKey == "" {
+			meta.ApiKey = channelModel.Key
+		}
 		meta.ChannelSetting = channelModel.GetSetting()
 		meta.HeadersOverride = channelModel.GetHeaderOverride()
 		if channelModel.OpenAIOrganization != nil {
 			meta.Organization = *channelModel.OpenAIOrganization
-		}
-	} else if !model.TaskRequiresMediaRouteBinding(task) {
-		meta.ChannelType, meta.ChannelBaseUrl, meta.ApiKey, meta.ChannelSetting = channelModel.Type, channelModel.GetBaseURL(), channelModel.Key, channelModel.GetSetting()
-		if task.PrivateData.Key != "" {
-			meta.ApiKey = task.PrivateData.Key
 		}
 	}
 	adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: meta})

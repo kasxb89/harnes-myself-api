@@ -12,27 +12,32 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.RelayInfo) (billingexpr.RequestInput, error) {
+// ResolveIncomingBillingExprRequestInput freezes the request context a billing
+// expression reads. Only expressions that call param() read the body; for the
+// others it is not loaded, so a disk-cached body never moves into memory and
+// the snapshot does not keep the whole request alive until settlement.
+func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.RelayInfo, readsBody bool) (billingexpr.RequestInput, error) {
 	input := billingexpr.RequestInput{}
 	if info != nil && info.BillingRequestInput != nil {
 		input = cloneRequestInput(*info.BillingRequestInput)
 		merged := cloneStringMap(info.RequestHeaders)
 		maps.Copy(merged, input.Headers)
 		input.Headers = merged
-	} else {
-		if info != nil {
-			input.Headers = cloneStringMap(info.RequestHeaders)
-		}
-		bodyBytes, err := readIncomingBillingExprBody(c)
-		if err != nil {
-			return billingexpr.RequestInput{}, err
-		}
-		input.Body = bodyBytes
+	} else if info != nil {
+		input.Headers = cloneStringMap(info.RequestHeaders)
 	}
 	if info != nil && !info.StartTime.IsZero() {
 		input.EvaluationTime = info.StartTime
 	} else if input.EvaluationTime.IsZero() {
 		input.EvaluationTime = time.Now()
+	}
+	// Compact repricing can read a body that the original expression skipped.
+	if readsBody && input.Body == nil {
+		bodyBytes, err := readIncomingBillingExprBody(c)
+		if err != nil {
+			return billingexpr.RequestInput{}, err
+		}
+		input.Body = bodyBytes
 	}
 	return input, nil
 }

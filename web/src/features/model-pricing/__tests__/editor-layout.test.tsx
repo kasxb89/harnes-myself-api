@@ -35,7 +35,7 @@ import { useForm } from 'react-hook-form'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { ModelPricingEditorPanel } from '@/features/system-settings/models/model-pricing-sheet'
-import { ModelRatioForm } from '@/features/system-settings/models/model-ratio-form'
+import { UnifiedModelPricingSettings } from '@/features/system-settings/models/unified-model-pricing-settings'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
@@ -63,7 +63,7 @@ afterEach(() => {
   }
 })
 
-it.each(['none', 'standard', 'claude_ttl'] as const)(
+it.each(['none', 'standard', 'claude_ttl', 'openai_ttl'] as const)(
   'uses the %s cache profile consistently in current billing and draft previews',
   async (mode) => {
     const cacheWriteMode = mode
@@ -133,16 +133,20 @@ it.each(['none', 'standard', 'claude_ttl'] as const)(
     for (const panel of [billing, preview]) {
       if (mode === 'none') {
         expect(
-          within(panel).queryByText('Cache write price')
+          within(panel).queryByText('Standard cache write price')
         ).not.toBeInTheDocument()
         expect(
           within(panel).queryByText('Cache create (1h) price')
         ).not.toBeInTheDocument()
-      } else {
         expect(
-          within(panel).getByText(
-            mode === 'claude_ttl' ? 'Cache Creation (5m)' : 'Cache write price'
-          ).nextElementSibling
+          within(panel).queryByText('Cache create (12h) price')
+        ).not.toBeInTheDocument()
+      } else {
+        let writeLabel = 'Standard cache write price'
+        if (mode === 'claude_ttl') writeLabel = 'Cache create (5m) price'
+        if (mode === 'openai_ttl') writeLabel = 'Cache create (30m) price'
+        expect(
+          within(panel).getByText(writeLabel).nextElementSibling
         ).toHaveTextContent('$5')
         if (mode === 'claude_ttl') {
           expect(
@@ -152,6 +156,16 @@ it.each(['none', 'standard', 'claude_ttl'] as const)(
         } else {
           expect(
             within(panel).queryByText('Cache create (1h) price')
+          ).not.toBeInTheDocument()
+        }
+        if (mode === 'openai_ttl') {
+          expect(
+            within(panel).getByText('Cache create (12h) price')
+              .nextElementSibling
+          ).toHaveTextContent('$10')
+        } else {
+          expect(
+            within(panel).queryByText('Cache create (12h) price')
           ).not.toBeInTheDocument()
         }
       }
@@ -295,7 +309,15 @@ function PricingFormFixture(props: {
   }
   const form = useForm({ defaultValues: values })
   return (
-    <ModelRatioForm
+    <UnifiedModelPricingSettings
+      issues={[
+        {
+          model_name: 'acme/image v1',
+          plugin_name: 'Task plugin',
+          plugin_key: 'acme',
+          reason: 'unconfigured',
+        },
+      ]}
       form={form}
       savedValues={values}
       variant={props.variant}
@@ -324,6 +346,16 @@ it.each(['default', 'unset'] as const)(
     expect(
       screen.getByRole('link', { name: 'Open unified model configuration' })
     ).toHaveAttribute('href', '/client-model-config?tab=unified')
+    const alerts = screen.getByRole('status', { name: 'Price needs attention' })
+    expect(alerts).toHaveTextContent('Task plugin: No price set')
+    const issue = within(alerts).getByRole('link', { name: 'acme/image v1' })
+    const url = new URL(
+      issue.getAttribute('href') ?? '',
+      'https://example.test'
+    )
+    expect(url.pathname).toBe('/client-model-config')
+    expect(url.searchParams.get('tab')).toBe('unified')
+    expect(url.searchParams.get('model')).toBe('acme/image v1')
     expect(screen.queryByRole('textbox', { name: 'Fixed price' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Reset prices' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Switch to JSON' })).toBeNull()

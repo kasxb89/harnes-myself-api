@@ -223,6 +223,11 @@ export function parseTaskResult(){return {status:"UNKNOWN"};}
 			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: pluginruntime.DefaultRegistry.Generation(), Plugin: plugin})
 			channel := &model.Channel{Id: 921, Name: "offline image", Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Key: "synthetic-provider-secret", BaseURL: common.GetPointer("https://offline.invalid")}
 			channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: key})
+			// The rc.52 adaptor looks up channel-specific plugin settings.
+			// Use the same synthetic channel for both context and database.
+			db, dialect := openTaskDialectDatabase(t, &model.Channel{})
+			useLogExportDatabases(t, db, db, dialect, dialect)
+			require.NoError(t, db.Create(channel).Error)
 			require.Nil(t, middleware.SetupContextForSelectedChannel(c, channel, "synthetic-image-model"))
 			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")

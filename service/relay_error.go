@@ -157,15 +157,16 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if err == nil {
 		return
 	}
-	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode())))
+	upstreamURLs := common.UpstreamAddresses(c)
+	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
 	if ShouldDisableChannel(err) && channelError.AutoBan {
-		reason := err.MaskSensitiveErrorWithStatusCode()
+		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 		gopool.Go(func() {
 			DisableChannel(channelError, reason)
 		})
 	}
 
-	recordRelayError(c, channelError.ChannelId, err, relayInfo)
+	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
 }
 
 const recordedRelayErrorKey = "recorded_relay_error"
@@ -184,10 +185,10 @@ func RecordRelayError(c *gin.Context, err *types.NewAPIError, info *relaycommon.
 	if err.GetErrorCode() == types.ErrorCodeGetChannelFailed {
 		channelID = 0
 	}
-	recordRelayError(c, channelID, err, info)
+	RecordRelayErrorLog(c, channelID, err, info)
 }
 
-func recordRelayError(c *gin.Context, channelID int, err *types.NewAPIError, info *relaycommon.RelayInfo) {
+func RecordRelayErrorLog(c *gin.Context, channelID int, err *types.NewAPIError, info *relaycommon.RelayInfo) {
 	if c == nil || !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
@@ -206,6 +207,7 @@ func recordRelayError(c *gin.Context, channelID int, err *types.NewAPIError, inf
 	other.SetPublic("error_code", err.GetErrorCode())
 	other.SetPublic("status_code", err.StatusCode)
 	AppendRelayLogAdminInfo(c, info, other)
+	appendRequestPluginRecord(info, other)
 	AppendResponseModelLogInfo(info, other)
 	AppendTaskPluginContextAuditInfo(c, other)
 	modelName := c.GetString("original_model")
@@ -223,7 +225,7 @@ func recordRelayError(c *gin.Context, channelID int, err *types.NewAPIError, inf
 		startTime = time.Now()
 	}
 	isStream := common.GetContextKeyBool(c, constant.ContextKeyIsStream) || info != nil && info.IsStream
-	model.RecordErrorLog(c, c.GetInt("id"), channelID, modelName, c.GetString("token_name"), err.ErrorWithStatusCode(), c.GetInt("token_id"), int(time.Since(startTime).Seconds()), isStream, c.GetString("group"), other)
+	model.RecordErrorLog(c, c.GetInt("id"), channelID, modelName, c.GetString("token_name"), err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), c.GetInt("token_id"), int(time.Since(startTime).Seconds()), isStream, c.GetString("group"), other)
 	c.Set(recordedRelayErrorKey, err.ErrorWithStatusCode())
 }
 
