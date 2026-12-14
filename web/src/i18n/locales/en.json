@@ -9259,6 +9259,7 @@
     "Unable to prepare chat link. Please ensure you have an enabled API key.": "Unable to prepare chat link. Please ensure you have an enabled API key.",
     "Unable to preserve the send receipt": "Unable to preserve the send receipt",
     "Unable to read announcements. Fix the stored JSON before saving.": "Unable to read announcements. Fix the stored JSON before saving.",
+    "Unable to read attachment": "Unable to read attachment",
     "Unable to read clipboard": "Unable to read clipboard",
     "Unable to read server load": "Unable to read server load",
     "Unable to save creation template": "Unable to save creation template",

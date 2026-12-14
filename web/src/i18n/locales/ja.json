@@ -9259,6 +9259,7 @@
     "Unable to prepare chat link. Please ensure you have an enabled API key.": "チャットリンクを準備できません。有効な API キーが設定されていることを確認してください。",
     "Unable to preserve the send receipt": "Unable to preserve the send receipt",
     "Unable to read announcements. Fix the stored JSON before saving.": "お知らせを読み取れません。保存する前に保存済みのJSONを修正してください。",
+    "Unable to read attachment": "添付ファイルを読み込めません",
     "Unable to read clipboard": "クリップボードを読み取れません",
     "Unable to read server load": "サーバー負荷を取得できません",
     "Unable to save creation template": "創作テンプレートを保存できません",

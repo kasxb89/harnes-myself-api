@@ -9259,6 +9259,7 @@
     "Unable to prepare chat link. Please ensure you have an enabled API key.": "无法准备聊天链接。请确保您有一个已启用的 API 密钥。",
     "Unable to preserve the send receipt": "无法保存发送回执，请重试",
     "Unable to read announcements. Fix the stored JSON before saving.": "无法读取公告。请先修复已保存的 JSON，再保存。",
+    "Unable to read attachment": "无法读取附件",
     "Unable to read clipboard": "无法读取剪贴板",
     "Unable to read server load": "无法读取服务器负载",
     "Unable to save creation template": "无法保存创作模板",

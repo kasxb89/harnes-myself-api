@@ -9259,6 +9259,7 @@
     "Unable to prepare chat link. Please ensure you have an enabled API key.": "Impossible de préparer le lien de chat. Veuillez vous assurer d'avoir une clé API activée.",
     "Unable to preserve the send receipt": "Unable to preserve the send receipt",
     "Unable to read announcements. Fix the stored JSON before saving.": "Impossible de lire les annonces. Corrigez le JSON enregistré avant de sauvegarder.",
+    "Unable to read attachment": "Impossible de lire la pièce jointe",
     "Unable to read clipboard": "Impossible de lire le presse-papiers",
     "Unable to read server load": "Lecture de la charge impossible",
     "Unable to save creation template": "Impossible d’enregistrer le modèle",

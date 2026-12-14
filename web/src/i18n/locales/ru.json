@@ -9259,6 +9259,7 @@
     "Unable to prepare chat link. Please ensure you have an enabled API key.": "Не удается подготовить ссылку для чата. Убедитесь, что у вас есть активированный API-ключ.",
     "Unable to preserve the send receipt": "Unable to preserve the send receipt",
     "Unable to read announcements. Fix the stored JSON before saving.": "Не удалось прочитать объявления. Перед сохранением исправьте сохранённый JSON.",
+    "Unable to read attachment": "Не удалось прочитать вложение",
     "Unable to read clipboard": "Не удалось прочитать буфер обмена",
     "Unable to read server load": "Не удалось прочитать нагрузку сервера",
     "Unable to save creation template": "Не удалось сохранить шаблон",

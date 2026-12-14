@@ -9259,6 +9259,7 @@
     "Unable to prepare chat link. Please ensure you have an enabled API key.": "Không thể chuẩn bị liên kết chat. Vui lòng đảm bảo bạn có khóa API được kích hoạt.",
     "Unable to preserve the send receipt": "Unable to preserve the send receipt",
     "Unable to read announcements. Fix the stored JSON before saving.": "Không thể đọc thông báo. Hãy sửa JSON đã lưu trước khi lưu.",
+    "Unable to read attachment": "Không thể đọc tệp đính kèm",
     "Unable to read clipboard": "Không thể đọc bảng tạm",
     "Unable to read server load": "Không đọc được tải máy chủ",
     "Unable to save creation template": "Không thể lưu mẫu sáng tạo",
