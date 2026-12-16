@@ -279,6 +279,11 @@ func ClientActivityRateLimit() func(c *gin.Context) {
 	return userRateLimitFactory(120, 60, "client-activity")
 }
 
+// ClientToolErrorRateLimit keeps reports separate from account and heartbeat limits.
+func ClientToolErrorRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(30, 60, "client-tool-error")
+}
+
 func DownloadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.DownloadRateLimitNum, common.DownloadRateLimitDuration, "DW")
 }

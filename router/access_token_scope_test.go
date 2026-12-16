@@ -483,23 +483,32 @@ func TestClientModelConfigRequiresAnActiveAdministratorSession(t *testing.T) {
 		{http.MethodPut, "/api/client-model-config/media-defaults"},
 		{http.MethodGet, "/api/client-model-config/presentation"},
 		{http.MethodPut, "/api/client-model-config/presentation"},
+		{http.MethodGet, "/api/client-errors"},
+		{http.MethodPost, "/api/client-errors"},
 		{http.MethodGet, "/api/media-operations"},
 		{http.MethodGet, "/api/video-usage"},
 	} {
 		rule, ok := middleware.AccessTokenRouteRule(route.method + " " + route.path)
 		require.True(t, ok)
 		assert.Equal(t, "session", rule.Kind())
+		userStatus := http.StatusForbidden
+		if route.method == http.MethodPost && route.path == "/api/client-errors" {
+			userStatus = http.StatusOK
+		}
 		for _, identity := range []struct {
 			name, token string
 			status      int
 		}{
 			{"anonymous", "", http.StatusUnauthorized},
-			{"ordinary user", userSession.AccessToken, http.StatusForbidden},
+			{"ordinary user", userSession.AccessToken, userStatus},
 			{"legacy root token", legacy, http.StatusForbidden},
 			{"administrator", adminSession.AccessToken, http.StatusOK},
 		} {
 			t.Run(route.method+route.path+identity.name, func(t *testing.T) {
 				body := `{"schema_version":1,"default_chat_model":"","model_order":[]}`
+				if route.method == http.MethodPost && route.path == "/api/client-errors" {
+					body = `{"tool":"generate_video","code":"INVALID_ARGUMENT","stage":"preflight"}`
+				}
 				if strings.HasSuffix(route.path, "/media-defaults") {
 					body = `{"schema_version":1,"default_image_model":"","default_video_model":""}`
 				}
@@ -535,6 +544,8 @@ func TestClientModelConfigRequiresAnActiveAdministratorSession(t *testing.T) {
 		} {
 			t.Run(identity.name, func(t *testing.T) {
 				for _, route := range []struct{ method, path string }{
+					{http.MethodGet, "/api/client-errors"},
+					{http.MethodPost, "/api/client-errors"},
 					{http.MethodGet, "/api/media-operations"},
 					{http.MethodGet, "/api/video-usage"},
 					{http.MethodGet, "/api/client-model-config/presentation"},
@@ -1013,7 +1024,7 @@ func TestAdminFeaturePermissionBoundaries(t *testing.T) {
 		{"GET", "/api/client-activity/summary", authz.UserActivityRead}, {"GET", "/api/client-activity/sessions", authz.UserActivityRead}, {"GET", "/api/client-activity/sessions/1", authz.UserActivityRead},
 		{"GET", "/api/media-operations", authz.MediaOperationsRead}, {"GET", "/api/media-concurrency", authz.MediaOperationsRead}, {"GET", "/api/video-usage", authz.VideoUsageRead},
 		{"GET", "/api/operations/overview", authz.OperationsRead}, {"GET", "/api/data/", authz.OperationsRead}, {"GET", "/api/data/users", authz.OperationsRead}, {"GET", "/api/data/flow", authz.OperationsRead},
-		{"GET", "/api/operations/server-load", authz.DiagnosticsRead}, {"GET", "/api/status/test", authz.DiagnosticsRead}, {"GET", "/api/log/", authz.DiagnosticsRead}, {"GET", "/api/log/stat", authz.DiagnosticsRead}, {"GET", "/api/log/search", authz.DiagnosticsRead}, {"GET", "/api/log/export", authz.DiagnosticsRead}, {"GET", "/api/log/channel_affinity_usage_cache", authz.DiagnosticsRead},
+		{"GET", "/api/client-errors", authz.DiagnosticsRead}, {"GET", "/api/operations/server-load", authz.DiagnosticsRead}, {"GET", "/api/status/test", authz.DiagnosticsRead}, {"GET", "/api/log/", authz.DiagnosticsRead}, {"GET", "/api/log/stat", authz.DiagnosticsRead}, {"GET", "/api/log/search", authz.DiagnosticsRead}, {"GET", "/api/log/export", authz.DiagnosticsRead}, {"GET", "/api/log/channel_affinity_usage_cache", authz.DiagnosticsRead},
 	}
 
 	for _, entry := range []struct{ method, path string }{{"GET", "/api/announcements"}, {"PUT", "/api/announcements"}, {"GET", "/api/customer-service"}, {"PUT", "/api/customer-service"}, {"POST", "/api/customer-service/assets"}, {"GET", "/api/operations/server-load"}} {

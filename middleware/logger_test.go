@@ -33,6 +33,7 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 		{"/v1/models?key=bad%ZZ", "/v1/models?"},
 		{"/v1/models?alt=sse&api-version=2024-02-01", "/v1/models?alt=sse&api-version=2024-02-01"},
 		{"/v1/models", "/v1/models"},
+		{"/api/client-errors?username=private&stage=submit", "/api/client-errors"},
 		{"/%61pi/oauth/test?code=secret&state=secret", "/api/oauth/test"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {

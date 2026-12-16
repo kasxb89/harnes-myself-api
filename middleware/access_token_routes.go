@@ -210,6 +210,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/client-activity/summary":            accessTokenSessionRule,
 	"GET /api/client-activity/sessions":           accessTokenSessionRule,
 	"GET /api/client-activity/sessions/:id":       accessTokenSessionRule,
+	"POST /api/client-errors":                     accessTokenSessionRule,
+	"GET /api/client-errors":                      accessTokenSessionRule,
 	"GET /api/media-operations":                   accessTokenSessionRule,
 	"GET /api/media-concurrency":                  accessTokenSessionRule,
 	"PUT /api/media-concurrency":                  accessTokenSessionRule,

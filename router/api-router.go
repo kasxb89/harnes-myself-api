@@ -443,6 +443,12 @@ func SetApiRouter(router *gin.Engine) {
 			clientActivityRoute.GET("/sessions/:id", middleware.AdminAuth(), middleware.RequirePermission(authz.UserActivityRead), controller.GetClientActivitySession)
 		}
 
+		clientErrorRoute := apiRouter.Group("/client-errors", middleware.DisableCache())
+		{
+			clientErrorRoute.POST("", middleware.UserAuth(), middleware.ClientToolErrorRateLimit(), controller.ReportClientToolError)
+			clientErrorRoute.GET("", middleware.AdminAuth(), middleware.RequirePermission(authz.DiagnosticsRead), middleware.SearchRateLimit(), controller.ListClientToolErrors)
+		}
+
 		apiRouter.GET("/media-operations", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.MediaOperationsRead), middleware.SearchRateLimit(), controller.GetMediaOperations)
 		mediaConcurrency := apiRouter.Group("/media-concurrency", middleware.DisableCache())
 		{

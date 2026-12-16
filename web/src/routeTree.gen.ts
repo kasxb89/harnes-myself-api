@@ -39,6 +39,7 @@ import { Route as authUserResetRouteImport } from './routes/(auth)/user/reset'
 import { Route as AuthenticatedBalanceLedgerIndexRouteImport } from './routes/_authenticated/balance-ledger/index'
 import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authenticated/channels/index'
 import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authenticated/chat/$chatId'
+import { Route as AuthenticatedClientErrorsIndexRouteImport } from './routes/_authenticated/client-errors/index'
 import { Route as AuthenticatedClientModelConfigIndexRouteImport } from './routes/_authenticated/client-model-config/index'
 import { Route as AuthenticatedCreationContentIndexRouteImport } from './routes/_authenticated/creation-content/index'
 import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authenticated/dashboard/index'
@@ -245,6 +246,12 @@ const AuthenticatedChatChatIdRoute = AuthenticatedChatChatIdRouteImport.update({
   path: '/chat/$chatId',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedClientErrorsIndexRoute =
+  AuthenticatedClientErrorsIndexRouteImport.update({
+    id: '/client-errors/',
+    path: '/client-errors/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedClientModelConfigIndexRoute =
   AuthenticatedClientModelConfigIndexRouteImport.update({
     id: '/client-model-config/',
@@ -601,6 +608,7 @@ export interface FileRoutesByFullPath {
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/balance-ledger/': typeof AuthenticatedBalanceLedgerIndexRoute
   '/channels/': typeof AuthenticatedChannelsIndexRoute
+  '/client-errors/': typeof AuthenticatedClientErrorsIndexRoute
   '/client-model-config/': typeof AuthenticatedClientModelConfigIndexRoute
   '/creation-content/': typeof AuthenticatedCreationContentIndexRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
@@ -684,6 +692,7 @@ export interface FileRoutesByTo {
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/balance-ledger': typeof AuthenticatedBalanceLedgerIndexRoute
   '/channels': typeof AuthenticatedChannelsIndexRoute
+  '/client-errors': typeof AuthenticatedClientErrorsIndexRoute
   '/client-model-config': typeof AuthenticatedClientModelConfigIndexRoute
   '/creation-content': typeof AuthenticatedCreationContentIndexRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
@@ -771,6 +780,7 @@ export interface FileRoutesById {
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/_authenticated/balance-ledger/': typeof AuthenticatedBalanceLedgerIndexRoute
   '/_authenticated/channels/': typeof AuthenticatedChannelsIndexRoute
+  '/_authenticated/client-errors/': typeof AuthenticatedClientErrorsIndexRoute
   '/_authenticated/client-model-config/': typeof AuthenticatedClientModelConfigIndexRoute
   '/_authenticated/creation-content/': typeof AuthenticatedCreationContentIndexRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
@@ -857,6 +867,7 @@ export interface FileRouteTypes {
     | '/usage-logs/audit'
     | '/balance-ledger/'
     | '/channels/'
+    | '/client-errors/'
     | '/client-model-config/'
     | '/creation-content/'
     | '/dashboard/'
@@ -940,6 +951,7 @@ export interface FileRouteTypes {
     | '/usage-logs/audit'
     | '/balance-ledger'
     | '/channels'
+    | '/client-errors'
     | '/client-model-config'
     | '/creation-content'
     | '/dashboard'
@@ -1026,6 +1038,7 @@ export interface FileRouteTypes {
     | '/_authenticated/usage-logs/audit'
     | '/_authenticated/balance-ledger/'
     | '/_authenticated/channels/'
+    | '/_authenticated/client-errors/'
     | '/_authenticated/client-model-config/'
     | '/_authenticated/creation-content/'
     | '/_authenticated/dashboard/'
@@ -1307,6 +1320,13 @@ declare module '@tanstack/react-router' {
       path: '/chat/$chatId'
       fullPath: '/chat/$chatId'
       preLoaderRoute: typeof AuthenticatedChatChatIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/client-errors/': {
+      id: '/_authenticated/client-errors/'
+      path: '/client-errors'
+      fullPath: '/client-errors/'
+      preLoaderRoute: typeof AuthenticatedClientErrorsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/client-model-config/': {
@@ -1792,6 +1812,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedUsageLogsAuditRoute: typeof AuthenticatedUsageLogsAuditRoute
   AuthenticatedBalanceLedgerIndexRoute: typeof AuthenticatedBalanceLedgerIndexRoute
   AuthenticatedChannelsIndexRoute: typeof AuthenticatedChannelsIndexRoute
+  AuthenticatedClientErrorsIndexRoute: typeof AuthenticatedClientErrorsIndexRoute
   AuthenticatedClientModelConfigIndexRoute: typeof AuthenticatedClientModelConfigIndexRoute
   AuthenticatedCreationContentIndexRoute: typeof AuthenticatedCreationContentIndexRoute
   AuthenticatedDashboardIndexRoute: typeof AuthenticatedDashboardIndexRoute
@@ -1837,6 +1858,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedUsageLogsAuditRoute: AuthenticatedUsageLogsAuditRoute,
   AuthenticatedBalanceLedgerIndexRoute: AuthenticatedBalanceLedgerIndexRoute,
   AuthenticatedChannelsIndexRoute: AuthenticatedChannelsIndexRoute,
+  AuthenticatedClientErrorsIndexRoute: AuthenticatedClientErrorsIndexRoute,
   AuthenticatedClientModelConfigIndexRoute:
     AuthenticatedClientModelConfigIndexRoute,
   AuthenticatedCreationContentIndexRoute:

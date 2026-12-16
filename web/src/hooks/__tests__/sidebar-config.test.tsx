@@ -313,23 +313,22 @@ describe('business navigation compatibility', () => {
   })
 })
 
-it('preserves the legacy call-log switch for API errors until an explicit independent override is saved', () => {
-  const hidden = sidebarFor({ console: { enabled: true, log: false } })
-  expect(
-    links(hidden.result.current.groups).some(
-      (item) => item.url === '/usage-logs/errors'
-    )
-  ).toBe(false)
-  hidden.unmount()
-  const shown = sidebarFor({
-    console: { enabled: true, log: false, errors: true },
-  })
-  expect(
-    links(shown.result.current.groups).some(
-      (item) => item.url === '/usage-logs/errors'
-    )
-  ).toBe(true)
-})
+it.each(['/usage-logs/errors', '/client-errors'])(
+  'preserves the legacy call-log switch for %s until an explicit errors override is saved',
+  (url) => {
+    const hidden = sidebarFor({ console: { enabled: true, log: false } })
+    expect(
+      links(hidden.result.current.groups).some((item) => item.url === url)
+    ).toBe(false)
+    hidden.unmount()
+    const shown = sidebarFor({
+      console: { enabled: true, log: false, errors: true },
+    })
+    expect(
+      links(shown.result.current.groups).some((item) => item.url === url)
+    ).toBe(true)
+  }
+)
 it('retains one operations entry when only the upstream recharge module is enabled', () => {
   const { result } = sidebarFor({
     finance: { enabled: true, operations: false, upstream_topups: true },

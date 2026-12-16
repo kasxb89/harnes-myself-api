@@ -39,7 +39,7 @@ func SetUpLogger(server *gin.Engine) {
 				strings.HasPrefix(path, "/api/community-demand-management/attachments/"))
 			// OAuth callbacks carry one-time codes and state in the query string.
 			// Redact the log value only; the handler still needs the original query.
-			if privateMedia || strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			if privateMedia || param.Request.URL.Path == "/api/client-errors" || strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()

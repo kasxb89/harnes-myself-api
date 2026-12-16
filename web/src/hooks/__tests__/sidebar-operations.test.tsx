@@ -160,6 +160,9 @@ it('groups root navigation with the operations screen first under platform opera
     .getAllByRole('link')
     .map((item) => item.getAttribute('href'))
   expect(new Set(links).size).toBe(links.length)
+  expect(
+    screen.getByRole('link', { name: 'Client tool errors' })
+  ).toHaveAttribute('href', '/client-errors')
   expect(links).not.toEqual(
     expect.arrayContaining(['/profile', '/security', '/wallet'])
   )
@@ -172,9 +175,15 @@ it('ordinary users keep their logs and cannot see nested administration links or
   expect(
     screen.queryByRole('link', { name: 'User Analytics' })
   ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'Client tool errors' })
+  ).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Task Logs' })).toBeVisible()
   fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
   const dialog = await screen.findByRole('dialog')
+  expect(
+    within(dialog).queryByRole('option', { name: /Client tool errors/ })
+  ).not.toBeInTheDocument()
   expect(
     within(dialog).getByRole('option', { name: /Workbench.*Overview/ })
   ).toBeVisible()
@@ -321,8 +330,11 @@ it('places delegated server load once under tasks and diagnostics and respects i
   ).toHaveAttribute('href', '/server-load')
   expect(screen.getAllByRole('link', { name: 'Server load' })).toHaveLength(1)
 })
-it('keeps server load hidden without diagnostic access even for a finance administrator', async () => {
+it('keeps server load and client errors hidden without diagnostic access even for a finance administrator', async () => {
   await setup(ROLE.ADMIN, undefined, { model_profits: { read: true } })
+  expect(
+    screen.queryByRole('link', { name: 'Client tool errors' })
+  ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('link', { name: 'Server load' })
   ).not.toBeInTheDocument()
@@ -337,6 +349,7 @@ it('honors server load platform disablement without hiding diagnostic logs', asy
     screen.queryByRole('link', { name: 'Server load' })
   ).not.toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'API Error Logs' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Client tool errors' })).toBeVisible()
 })
 
 it('places the model price list in finance and groups existing client controls under client configuration', async () => {

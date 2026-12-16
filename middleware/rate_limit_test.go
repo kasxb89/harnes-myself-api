@@ -51,6 +51,41 @@ func performRateLimitRequest(router http.Handler, path string, remoteAddr string
 	return recorder
 }
 
+func TestClientToolErrorLimitStaysEnabledAndIsolatesUsersAndHeartbeats(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	_, _ = useRateLimitMiniRedis(t)
+	previousCritical := common.CriticalRateLimitEnable
+	common.CriticalRateLimitEnable = false
+	t.Cleanup(func() { common.CriticalRateLimitEnable = previousCritical })
+	router := gin.New()
+	identity := func(c *gin.Context) {
+		if c.GetHeader("X-Test-User") == "second" {
+			c.Set("id", 98102)
+		} else if c.GetHeader("X-Test-User") != "anonymous" {
+			c.Set("id", 98101)
+		}
+	}
+	router.GET("/errors", identity, ClientToolErrorRateLimit(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/heartbeat", identity, ClientActivityRateLimit(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for range 30 {
+		require.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/errors", "192.0.2.44:1234").Code)
+	}
+	response := performRateLimitRequest(router, "/errors", "192.0.2.55:1234")
+	assert.Equal(t, http.StatusTooManyRequests, response.Code)
+	assert.Equal(t, "60", response.Header().Get("Retry-After"))
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/heartbeat", "192.0.2.44:1234").Code)
+	for _, test := range []struct {
+		user   string
+		status int
+	}{{"second", http.StatusNoContent}, {"anonymous", http.StatusUnauthorized}} {
+		request := httptest.NewRequest(http.MethodGet, "/errors", nil)
+		request.Header.Set("X-Test-User", test.user)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		assert.Equal(t, test.status, recorder.Code)
+	}
+}
+
 func TestRedisIPRateLimiterThresholdTTLAndNamespace(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	redisServer, _ := useRateLimitMiniRedis(t)

@@ -772,6 +772,19 @@ export const STATIC_I18N_KEYS = [
   'Upstream generation resources',
   'Upstream-reported queued',
 
+  // Structured client tool errors.
+  'Duration is not supported',
+  'Audio option is not supported',
+  'Shot duration is not supported',
+  'Model is not available',
+  'Invalid tool argument',
+  'Could not verify the video request',
+  'Submission status is unknown',
+  'Client transport timed out',
+  'Local save failed',
+  'Queue wait limit reached',
+  'Task failed',
+
   // Model profit supplier-cost validation.
   'Profit cost rules changed. Reload before saving',
   'Existing profit cost rules cannot be changed or removed. Append a new effective date',

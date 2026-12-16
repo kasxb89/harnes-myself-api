@@ -212,6 +212,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
                 requiredRole: ROLE.ADMIN,
               },
               {
+                title: t('Client tool errors'),
+                url: '/client-errors',
+                icon: AlertTriangle,
+                requiredRole: ROLE.ADMIN,
+              },
+              {
                 title: t('Task Logs'),
                 url: '/usage-logs/task',
                 activeUrls: ['/usage-logs/drawing'],
