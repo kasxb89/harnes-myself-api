@@ -120,3 +120,11 @@ Only its real `Driver` class methods execute in synthetic globals; it is never
 imported as an operator or used as a control. An optional
 `HARNES_PREHOLD_DRIVER_SOURCE` overrides its path while retaining the exact SHA
 gate. The original diagnostic source and controls remain untouched.
+
+`protection_join_plan.transform` accepts only the frozen R07 protection source
+and adds transaction-local merge/nested-loop avoidance plus hash joins to its
+complete read-only repeatable-read capture. It changes no predicate, protected
+field, schema check or held/recovery deadline. This prevents a skewed user-ID
+join from repeatedly filtering thousands of request IDs after statistics change.
+Each fresh release still requires actual qualification. Pure source/SQL equality
+checks run with `python3 -B -m unittest discover -s deploy/tools -p test_protection_join_plan.py -v`.

@@ -1,0 +1,186 @@
+"""Pure query construction. All original validation/comparison functions unchanged."""
+import hashlib
+import json
+from reference_protection import (
+    ASSET_SOURCE_CLOSURE, TASK_BILLING_PROGRESS_LEAVES, canonical_digest,
+    compare_protection, keyed, need, protection_summary, task_private_identity_shape,
+    validate_protection, protection_sql as reference_protection_sql,
+)
+
+EXCLUDED = ('updated_at', 'quota', 'status', 'fail_reason', 'start_time',
+            'finish_time', 'progress', 'data', 'private_data')
+REQUIRED = {'id', 'task_id', 'user_id', 'channel_id', 'quota', 'status',
+            'start_time', 'finish_time', 'updated_at', 'progress', 'fail_reason',
+            'data', 'private_data'}
+
+
+def schema_closure_sql():
+    # Attribute hashes include the WHOLE actual pg_attribute row, including
+    # fields not explicitly named below; default expressions are hashed too.
+    return """SELECT jsonb_build_object('schema_version',1,'relations',jsonb_agg(
+      jsonb_build_object('name',c.relname,'namespace',n.nspname,'oid',c.oid::bigint,
+       'relkind',c.relkind,'columns',(SELECT jsonb_agg(jsonb_build_object(
+        'name',a.attname,'number',a.attnum,'type_oid',a.atttypid::bigint,
+        'typmod',a.atttypmod,'collation_oid',a.attcollation::bigint,
+        'not_null',a.attnotnull,'dropped',a.attisdropped,
+        'attribute_sha256',encode(sha256(convert_to(to_jsonb(a)::text,'UTF8')),'hex'),
+        'default_sha256',encode(sha256(convert_to(coalesce(pg_get_expr(d.adbin,d.adrelid),''),'UTF8')),'hex'))
+        ORDER BY a.attnum) FROM pg_catalog.pg_attribute a
+        LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        WHERE a.attrelid=c.oid AND a.attnum>0),
+       'primary_key',(SELECT jsonb_build_object('valid',i.indisvalid AND i.indisready AND i.indisunique,
+        'columns',(SELECT jsonb_agg(a.attname ORDER BY x.ord)
+          FROM unnest(i.indkey) WITH ORDINALITY x(num,ord)
+          JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=x.num
+          WHERE x.ord<=i.indnkeyatts),
+        'index_sha256',encode(sha256(convert_to(to_jsonb(i)::text,'UTF8')),'hex'))
+        FROM pg_catalog.pg_index i WHERE i.indrelid=c.oid AND i.indisprimary))
+      ORDER BY c.relname))
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE c.oid IN ('public.tasks'::regclass,'public.wallet_funding_requests'::regclass)"""
+
+
+def validate_schema_closure(schema):
+    need(isinstance(schema, dict) and schema.get('schema_version') == 1, 'schema_version')
+    relations = schema.get('relations')
+    need(isinstance(relations, list) and len(relations) == 2, 'two_schema_relations_required')
+    result = {}
+    for relation in relations:
+        name = relation.get('name')
+        need(name in ('tasks', 'wallet_funding_requests') and name not in result
+             and relation.get('namespace') == 'public' and relation.get('relkind') == 'r'
+             and type(relation.get('oid')) is int and relation['oid'] > 0, 'relation_identity')
+        pk = relation.get('primary_key', {})
+        need(pk.get('valid') is True and pk.get('columns') == ['id'], 'single_valid_id_PK_required')
+        columns = relation.get('columns')
+        need(isinstance(columns, list) and 0 < len(columns) <= 1600, 'bounded_all_attributes')
+        previous = 0; names = set()
+        for column in columns:
+            number = column.get('number')
+            cname = column.get('name')
+            need(type(number) is int and number > previous and isinstance(cname, str)
+                 and 0 < len(cname.encode('utf-8')) <= 63 and '\0' not in cname
+                 and type(column.get('dropped')) is bool, 'ordered_attribute_identity')
+            need(type(column.get('type_oid')) is int and column['type_oid'] >= 0
+                 and type(column.get('typmod')) is int
+                 and type(column.get('collation_oid')) is int and column['collation_oid'] >= 0
+                 and type(column.get('not_null')) is bool, 'attribute_type_identity')
+            for key in ('attribute_sha256', 'default_sha256'):
+                value = column.get(key)
+                need(isinstance(value, str) and len(value) == 64
+                     and all(c in '0123456789abcdef' for c in value), 'full_attribute_hash')
+            previous = number
+            if not column['dropped']:
+                need(cname not in names, 'duplicate_live_attribute')
+                names.add(cname)
+        need('id' in names, 'id_column_missing')
+        need(any(c['name'] == 'id' and c['not_null'] for c in columns), 'primary_id_nullable')
+        if name == 'tasks':
+            need(REQUIRED <= names and 'private_identity' not in names,
+                 'required_task_columns_or_reserved_identity_collision')
+        result[name] = relation
+    return result
+
+
+def assert_schema_pair(before, after):
+    validate_schema_closure(before); validate_schema_closure(after)
+    need(before == after, 'complete_schema_closure_changed')
+
+
+def quote_identifier(name):
+    need(isinstance(name, str) and '\0' not in name, 'identifier')
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _replace_once(sql, before, after):
+    need(sql.count(before) == 1, 'frozen_reference_SQL_shape_changed')
+    return sql.replace(before, after)
+
+
+def _optimized_sql(projection):
+    sql = reference_protection_sql()
+    old_private = "coalesce(t.private_data::jsonb,'{}'::jsonb)"
+    # Only the original tasks DTO uses this exact alias. Other protected tables
+    # and the four UID277 full-row digests remain byte-for-byte source expressions.
+    need(sql.count(old_private) > 1, 'reference_private_projection_missing')
+    sql = sql.replace(old_private, 'p.private_json')
+    stable = "(to_jsonb(t) - ARRAY['updated_at','quota','status','fail_reason','start_time','finish_time','progress','data','private_data']::text[])"
+    sql = _replace_once(sql, stable, 'to_jsonb(stable_record)')
+    sql = _replace_once(sql, 'FROM tasks t ORDER BY t.id',
+        'FROM tasks t JOIN parsed_tasks p ON p.id=t.id CROSS JOIN LATERAL '
+        '(SELECT ' + projection + ') stable_record ORDER BY t.id')
+    old_ctes = """WITH task_funding_refs AS MATERIALIZED (
+      SELECT DISTINCT user_id,coalesce(private_data::jsonb->>'funding_request_id','') AS request_id FROM tasks
+    ), selected_fundings AS MATERIALIZED (
+      SELECT f.* FROM wallet_funding_requests f JOIN task_funding_refs r ON r.user_id=f.user_id AND r.request_id=f.request_id
+      UNION SELECT f.* FROM wallet_funding_requests f WHERE f.id IN (733227,733229,733435,733563)
+    ), selected_events AS MATERIALIZED (
+      SELECT e.* FROM wallet_funding_events e JOIN selected_fundings f ON f.id=e.funding_request_id
+    ), selected_allocations AS MATERIALIZED (
+      SELECT a.* FROM wallet_funding_allocations a JOIN selected_fundings f ON f.id=a.funding_request_id
+    ) """
+    new_ctes = """WITH parsed_tasks AS MATERIALIZED (
+      SELECT id,user_id,coalesce(private_data::jsonb,'{}'::jsonb) AS private_json FROM tasks
+    ), task_funding_refs AS MATERIALIZED (
+      SELECT DISTINCT user_id,coalesce(private_json->>'funding_request_id','') AS request_id FROM parsed_tasks
+    ), selected_funding_ids AS MATERIALIZED (
+      SELECT f.id FROM wallet_funding_requests f JOIN task_funding_refs r ON r.user_id=f.user_id AND r.request_id=f.request_id
+      UNION SELECT f.id FROM wallet_funding_requests f WHERE f.id IN (733227,733229,733435,733563)
+    ), selected_fundings AS NOT MATERIALIZED (
+      SELECT f.* FROM wallet_funding_requests f JOIN selected_funding_ids s ON s.id=f.id
+    ), selected_events AS MATERIALIZED (
+      SELECT e.* FROM wallet_funding_events e JOIN selected_funding_ids f ON f.id=e.funding_request_id
+    ), selected_allocations AS MATERIALIZED (
+      SELECT a.* FROM wallet_funding_allocations a JOIN selected_funding_ids f ON f.id=a.funding_request_id
+    ) """
+    return _replace_once(sql, old_ctes, new_ctes)
+
+
+def protection_sql(schema):
+    relations = validate_schema_closure(schema)
+    columns = [c['name'] for c in relations['tasks']['columns']
+               if not c['dropped'] and c['name'] not in EXCLUDED]
+    projection = ','.join('t.' + quote_identifier(c) + ' AS ' + quote_identifier(c) for c in columns)
+    return _optimized_sql(projection)
+
+
+def _sql_text(value):
+    tag = '$qca711_' + hashlib.sha256(value.encode()).hexdigest()[:16] + '$'
+    need(tag not in value, 'SQL_text_delimiter_collision')
+    return tag + value + tag
+
+
+
+def capture_sql(expected_schema):
+    """Full operational ledger and schema closure in one caller-owned RO RR TX.
+
+    ACCESS SHARE prevents DDL until COMMIT. The expected complete schema is
+    checked BEFORE the full projection and again afterward. Ledger remains JSON
+    (not JSONB): the existing strict decoder must still reject duplicate keys.
+    """
+    validate_schema_closure(expected_schema)
+    expected = json.dumps(expected_schema, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return """LOCK TABLE public.tasks,public.wallet_funding_requests IN ACCESS SHARE MODE;
+DO $captureca711$
+DECLARE schema_before jsonb; schema_after jsonb; ledger json;
+        expected constant jsonb := """ + _sql_text(expected) + """::jsonb;
+BEGIN
+ IF current_setting('transaction_read_only') <> 'on' OR
+    current_setting('transaction_isolation') <> 'repeatable read' OR
+    to_regclass('tasks') IS DISTINCT FROM to_regclass('public.tasks') OR
+    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests')
+ THEN RAISE EXCEPTION 'source_bound_readonly_snapshot_required'; END IF;
+ EXECUTE """ + _sql_text(schema_closure_sql()) + """ INTO schema_before;
+ IF schema_before IS DISTINCT FROM expected THEN
+   RAISE EXCEPTION 'complete_schema_closure_changed_before_capture'; END IF;
+ EXECUTE """ + _sql_text(protection_sql(expected_schema)) + """ INTO ledger;
+ IF ledger IS NULL OR pg_column_size(ledger)>33554432 THEN
+   RAISE EXCEPTION 'bounded_complete_ledger_required'; END IF;
+ EXECUTE """ + _sql_text(schema_closure_sql()) + """ INTO schema_after;
+ IF schema_after IS DISTINCT FROM expected OR schema_after IS DISTINCT FROM schema_before THEN
+   RAISE EXCEPTION 'complete_schema_closure_changed_after_capture'; END IF;
+ PERFORM set_config('harnes.task_capture_envelope',json_build_object(
+   'schema_before',schema_before,'ledger',ledger,'schema_after',schema_after)::text,true);
+END
+$captureca711$;
+SELECT current_setting('harnes.task_capture_envelope')::json"""

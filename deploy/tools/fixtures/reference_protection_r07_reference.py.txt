@@ -1,0 +1,280 @@
+"""NEWca711 pure source-derived task/finance projection. No I/O or old driver import.
+Per-row auth handled independently by auth_session_evidence, not aggregate SHA.
+Source: reviewed0a8d protection functions, narrow removals of raw auth selectors.
+"""
+import copy, hashlib, json
+from decimal import Decimal
+
+def need(value, message):
+    if not value: raise ValueError(message)
+
+ASSET_SOURCE_CLOSURE = {'old': {'service/media_generation_asset.go': 'ee9bb33d1360b3af12b1f5353124b1d0a4afe48a80ee674d17aaf86ae83eac67', 'service/task_polling.go': '575ff7aaebfaf180df48755bb919e076c6d0a2f95aa03e71e77ea187db0bcaf6'}, 'candidate': {'service/media_generation_asset.go': 'ee9bb33d1360b3af12b1f5353124b1d0a4afe48a80ee674d17aaf86ae83eac67', 'service/task_polling.go': '575ff7aaebfaf180df48755bb919e076c6d0a2f95aa03e71e77ea187db0bcaf6'}}
+TASK_BILLING_PROGRESS_LEAVES = ('usage_facts','estimated_tier')
+
+def keyed(rows, key='id'):
+    need(isinstance(rows, list), 'Protection rows must be an array')
+    result = {}
+    for row in rows:
+        need(isinstance(row, dict) and key in row and row[key] not in result,
+             'Missing or duplicate protected row identity')
+        result[row[key]] = row
+    return result
+
+def canonical_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                     ensure_ascii=True).encode()).hexdigest()
+
+def task_private_identity_shape(value):
+    """Reference shape for the exact SQL projection; never excludes the context.
+    Only task_polling.go's two measured completion leaves may advance. Frozen
+    expression/hash/model/group/limits and all other private authority remain.
+    """
+    result = copy.deepcopy(value)
+    for name in ('result_url', 'poll_failures', 'plugin_state'):
+        result.pop(name, None)
+    context = result.get('billing_context')
+    tiered = context.get('tiered_snapshot') if isinstance(context, dict) else None
+    if isinstance(tiered, dict):
+        for name in TASK_BILLING_PROGRESS_LEAVES:
+            tiered.pop(name, None)
+    return result
+
+def protection_sql():
+    """One read-only PG snapshot; raw keys/receipts stay on server/in memory.
+
+    Only digests and counts are persisted. All task IDs are selected, including
+    legacy providers outside the admission tables. Native receipts, execution
+    snapshots, billing context, original properties and captured credentials
+    are immutable. Poll results/state are separate and may lawfully advance.
+    """
+    def dg(expr):
+        return "encode(sha256(convert_to((" + expr + ")::text,'UTF8')),'hex')"
+    private = "coalesce(t.private_data::jsonb,'{}'::jsonb)"
+    private_identity = "(" + private + " - ARRAY['result_url','poll_failures','plugin_state']::text[])"
+    for leaf in TASK_BILLING_PROGRESS_LEAVES:
+        private_identity = "(" + private_identity + " #- '{billing_context,tiered_snapshot," + leaf + "}')"
+    billing_progress = "jsonb_build_object('usage_facts'," + private + "#>'{billing_context,tiered_snapshot,usage_facts}','estimated_tier'," + private + "#>'{billing_context,tiered_snapshot,estimated_tier}')"
+    task_identity = "(to_jsonb(t) - ARRAY['updated_at','quota','status','fail_reason','start_time','finish_time','progress','data','private_data']::text[]) || jsonb_build_object('private_identity'," + private_identity + ")"
+    admission_identity = "to_jsonb(a) - ARRAY['updated_at','state','billing_state','provider_terminal','capacity_released_at']::text[]"
+    funding_identity = "to_jsonb(f) - ARRAY['quota','last_event_id','updated_at']::text[]"
+    parts = {
+        'policy_channels': "SELECT id," + dg("to_jsonb(c)-ARRAY['used_quota','test_time','response_time','balance','balance_updated_time']::text[]") + " AS sha256 FROM channels c ORDER BY id",
+        'policy_abilities': "SELECT * FROM abilities ORDER BY channel_id,model,\"group\"",
+        'policy_options': "SELECT key," + dg('value') + " AS sha256 FROM options ORDER BY key",
+        'native_quotes': "SELECT quote_id," + dg('to_jsonb(q)') + " AS sha256 FROM media_generation_quotes q ORDER BY quote_id",
+        'native_assets': "SELECT id,state,expires_at," + dg("to_jsonb(a)-'state'") + " AS identity_hash," + dg('to_jsonb(a)') + " AS sha256 FROM media_generation_assets a ORDER BY id",
+        'native_uploads': "SELECT id," + dg('to_jsonb(u)') + " AS sha256 FROM media_generation_uploads u ORDER BY id",
+        'tasks': "SELECT t.id,t.task_id,t.user_id,t.channel_id,t.quota,t.status,t.start_time,t.finish_time,t.updated_at,t.progress,t.fail_reason," + dg(task_identity) + " AS identity_hash," + dg('t.data') + " AS data_hash," + dg(private + "->'result_url'") + " AS result_hash," + dg(private + "->'plugin_state'") + " AS plugin_state_hash," + dg(billing_progress) + " AS billing_progress_hash,coalesce(jsonb_typeof(" + private + "#>'{billing_context,tiered_snapshot}')='object',false) AS has_tiered_snapshot,coalesce((" + private + "->>'poll_failures')::int,0) AS poll_failures,coalesce(" + private + "->>'funding_request_id','') AS funding_request_id,coalesce(" + private + "->>'h3_admission_id','') AS h3_admission_id,coalesce(" + private + "->>'media_admission_id','') AS media_admission_id,(coalesce(" + private + "->>'upstream_task_id','')<>'' OR (t.task_id<>'' AND left(t.task_id,5)<>'task_')) AS has_provider_receipt FROM tasks t ORDER BY t.id",
+        'h3_admissions': "SELECT a.id,a.task_db_id,a.account_id,a.channel_id,a.state,a.billing_state,a.sending_at,a.capacity_released_at," + dg(admission_identity) + " AS identity_hash FROM h3_admissions a ORDER BY a.id",
+        'media_admissions': "SELECT a.id,a.task_db_id,a.pool_id,a.channel_id,a.state,a.billing_state,a.sending_at,a.capacity_released_at,a.provider_terminal," + dg(admission_identity) + " AS identity_hash FROM media_admissions a ORDER BY a.id",
+        'h3_pools': "SELECT p.id,p.occupied,(SELECT count(*) FROM h3_admissions a WHERE a.account_id=p.id AND a.state<>'released' AND a.capacity_released_at=0) AS actual FROM h3_accounts p ORDER BY p.id",
+        'media_pools': "SELECT p.id,p.occupied,(SELECT count(*) FROM media_admissions a WHERE a.pool_id=p.id AND a.state<>'released' AND a.capacity_released_at=0) AS actual FROM media_pools p ORDER BY p.id",
+        'fundings': "SELECT f.id,f.user_id,f.request_id,f.quota,f.last_event_id," + dg(funding_identity) + " AS identity_hash FROM selected_fundings f ORDER BY f.id",
+        'events': "SELECT e.* FROM selected_events e ORDER BY e.id",
+        'allocations': "SELECT a.*,l.source,l.cash_known," + dg("to_jsonb(l)-ARRAY['remaining_quota','remaining_cash_cny']::text[]") + " AS lot_identity_hash FROM selected_allocations a JOIN wallet_funding_lots l ON l.id=a.lot_id ORDER BY a.id",
+        'uid277_tasks': "SELECT t.id,t.user_id,t.quota,t.status," + dg('to_jsonb(t)') + " AS sha256 FROM tasks t WHERE t.id IN (4208,4209,4214,4215) ORDER BY t.id",
+        'uid277_admissions': "SELECT a.task_db_id,a.billing_state," + dg('to_jsonb(a)') + " AS sha256 FROM h3_admissions a WHERE task_db_id IN (4208,4209,4214,4215) ORDER BY task_db_id",
+        'uid277_fundings': "SELECT f.id,f.user_id,f.quota," + dg('to_jsonb(f)') + " AS sha256 FROM wallet_funding_requests f WHERE id IN (733227,733229,733435,733563) ORDER BY id",
+        'uid277_allocations': "SELECT * FROM wallet_funding_allocations WHERE funding_request_id IN (733227,733229,733435,733563) ORDER BY id",
+        'uid277_events': "SELECT * FROM wallet_funding_events WHERE funding_request_id IN (733227,733229,733435,733563) ORDER BY id",
+    }
+    # Materialize this exact relational selection once. The former correlated
+    # EXISTS scanned all original task references repeatedly through the large
+    # funding journal. Distinct preserves its existential semantics, including
+    # an original empty request reference; UNION preserves the four fixed rows
+    # without duplicating a row also selected by an original task.
+    ctes = """WITH task_funding_refs AS MATERIALIZED (
+      SELECT DISTINCT user_id,coalesce(private_data::jsonb->>'funding_request_id','') AS request_id FROM tasks
+    ), selected_fundings AS MATERIALIZED (
+      SELECT f.* FROM wallet_funding_requests f JOIN task_funding_refs r ON r.user_id=f.user_id AND r.request_id=f.request_id
+      UNION SELECT f.* FROM wallet_funding_requests f WHERE f.id IN (733227,733229,733435,733563)
+    ), selected_events AS MATERIALIZED (
+      SELECT e.* FROM wallet_funding_events e JOIN selected_fundings f ON f.id=e.funding_request_id
+    ), selected_allocations AS MATERIALIZED (
+      SELECT a.* FROM wallet_funding_allocations a JOIN selected_fundings f ON f.id=a.funding_request_id
+    ) """
+    return ctes + "SELECT json_build_object('captured_server_epoch',floor(extract(epoch FROM transaction_timestamp()))::bigint," + ','.join("'" + name + "',coalesce((SELECT json_agg(x) FROM (" + query + ") x),'[]'::json)" for name, query in parts.items()) + ')'
+
+def protection_summary(snapshot):
+    return {name: ({'rows': len(rows), 'sha256': canonical_digest(rows)} if isinstance(rows,list) else rows)
+            for name, rows in snapshot.items()}
+
+def validate_protection(snapshot, require_uid277=True):
+    need(type(snapshot.get('captured_server_epoch')) is int and snapshot['captured_server_epoch'] > 0, 'Missing trusted snapshot server epoch')
+    for row in snapshot['native_assets']:
+        need(type(row.get('state')) is str and type(row.get('expires_at')) is int and row.get('identity_hash'), 'Native asset readiness/identity unknown')
+    tasks = keyed(snapshot['tasks'])
+    need(len(tasks) > 0, 'Task protection selection unexpectedly empty')
+    for name in ('h3_pools','media_pools'):
+        for pool in snapshot[name]:
+            need(pool['occupied'] == pool['actual'] and pool['occupied'] >= 0,
+                 'Admission pool occupancy differs from exact original live fences')
+    for name, link in (('h3_admissions','h3_admission_id'),('media_admissions','media_admission_id')):
+        for admission in snapshot[name]:
+            task = tasks.get(admission['task_db_id'])
+            need(task is not None and task['task_id'] == admission['id'] and
+                 task['channel_id'] == admission['channel_id'] and task[link] == admission['id'],
+                 'Original task/admission identity link lost')
+            need(admission['state'] in ('reserved','sending','active','unknown','released'),
+                 'Unrecognized admission state')
+            need(not (admission['state'] in ('active','unknown') and admission['sending_at'] <= 0),
+                 'Accepted/unknown task lost original sending fence')
+            need(admission['state'] != 'active' or task['has_provider_receipt'] is True,
+                 'Active accepted task has no durable original provider receipt')
+    if not require_uid277:
+        need(all(not snapshot[name] for name in ('uid277_tasks','uid277_admissions','uid277_fundings','uid277_allocations','uid277_events')), 'Synthetic UID277 selector must be explicitly empty')
+        return
+    original_ids = {4208,4209,4214,4215}
+    uid_tasks = keyed(snapshot['uid277_tasks'])
+    need(set(uid_tasks) == original_ids and all(x['user_id'] == 277 and x['quota'] == 0
+         and x['status'] == 'UNKNOWN' for x in uid_tasks.values()), 'UID277 original four refunded tasks differ')
+    uid_admissions = keyed(snapshot['uid277_admissions'], 'task_db_id')
+    need(set(uid_admissions) == original_ids and all(x['billing_state'] == 'refunded'
+         for x in uid_admissions.values()), 'UID277 refunded admission terminal state lost')
+    fundings = keyed(snapshot['uid277_fundings'])
+    need(set(fundings) == {733227,733229,733435,733563} and
+         all(x['user_id'] == 277 and x['quota'] == 0 for x in fundings.values()),
+         'UID277 original funding target no longer zero')
+    refund_events = [x for x in snapshot['uid277_events'] if x['id'] in (313463,313464,313465,313466)]
+    need(len(refund_events) == 4 and {x['funding_request_id'] for x in refund_events} == set(fundings) and
+         all(x['user_id'] == 277 and x['target_quota'] == 0 and x['delta_quota'] < 0 for x in refund_events) and
+         sum(x['delta_quota'] for x in refund_events) == -2157534,
+         'UID277 original four refund journals no longer prove the original total')
+
+def compare_protection(cold, warm, require_uid277=True):
+    """Permit progress, never mutable identity or unexplained financial changes.
+
+    Full auth and refresh lineage are exact through the held interval. A lawful
+    scheduler cleanup that changes these bytes is a fail-closed reconciliation,
+    not permission to widen a selector or rewrite the cold baseline.
+    """
+    validate_protection(cold, require_uid277); validate_protection(warm, require_uid277)
+    need(warm['captured_server_epoch'] >= cold['captured_server_epoch'], 'Snapshot server time regressed')
+    for name in ('policy_channels','policy_abilities',
+                 'policy_options','native_quotes','native_uploads','uid277_tasks','uid277_admissions','uid277_fundings',
+                 'uid277_allocations','uid277_events'):
+        need(cold[name] == warm[name], 'Protected ' + name + ' changed before OPEN')
+    old_assets, new_assets = keyed(cold['native_assets']), keyed(warm['native_assets'])
+    need(old_assets.keys() == new_assets.keys(), 'Native asset receipt set changed')
+    for identity, before in old_assets.items():
+        after = new_assets[identity]
+        if before != after:
+            need(before['state'] == 'ready' and before['expires_at'] > 0 and
+                 before['expires_at'] <= cold['captured_server_epoch'] and after['state'] == 'expired' and
+                 before['expires_at'] == after['expires_at'] and before['identity_hash'] == after['identity_hash'],
+                 'Native asset change not proven cold cleanup eligible')
+    old_tasks, new_tasks = keyed(cold['tasks']), keyed(warm['tasks'])
+    need(old_tasks.keys() == new_tasks.keys(), 'Original task row set changed while held')
+    old_funds, new_funds = keyed(cold['fundings']), keyed(warm['fundings'])
+    need(old_funds.keys() == new_funds.keys(), 'Original task funding row set changed while held')
+    old_events, new_events = keyed(cold['events']), keyed(warm['events'])
+    need(old_events.keys() <= new_events.keys() and all(new_events[k] == v for k,v in old_events.items()),
+         'Original wallet journal was removed or rewritten')
+    additions = [row for identity,row in new_events.items() if identity not in old_events]
+    old_allocations, new_allocations = keyed(cold['allocations']), keyed(warm['allocations'])
+    need(old_allocations.keys() <= new_allocations.keys(), 'Original funding allocation was deleted')
+    allocations_by_funding = []
+    for rows in (cold['allocations'], warm['allocations']):
+        grouped = {}
+        for row in rows:
+            grouped.setdefault(row['funding_request_id'], []).append(row)
+        allocations_by_funding.append(grouped)
+    for identity, before in old_allocations.items():
+        after = new_allocations[identity]
+        need(all(before[k] == after[k] for k in ('funding_request_id','lot_id','source','cash_known','lot_identity_hash')),
+             'Original allocation lot/cash/gift identity changed')
+    by_funding = {}
+    for event in additions:
+        need(event['funding_request_id'] in old_funds, 'New event belongs to unqualified funding identity')
+        by_funding.setdefault(event['funding_request_id'], []).append(event)
+    funding_deltas = {}
+    for identity, before in old_funds.items():
+        after = new_funds[identity]
+        need(before['identity_hash'] == after['identity_hash'], 'Original funding identity changed')
+        events = sorted(by_funding.get(identity, []), key=lambda x:x['id'])
+        target = before['quota']
+        for event in events:
+            need(event['user_id'] == before['user_id'] and event['request_id'] == before['request_id'] and
+                 event['id'] > before['last_event_id'] and event['delta_quota'] ==
+                 event['paid_quota'] + event['gift_quota'] + event['unknown_quota'],
+                 'New wallet event identity or source arithmetic differs')
+            target += event['delta_quota']
+            need(target == event['target_quota'] and target >= 0, 'Wallet target change not explained by original journal')
+        need(after['quota'] == target and after['last_event_id'] ==
+             (events[-1]['id'] if events else before['last_event_id']),
+             'Funding target/last event differs from exact original journal chain')
+        old_rows = allocations_by_funding[0].get(identity, [])
+        new_rows = allocations_by_funding[1].get(identity, [])
+        if not events:
+            need(old_rows == new_rows, 'Original financial reservation allocation changed without journal')
+        def amounts(rows):
+            result = {'paid_quota':0,'gift_quota':0,'unknown_quota':0,'cash_unknown_quota':0,
+                      'known_cash_revenue_cny':Decimal(0)}
+            for row in rows:
+                need(row['source'] in ('paid','gift','unknown') and type(row['quota']) is int and row['quota'] >= 0,
+                     'Original source allocation has invalid quota or source')
+                result[row['source']+'_quota'] += row['quota']
+                cash = Decimal(row['cash_cny'])
+                need(cash.is_finite() and cash >= 0, 'Original allocation cash is invalid')
+                if row['cash_known']:
+                    result['known_cash_revenue_cny'] += cash
+                else:
+                    result['cash_unknown_quota'] += row['quota']
+            return result
+        old_amounts, new_amounts = amounts(old_rows), amounts(new_rows)
+        need(sum(new_amounts[x] for x in ('paid_quota','gift_quota','unknown_quota')) == after['quota'],
+             'Original funding target does not equal its current lot allocations')
+        for field in old_amounts:
+            delta = sum((Decimal(e.get(field,'0')) if field == 'known_cash_revenue_cny' else e.get(field,0)) for e in events)
+            need(new_amounts[field]-old_amounts[field] == delta,
+                 'Original cash/gift/unknown allocation change is not explained by exact journal')
+        funding_deltas[(before['user_id'],before['request_id'])] = after['quota'] - before['quota']
+    progress = []
+    for identity, before in old_tasks.items():
+        after = new_tasks[identity]
+        need(before['identity_hash'] == after['identity_hash'], 'Original task receipt/request/billing identity changed')
+        need(all(before[k] == after[k] for k in ('task_id','user_id','channel_id','funding_request_id',
+             'h3_admission_id','media_admission_id','has_provider_receipt')),
+             'Original native task/receipt linkage changed')
+        need(after['quota'] - before['quota'] == funding_deltas.get(
+             (before['user_id'],before['funding_request_id']), 0),
+             'Task quota change is not explained by its original funding journal')
+        if before.get('billing_progress_hash') != after.get('billing_progress_hash'):
+            need(before.get('has_tiered_snapshot') is True and after.get('has_tiered_snapshot') is True and
+                 before['status'] not in ('SUCCESS','FAILURE') and after['status'] == 'SUCCESS',
+                 'Original billing usage changed outside successful original completion')
+        need(after['status'] in ('NOT_START','SUBMITTED','QUEUED','IN_PROGRESS','UNKNOWN','SUCCESS','FAILURE'),
+             'New task state is unrecognized')
+        if before['status'] in ('SUCCESS','FAILURE'):
+            need(before == after, 'Historical terminal task changed before OPEN')
+        elif before != after:
+            need(before['start_time'] == 0 or after['start_time'] == before['start_time'],
+                 'Original task start timestamp was rewritten')
+            need(after['updated_at'] >= before['updated_at'], 'Original task timestamp regressed')
+            progress.append(identity)
+    admission_progress = {}
+    for name in ('h3_admissions','media_admissions'):
+        old, new = keyed(cold[name]), keyed(warm[name])
+        admission_progress[name] = []
+        need(old.keys() == new.keys(), 'Original admission set changed while held')
+        for identity, before in old.items():
+            after = new[identity]
+            need(before['identity_hash'] == after['identity_hash'], 'Original admission receipt/send fence changed')
+            need(before['sending_at'] == after['sending_at'], 'Original sending fence timestamp changed')
+            need(after['state'] not in ('reserved','sending') or after == before,
+                 'Original accepted admission was re-armed for supplier send')
+            if before['capacity_released_at']:
+                need(after['capacity_released_at'] == before['capacity_released_at'],
+                     'Original released capacity was reoccupied or timestamp rewritten')
+            if before.get('provider_terminal'):
+                need(after.get('provider_terminal') is True, 'Original provider terminal proof was erased')
+            if before['state'] == 'released':
+                need(after['state'] == 'released', 'Original released admission reopened')
+            if before != after:
+                admission_progress[name].append(identity)
+    return {'original_task_rows': len(old_tasks), 'progressed_task_ids': progress,
+            'admission_progress': admission_progress,
+            'new_original_funding_journal_events': len(additions),
+            'auth_checked_separately': True, 'UID277_four_refunds_preserved': require_uid277,
+            'captured_receipts_and_send_fences_exact': True,
+            'whole_database_static_claimed': False, 'no_supplier_submit_or_refund_replay': True}
