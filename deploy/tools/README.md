@@ -87,3 +87,36 @@ Security basis: keep usable tokens/credentials and session identifiers out of
 logs, retain only scope-keyed identity digests, and fail closed on unverified
 changes (OWASP Authentication and Session Management Cheat Sheets). This offline
 change does not alter authentication flows or claim a new ASVS certification.
+
+## Fresh operator prehold protection-read budget
+
+`prehold_read_budget.py` transforms only the reviewed cutover-driver SHA256
+`4a75ffef50b38c9bbc94ba3de46eefa5b41937e8c5b9f2ae40b0f10cc30ff4c2`
+into new source. It never imports or runs the operator, changes SQL or protection
+projections, or overwrites an existing source/output. The default CLI is inert;
+`--write --source <reviewed-source> --output <new-file>` writes source only.
+
+The single prehold capture receives an absolute 15-second budget, capped by the
+original input/approval expiry and natural-wait limit. Its auth and full-ledger reads share
+that deadline. The existing PG owned-child 100ms grace is reserved inside it;
+late results fail closed. A hold, recovery, old signal/exit, possible candidate
+write, reconciliation, resumed state, outstanding mutation or nested scope denies
+the extended scope. Cold/warm/recovery RPC and hold/recovery/resume budgets remain
+unchanged. `finally` restores the prior deadline before fixed-label timing events;
+those events contain only phase, outcome and elapsed milliseconds, never SQL,
+commands, rows, errors or credentials. This is not actual cutover qualification.
+
+Run the real transformed methods against fake clocks and PG adapters (no runtime
+or DB is created):
+
+```sh
+python3 -B -m unittest discover -s deploy/tools -p test_prehold_read_budget.py -v
+```
+
+The bounded, immutable test source `fixtures/prehold_driver_reference.py.txt`
+comes from the 2026-12-17 CodeBloom `generated-r05/operator-r01/cutover_driver.py`
+operator (SHA256 `4a75ffef50b38c9bbc94ba3de46eefa5b41937e8c5b9f2ae40b0f10cc30ff4c2`).
+Only its real `Driver` class methods execute in synthetic globals; it is never
+imported as an operator or used as a control. An optional
+`HARNES_PREHOLD_DRIVER_SOURCE` overrides its path while retaining the exact SHA
+gate. The original diagnostic source and controls remain untouched.

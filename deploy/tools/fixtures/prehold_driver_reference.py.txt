@@ -1,0 +1,1061 @@
+"""RC52 source-bound cutover. Default inert; Root execute only after review.
+
+Real I/O paths are shared by explicit synthetic/production domains. No old
+operator import, DB copy, provider POST, login/refresh, prune or retry exists.
+"""
+import argparse, base64, copy, datetime, hashlib, http.client, math, os, re, signal, socket, stat, subprocess, sys, tempfile, time
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+import release_binding as binding
+import auth_capture, auth_session_evidence as evidence, prepare_cas, protection, shutdown_tail
+from runtime_io import (Docker, GateError, PG, UnixHTTP, canonical, command, decode, digest, durable,
+                        environment, exchange, get_url, mounts_signature, need, private_read,
+                        proc_identity, same_proc, sha_file, signature)
+
+REQUEST = binding.REQUEST
+OLD_RECOVERY_HEALTH_CONTRACT = 'old_only_known_cpu_503_v1'
+FIXED_BRIDGE = '984cf5e514546ceae803ccee83a4bc4fd105133f806dbe110e01ffe534abbad6'
+FIXED_CLOSURE = '75151b0e360d96d2460ba029455f3e56f52859a6a80195766460b62dfe8c6b87'
+SOURCE_FILES = ('cutover_driver.py','runtime_io.py','protection.py','auth_capture.py',
+                'auth_session_evidence.py','prepare_cas.py','shutdown_tail.py','reference_protection.py','release_binding.py')
+INCIDENTS = ('rejected','upstream_errors','prepare_aborts','commit_alarms')
+GAUGES = ('active','queued','queued_reserved_bytes','buffered_reserved_bytes')
+
+
+def validate_startup_phase(phase):
+    need(type(phase) is dict and set(phase)=={'schema','expected_warm_config_sha256',
+         'expected_warm_host_config_sha256','witness'} and type(phase['schema']) is int and phase['schema']==1,
+         'explicit_startup_phase_shape')
+    need(all(type(phase[k]) is str and re.fullmatch('[0-9a-f]{64}',phase[k])
+         for k in ('expected_warm_config_sha256','expected_warm_host_config_sha256')),
+         'expected_complete_warm_hashes')
+    w=phase['witness']; need(type(w) is dict and set(w)=={'root','container_id','docker_version',
+         'candidate_source','intent_sha256','actual_sha256'},'source_bound_actual_phase_witness_required')
+    need(type(w['root']) is str and re.fullmatch('/root/'+re.escape(binding.SYNTHETIC_PREFIX)+r'[0-9a-f]{32}',w['root']),
+         'fresh_rc521eb6_phase_root_required')
+    need(all(type(w[k]) is str and re.fullmatch('[0-9a-f]{64}',w[k])
+         for k in ('container_id','intent_sha256','actual_sha256'))
+         and type(w['candidate_source']) is str and re.fullmatch('[0-9a-f]{40}',w['candidate_source'])
+         and type(w['docker_version']) is str and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?',w['docker_version']),
+         'explicit_phase_identity_source_daemon_required')
+
+
+def actor_phase_hashes(c, expected, running):
+    phase=expected.get('startup_phase')
+    if phase is None: return expected['config_sha256'],expected['host_config_sha256']
+    validate_startup_phase(phase)
+    need(expected['id']==c['runtime']['candidate']['id'],'candidate_only_startup_phase')
+    if running:
+        return phase['expected_warm_config_sha256'],phase['expected_warm_host_config_sha256']
+    return expected['config_sha256'],expected['host_config_sha256']
+
+
+def paired_configuration(c, old, candidate, anchor=None):
+    """No generic null/false or hostname normalization. Every warm byte is pinned."""
+    phase=c['runtime']['candidate'].get('startup_phase')
+    if phase is None:
+        before={k:v for k,v in old['Config'].items() if k not in ('Image','Labels')}
+        after={k:v for k,v in candidate['Config'].items() if k not in ('Image','Labels')}
+        need(before==after and old['HostConfig']==candidate['HostConfig']
+             and mounts_signature(old)==mounts_signature(candidate),'candidate_bindings_not_cloned_exactly')
+        return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':True}
+    validate_startup_phase(phase)
+    need(candidate['State']['Status']=='created' and candidate['State']['Pid']==0
+         and candidate['State']['StartedAt'].startswith('0001-01-01'),'startup_phase_created_only')
+    label=c['runtime']['revision_label']; warm=copy.deepcopy(old['Config'])
+    warm['Image']=c['runtime']['candidate']['image']
+    warm.setdefault('Labels',{})[label]=c['runtime']['candidate']['source']
+    need(digest(warm)==phase['expected_warm_config_sha256']
+         and digest(old['HostConfig'])==phase['expected_warm_host_config_sha256'],
+         'warm_targets_must_be_full_literal_old_clone')
+    created=copy.deepcopy(warm)
+    if c['domain']=='synthetic':
+        need(anchor is not None and anchor['Id']==c['runtime']['postgres']['id']
+             and anchor['HostConfig']['NetworkMode']=='none'
+             and old['HostConfig']['NetworkMode']==candidate['HostConfig']['NetworkMode']=='container:'+anchor['Id']
+             and old['Config']['Hostname']==anchor['Config']['Hostname']==anchor['Id'][:12]
+             and old['Config'].get('Domainname','')==candidate['Config'].get('Domainname','')==
+                 anchor['Config'].get('Domainname','')=='','synthetic_owned_anchor_hostname_phase')
+        created['Hostname']=candidate['Id'][:12]
+    else:
+        need(c['domain']=='production','known_phase_domain')
+        # Production hostname and every other Config field remain literal old.
+    need(canonical(candidate['Config'])==canonical(created),'only_declared_created_Config_phase_allowed')
+    need('OomKillDisable' in old['HostConfig'] and old['HostConfig']['OomKillDisable'] is None
+         and 'OomKillDisable' in candidate['HostConfig'] and candidate['HostConfig']['OomKillDisable'] is False,
+         'exact_observed_created_false_to_warm_null_only')
+    created_host=copy.deepcopy(old['HostConfig']); created_host['OomKillDisable']=False
+    need(canonical(candidate['HostConfig'])==canonical(created_host)
+         and mounts_signature(old)==mounts_signature(candidate),'all_other_HostConfig_and_full_Mounts_literal')
+    return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':False,
+            'created_Config_sha256':digest(candidate['Config']),
+            'created_HostConfig_sha256':digest(candidate['HostConfig']),
+            'expected_warm_Config_sha256':digest(warm),
+            'expected_warm_HostConfig_sha256':digest(old['HostConfig']),
+            'production_hostname_exception':False}
+
+
+def verify_startup_phase_witness(docker, phase, image, source):
+    validate_startup_phase(phase); w=phase['witness']
+    root=Path(w['root']); info=root.lstat()
+    need(stat.S_ISDIR(info.st_mode) and not root.is_symlink() and info.st_uid==os.geteuid()
+         and stat.S_IMODE(info.st_mode)==0o700,'owned_fresh_phase_root_required')
+    need(w['candidate_source']==source==binding.CANDIDATE_SOURCE,'phase_candidate_source_binding')
+    before=decode(private_read(root/'HELP-START-PHASE-INTENT.json',w['intent_sha256']))
+    after=decode(private_read(root/'HELP-START-PHASE-ACTUAL.json',w['actual_sha256']))
+    need(before['request_id']==after['request_id']==REQUEST
+         and before['candidate_source']==after['candidate_source']==source,'new_phase_request_source_binding')
+    need(before['cid']==after['id']==w['container_id'] and before['at_most_once_start'] is True
+         and before['no_production_mount_credentials_network'] is True,'original_probe_identity_source_binding')
+    bc=before['before_Config']; bh=before['before_HostConfig']; ac=after['Config']; ah=after['HostConfig']
+    need(canonical(bc)==canonical(ac) and 'OomKillDisable' in bh and bh['OomKillDisable'] is False
+         and 'OomKillDisable' in ah and ah['OomKillDisable'] is None,'actual_phase_records')
+    target=copy.deepcopy(bh); target['OomKillDisable']=None
+    need(canonical(target)==canonical(ah),'probe_only_OomKillDisable_changed')
+    probe=docker.inspect(w['container_id'])
+    need(probe['Image']==image and canonical(probe['Config'])==canonical(ac)
+         and canonical(probe['HostConfig'])==canonical(ah)
+         and probe['Config']['Labels'].get('harnes.format.qualifier')==root.name
+         and probe['Config']['Entrypoint']==['/usr/local/bin/new-api'] and probe['Config']['Cmd']==['--help']
+         and probe['HostConfig']['NetworkMode']=='none' and not probe['HostConfig'].get('PortBindings')
+         and all(m['Type']=='bind' and m['Source'].startswith(str(root)+'/') for m in probe['Mounts'])
+         and not any(e.startswith(('SQL_DSN=','SESSION_SECRET=','CRYPTO_SECRET=','REDIS_CONN_STRING='))
+                     for e in probe['Config']['Env']),'same_daemon_image_owned_no_DB_probe')
+    state=probe['State']; need(not state['Running'] and state['Status']=='exited' and state['Pid']==0
+         and state['ExitCode']==0 and not state['OOMKilled'] and probe['RestartCount']==0
+         and state['StartedAt']==after['State']['StartedAt'] and state['FinishedAt']==after['State']['FinishedAt'],
+         'actual_original_probe_normal_exit')
+    version_status,version_raw=docker.call('GET','/version')
+    need(version_status==200 and decode(version_raw)['Version']==w['docker_version'],'same_qualified_daemon_version')
+    need(re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z',state['StartedAt']),
+         'actual_probe_UTC_start_time')
+    start=datetime.datetime.strptime(state['StartedAt'][:19],'%Y-%m-%dT%H:%M:%S').replace(
+        tzinfo=datetime.timezone.utc).timestamp()
+    boot=next(int(line.split()[1]) for line in Path('/proc/stat').read_text().splitlines() if line.startswith('btime '))
+    need(boot<=start,'probe_not_from_current_host_boot')
+    return {'probe_id':w['container_id'],'same_daemon_version':w['docker_version'],
+            'original_source_intent_sha256':w['intent_sha256'],'original_actual_sha256':w['actual_sha256'],
+            'only_created_false_to_started_null':True,'no_generic_normalization':True}
+
+
+def bundle():
+    return {n: sha_file(Path(__file__).parent / n) for n in SOURCE_FILES}
+
+
+def resource_gate(c):
+    v = os.statvfs(c['filesystem']); used = (v.f_blocks-v.f_bfree)*v.f_frsize; free = v.f_bavail*v.f_frsize
+    growth = c['maximum_growth_bytes']; floor = c['minimum_free_bytes']
+    need(type(growth) is int and growth > 0 and type(floor) is int and floor >= 3*(1 << 30), 'positive_Gfinal_required')
+    need(free-growth >= floor and 100*(used+growth) < 93*(used+free), 'strict93_or_free_budget_failed')
+    return {'used': used, 'available': free, 'reserved_growth': growth, 'used_percent_gate_applied': True}
+
+
+def bridged_nginx_routes(original, port, newport, expected):
+    """Repoint only five literal proxy_pass ports. All suffixes and headers are immutable."""
+    need(type(original) is bytes and type(expected) is int and expected == 5,
+         'five_routes_required')
+    need(all(type(p) is str and re.fullmatch('[1-9][0-9]{0,4}',p) and int(p)<=65535
+             for p in (port,newport)) and port != newport, 'distinct_backend_and_bridge_ports')
+    directives = rb'(?m)^[ \t]*proxy_pass[ \t]+([^;\r\n]+);'
+    prefix = b'http://127.0.0.1:'
+    suffixes = [b'',b'/api/pricing',b'',b'',b'/']
+    def targets(p):
+        return [prefix+p.encode()+path for path in suffixes]
+    need(re.findall(directives,original)==targets(port),'exact_five_ordered_nginx_proxy_paths')
+    pattern = rb'(?m)^([ \t]*proxy_pass[ \t]+http://127\.0\.0\.1:)'+port.encode()+rb'(?=[/;])'
+    bridged,count = re.subn(pattern, lambda m:m[1]+newport.encode(),original)
+    need(count==expected and re.findall(directives,bridged)==targets(newport),
+         'five_original_suffixes_required')
+    return bridged
+
+
+def validate_candidate_binding(candidate):
+    need(type(binding.CANDIDATE_SOURCE) is str and re.fullmatch('[0-9a-f]{40}',binding.CANDIDATE_SOURCE)
+         and binding.CANDIDATE_SOURCE != binding.OLD_SOURCE
+         and type(binding.SOURCE_TRACKED_COUNT) is int and binding.SOURCE_TRACKED_COUNT>0
+         and type(binding.FRONTEND_COUNT) is int and binding.FRONTEND_COUNT>0
+         and binding.CANDIDATE_MAIN_SHA==auth_capture.AUTH_SOURCE_CLOSURE['candidate']['main.go']
+         and type(binding.CANDIDATE_VERSION) is str and 1<=len(binding.CANDIDATE_VERSION)<=128
+         and binding.CANDIDATE_VERSION!=binding.OLD_VERSION
+         and type(binding.CANDIDATE_IMAGE) is str and re.fullmatch('sha256:[0-9a-f]{64}',binding.CANDIDATE_IMAGE)
+         and type(binding.CANDIDATE_ELF_SHA256) is str and re.fullmatch('[0-9a-f]{64}',binding.CANDIDATE_ELF_SHA256)
+         and type(binding.CANDIDATE_ELF_BYTES) is int and 0<binding.CANDIDATE_ELF_BYTES<200<<20,
+         'candidate_binding_pending_normal_final_source_build_image')
+    need(candidate['source']==binding.CANDIDATE_SOURCE and candidate['version']==binding.CANDIDATE_VERSION
+         and candidate['image']==binding.CANDIDATE_IMAGE and candidate['elf_sha256']==binding.CANDIDATE_ELF_SHA256
+         and candidate['elf_bytes']==binding.CANDIDATE_ELF_BYTES,
+         'candidate_must_match_frozen_new_source_build_image')
+
+
+
+# Independently named release profile. Never accept a production credential.
+AUTOMATIC_POLICY = 'service_status_anonymous_denial_and_row_protection_v1'
+ORIGINAL_ACCEPTED_SHA='92ec5c5acca43fc1896b411ba0a6407e70e84ea8a3f20e5ec793ca5f8feec264'
+def service_receipts():
+    return [{'name':'service_account_boundary','path':'/api/user/self','expected':401},
+            {'name':'service_performance_boundary','path':'/v1/media-v2/models','expected':401}]
+
+def verify_denial(path,status,raw):
+    need(status==401,'anonymous_denial_required')
+    d=decode(raw)
+    need(isinstance(d,dict) and not d.get('data'), 'anonymous_unexpected_data')
+    if path=='/api/user/self':
+        need(d.get('success') is False,'anonymous_self_shape')
+    else:
+        need(path=='/v1/media-v2/models' and isinstance(d.get('error'),dict)
+             and d['error'].get('type')=='new_api_error' and d['error'].get('code')=='',
+             'anonymous_media_shape')
+    return {'http_status':401,'unauthenticated':True}
+
+def original_accepted(ledger,target,owner,settled):
+    rows=[x for x in ledger['tasks'] if type(x.get('task_id')) is str
+          and hashlib.sha256(x['task_id'].encode()).hexdigest()==target]
+    need(len(rows)==1 and rows[0]['user_id']==owner and (not settled or rows[0]['status']=='SUCCESS'),
+         'original_task_owner_or_state_lost')
+    row=rows[0]
+    return digest({k:row[k] for k in ('id','task_id','user_id','channel_id','identity_hash','funding_request_id')})
+
+def validate(c, now=None):
+    now = time.time() if now is None else now
+    need(type(c['schema']) is int and c['schema'] == 1 and c['request_id'] == REQUEST, 'wrong_scope')
+    prefix = {'production':binding.PRODUCTION_PREFIX, 'synthetic':binding.SYNTHETIC_PREFIX}.get(c['domain'])
+    need(prefix and re.fullmatch(re.escape(prefix)+r'[a-zA-Z0-9-]{8,80}', c['scope_name']), 'domain_prefix')
+    need(re.fullmatch('[0-9a-f]{32}', c['nonce']) and type(c['expires_at']) is int and now < c['expires_at'] <= now+86400,
+         'fresh_nonce_expiry')
+    need(c['waiver'] == {'new_backups':0,'production_db_copies':0,'cleanup':0}, 'zero_copy_waiver')
+    need(re.fullmatch('[0-9a-f]{64}',c['auth_hmac_key_sha256']) and Path(c['auth_hmac_key_file']).is_absolute(),
+         'private_HMAC_key_binding')
+    need(c['bundle_sha256'] == digest(bundle()), 'source_bundle_changed')
+    t = c['timing']
+    need(all(type(t[n]) is int and t[n] > 0 for n in ('hold_ms','rpc_ms','natural_wait_ms','postopen_drain_ms',
+         'recovery_reserve_ms','resume_margin_ms','client_budget_ms','qualified_forward_remaining_ms')), 'timing_shape')
+    need(t['hold_ms'] <= 11000 and t['client_budget_ms'] >= t['hold_ms']+1000
+         and t['resume_margin_ms'] >= 750 and t['rpc_ms'] < t['hold_ms']
+         and max(t['qualified_forward_remaining_ms'],t['recovery_reserve_ms'])+t['resume_margin_ms'] < t['hold_ms'],
+         'unqualified_11s_budget')
+    need(c.get('recovery_health_contract') in (None,OLD_RECOVERY_HEALTH_CONTRACT),'named_old_only_recovery_health_contract')
+    recovery=c.get('recovery',{})
+    need(set(recovery)=={'enabled','maximum_ms'} and type(recovery['enabled']) is bool and
+         type(recovery['maximum_ms']) is int and 0<recovery['maximum_ms']<=t['recovery_reserve_ms'], 'recovery_budget_binding')
+    if c['domain']=='production': need(recovery['enabled'] is True,'production_prestart_recovery_required')
+    runtime = c['runtime']; validate_candidate_binding(runtime['candidate'])
+    need(runtime['old']['id'] != runtime['candidate']['id'], 'same_writer')
+    need(runtime['old']['source']==binding.OLD_SOURCE
+         and auth_capture.POLICY_SOURCE==binding.AUTH_POLICY_SOURCE
+         and runtime['old']['version']==binding.OLD_VERSION
+         and runtime['old']['elf_sha256']==binding.OLD_ELF_SHA256,
+         'current_old_source_and_reviewed_auth_provenance_required')
+    need(c['nginx']['expected_directives']==5,'exact_five_forwarding_locations')
+    if c['domain']=='production':
+        need(c['nginx']['snippet_sha256']==binding.OLD_NGINX_SNIPPET_SHA256
+             and c['nginx']['full_sha256']==binding.OLD_NGINX_FULL_SHA256,
+             'exact_production_gzip_config')
+        need(runtime['old']['id']==binding.OLD_CID and runtime['old']['pid']==binding.OLD_PID
+             and runtime['old']['birth']==binding.OLD_BIRTH,'exact_current_664b_process_required')
+    for name in (runtime['candidate']['name'],runtime['retired_name']):
+        need(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',name),'bounded_owned_container_name')
+    for actor in ('old','candidate'):
+        x = runtime[actor]
+        for n in ('id','elf_sha256','config_sha256','host_config_sha256','mounts_sha256'):
+            need(type(x[n]) is str and re.fullmatch('[0-9a-f]{64}',x[n]), 'unbound_'+actor+'_'+n)
+        need(re.fullmatch('sha256:[0-9a-f]{64}',x['image']) and re.fullmatch('[0-9a-f]{40}',x['source']), 'source_image_shape')
+        if 'startup_phase' in x:
+            need(actor=='candidate','old_runtime_phase_forbidden')
+            validate_startup_phase(x['startup_phase'])
+    need(runtime['auth_files_sha256'] == auth_capture.AUTH_SOURCE_CLOSURE, 'auth_source_closure_changed')
+    need(runtime['asset_cleanup_sources']==protection.ASSET_SOURCE_CLOSURE,'asset_cleanup_source_closure_changed')
+    protected_ids=[x['id'] for x in runtime['protected']]
+    need(len(protected_ids)>=2 and len(set(protected_ids))==len(protected_ids)
+         and runtime['postgres']['id'] in protected_ids and runtime['redis_id'] in protected_ids
+         and runtime['redis_id']!=runtime['postgres']['id'],'PG_Redis_protection_required')
+    need(sha_file(Path(__file__).parent/'auth_session_evidence.py') == auth_capture.MODULE_SHA256, 'auth_library_bytes_changed')
+    need(sha_file(c['bridge']['binary']) == FIXED_BRIDGE and sha_file(c['bridge']['closure']) == FIXED_CLOSURE, 'fixed984_binding')
+    for name in ('listen','backend'):
+        need(re.fullmatch(r'127\.0\.0\.1:[1-9][0-9]{0,4}', c['bridge'][name])
+             and int(c['bridge'][name].split(':')[1]) <= 65535, 'literal_loopback')
+    if c['domain'] == 'production':
+        need(c['bridge']['listen'] == '127.0.0.1:3011' and c['bridge']['backend'] == '127.0.0.1:3010'
+             and c['require_uid277'] is True and c['nginx']['mode'] == 'owned_nginx'
+             and c['public_base']=='https://8.133.202.230/harness', 'production_binding_required')
+    else:
+        need(c['bridge']['listen'] != '127.0.0.1:3011' and c['bridge']['backend'] != '127.0.0.1:3010'
+             and c['require_uid277'] is False, 'synthetic_must_not_touch_production')
+        for name in ('candidate','retired'):
+            value = runtime['candidate']['name'] if name == 'candidate' else runtime['retired_name']
+            need(value.startswith(c['scope_name']), 'synthetic_container_name_scope')
+    receipts = c['receipts']
+    if c['domain']=='production':
+        need(receipts==service_receipts() and c['acceptance_policy']==AUTOMATIC_POLICY and
+             c['original_task_sha256']==ORIGINAL_ACCEPTED_SHA and c['require_uid277'] is True,
+             'noninteractive_service_and_task_policy_required')
+    else:
+        need(type(receipts) is list and 2 <= len(receipts) <= 12
+             and any(x['path'] == '/api/user/self' for x in receipts)
+             and any(x.get('kind')=='task' or '/task' in x['path'] or '/videos/' in x['path'] or '/video/' in x['path']
+                     for x in receipts), 'original_self_task_receipts_required')
+        if c.get('recovery_health_contract')==OLD_RECOVERY_HEALTH_CONTRACT:
+            need(sum(x['path']=='/v1/media-v2/models' for x in receipts)==1,'one_actual_performance_receipt_required')
+        for x in receipts:
+            need(re.fullmatch(r'[A-Za-z0-9_.-]{1,32}',x['name']) and x['path'].startswith('/')
+                 and not x['path'].startswith('//') and '?' not in x['path'] and '\n' not in x['path']
+                 and 0 < len(x['stable_pointers']) <= 32, 'receipt_exact_get')
+    return {'status':'PLAN_VALID_NOT_EXECUTED','input_sha256':digest(c),'bundle':bundle(),
+            'hold_ms':t['hold_ms'],'domain':c['domain'],'real_runtime_qualified':False}
+
+
+def pointer(body, path):
+    need(path.startswith('/'), 'receipt_pointer')
+    node = body
+    for segment in path[1:].split('/'):
+        segment = segment.replace('~1','/').replace('~0','~')
+        need(type(node) is dict and segment in node, 'receipt_pointer_missing'); node = node[segment]
+    return node
+
+
+def warm_performance_receipt(get,budget,record,pause=None):
+    """Only the warm exact free performance GET can poll known CPU503.
+
+    budget is the original Driver.timeout: hold11/deadline/resume750 never
+    reset. Every actual result/unknown is recorded; no POST is present.
+    """
+    if pause is None: pause=time.sleep
+    for attempt in range(1,61):
+        timeout=budget()
+        try:
+            status,raw=get(timeout)
+        except BaseException as error:
+            record(attempt,None,None,type(error).__name__)
+            raise
+        record(attempt,status,raw,None)
+        budget()  # A late200 must not spend the original reserved resume margin.
+        cpu=False
+        if status==503:
+            try:
+                body=decode(raw)
+                cpu=(type(body) is dict and type(body.get('error')) is dict
+                     and body['error'].get('code')=='system_cpu_overloaded')
+            except (ValueError,GateError):
+                pass  # An unclassified503 returns to the original terminal gate.
+        if not cpu:
+            return status,raw
+        need(attempt<60,'warm_CPU503_GET_attempt_cap_no_POST_retry')
+        left=budget()
+        need(left>.1,'warm_CPU503_GET_original_hold_margin_exhausted')
+        pause(.1)
+    raise GateError('warm_CPU503_GET_attempt_cap_no_POST_retry')
+
+
+def known_cpu503(status,raw):
+    if status!=503:return False
+    try:
+        body=decode(raw)
+        return (type(body) is dict and type(body.get('error')) is dict
+                and body['error'].get('code')=='system_cpu_overloaded')
+    except (ValueError,GateError):return False
+
+
+def old_degraded_restore_allowed(driver):
+    return (driver.c.get('recovery_health_contract')==OLD_RECOVERY_HEALTH_CONTRACT
+            and driver.recovering and not driver.candidate_may_write and driver.inflight is None
+            and driver.old_exited and not driver.resumed and driver.old_recovery_start_confirmed
+            and driver.c['runtime']['old']['source']==binding.OLD_SOURCE)
+
+
+def compare_recovered_receipts(actual,before,degraded):
+    expected=before
+    if degraded is not None:
+        need(degraded['contract']==OLD_RECOVERY_HEALTH_CONTRACT and degraded['http_status']==503
+             and degraded['name'] in before,'actual_named_old_degraded_record_required')
+        expected={name:value for name,value in before.items() if name!=degraded['name']}
+    need(actual==expected,'recovered_actual200_self_task_projection_changed')
+
+
+def postopen_old_health_get(get,budget,record,pause=None):
+    if pause is None:pause=time.sleep
+    for attempt in range(1,61):
+        timeout=budget()
+        try:status,raw=get(timeout)
+        except BaseException as error:
+            record(attempt,None,None,type(error).__name__);raise
+        record(attempt,status,raw,None);budget()
+        if not known_cpu503(status,raw):return status,raw
+        need(attempt<60,'postOPEN_old_health_GET_attempt_cap')
+        left=budget();need(left>.5,'postOPEN_old_health30s_deadline')
+        pause(.5)
+    raise GateError('postOPEN_old_health_GET_attempt_cap')
+
+
+def validate_recovery_health_qualification(c,result):
+    contract=c.get('recovery_health_contract','strict')
+    need(result.get('recovery_health_contract','strict')==contract,'same_recovery_health_contract_qualification_required')
+    if contract!=OLD_RECOVERY_HEALTH_CONTRACT:return
+    health=result.get('prestart_old_recovery_health')
+    need(type(health) is dict and set(health)=={'contract','at_open','later_actual200','restore_ms',
+         'wrapper_status','wrapper_sha256','cpu503_record_sha256'},'explicit_old_recovery_health_qualification_required')
+    need(health['contract']==contract and health['later_actual200'] is True
+         and type(health['restore_ms']) in (int,float) and math.isfinite(health['restore_ms'])
+         and 0<health['restore_ms']<=c['recovery']['maximum_ms']
+         and re.fullmatch('[0-9a-f]{64}',health['wrapper_sha256'] or ''),'actual_bounded_old_recovery_health_evidence')
+    if health['at_open']=='KNOWN_CPU503_NOT_200':
+        need(health['wrapper_status']=='ACTUAL_SYNTHETIC_DEGRADED_OLD_RESTORE_CONTAINMENT_PASS'
+             and re.fullmatch('[0-9a-f]{64}',health['cpu503_record_sha256'] or ''),'degraded_old_not_strict200_qualification')
+    else:
+        need(health['at_open']=='ACTUAL_200' and health['wrapper_status']=='ACTUAL_SYNTHETIC_BOUNDARY_CONTAINMENT_PASS'
+             and health['cpu503_record_sha256'] is None,'strict_old_actual200_qualification')
+
+
+def host_cpu_ticks():
+    parts=Path('/proc/stat').read_text().splitlines()[0].split()
+    need(len(parts)>=9 and parts[0]=='cpu','actual_host_cpu_counters_required')
+    ticks=[int(value) for value in parts[1:9]]
+    need(all(value>=0 for value in ticks),'nonnegative_host_cpu_counters_required')
+    return ticks
+
+
+def forwarding_physical_quiet(deadline,record,read=None,pause=None,clock=None):
+    read=read or host_cpu_ticks;pause=pause or time.sleep;clock=clock or time.monotonic
+    for sample in (1,2):
+        need(clock()+1<=deadline,'natural_wait_quiet_budget_exhausted_before_hold')
+        start=clock();before=read();pause(1);after=read();end=clock()
+        delta=[new-old for old,new in zip(before,after)]
+        need(len(before)==len(after)==8 and all(value>=0 for value in delta)
+             and sum(delta)>0 and start<end<=deadline,'actual_bounded_host_cpu_delta_required')
+        percent=(sum(delta)-delta[3])/sum(delta)*100
+        record({'sample':sample,'start_monotonic':start,'end_monotonic':end,
+                'before_ticks':before,'after_ticks':after,'percent_including_iowait_and_steal':percent,
+                'strictly_below30':percent<30,'mode':'forwarding_before_hold','deadline_unchanged':deadline})
+        if percent>=30:return False
+    return True
+
+
+class Journal:
+    def __init__(self, directory):
+        self.path = Path(directory); self.path.mkdir(mode=0o700, exist_ok=False); self.sequence = 0
+        need(self.path.is_absolute() and self.path.stat().st_uid == os.geteuid(), 'journal_owner')
+
+    def event(self, label, detail):
+        need(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', label), 'event_label')
+        self.sequence += 1
+        return durable(self.path/('%04d-%s.json'%(self.sequence,label)),
+                       {'at':time.time(),'monotonic':time.monotonic(),'event':label,'detail':detail})
+
+    def snapshot(self, label, value):
+        readback = durable(self.path/(label+'.PRIVATE.json'), value)
+        need(readback == value, 'durable_readback_differs'); return readback
+
+
+class Driver:
+    def __init__(self, config, journal):
+        self.c = config; self.j = journal; self.hold_start = None; self.deadline = None
+        self.inflight = None; self.candidate_may_write = False; self.old_exited = False; self.resumed = False
+        self.old_signal_possible = False; self.cold = None; self.prehold = None
+        self.docker = Docker(self.timeout); self.bridge_identity = None; self.bridge_child = None
+        self.original = None; self.full_nginx = None
+        self.key = private_read(config['auth_hmac_key_file'],config['auth_hmac_key_sha256'],64)
+        need(len(self.key)==32,'fresh_HMAC_key_must_be_32bytes')
+        self.recovering=False; self.recovered_old=False
+        self.recovery_entry=None; self.recovery_deadline=None; self.old_recovery_start_confirmed=False
+        self.degraded_old_health=None; self.postopen_health_deadline=None
+        self.reconciling=False
+        self.boundary=None
+        self.nginx_master = None; self.workers = []; self.header_cache = {}
+
+    def remaining(self):
+        if self.hold_start is None: return self.c['timing']['natural_wait_ms']/1000
+        left = self.c['timing']['hold_ms']/1000 - (time.monotonic()-self.hold_start)
+        if self.deadline is not None: left = min(left, (self.deadline-time.time_ns())/1e9-.25)
+        need(left > self.c['timing']['resume_margin_ms']/1000, 'hold_budget_exhausted_no_unsafe_OPEN')
+        return left
+
+    def timeout(self):
+        cap = self.c['timing']['rpc_ms']/1000
+        if getattr(self,'reconciling',False): return min(2,cap)
+        left=self.remaining()
+        if self.hold_start is not None:
+            left-=self.c['timing']['resume_margin_ms']/1000
+            if not self.candidate_may_write and not self.recovering:
+                left-=self.c['timing']['recovery_reserve_ms']/1000+.25
+        if self.recovering and not self.resumed and self.c.get('recovery_health_contract')==OLD_RECOVERY_HEALTH_CONTRACT:
+            need(self.recovery_deadline is not None,'original_recovery_entry_budget_required')
+            # Global hold/deadline already retains750ms. Do not add6500 anew.
+            left=min(left,self.recovery_deadline-time.monotonic())
+        need(left>0,'operation_would_spend_reserved_recovery_margin')
+        return min(cap,left)
+
+    def mutate(self, label, method, path, payload, call, accepted):
+        need(self.inflight is None, 'unknown_mutation_no_replay')
+        self.inflight = label
+        self.j.event(label+'-POSSIBLE',{'method':method,'path':path,'body_sha256':digest(payload),'payload':payload})
+        status, raw = call()
+        self.j.event(label+'-RESPONSE',{'http_status':status,'body_sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)})
+        need(type(status) is int and status in accepted, 'mutation_refused_or_unknown_no_retry')
+        self.inflight = None; self.j.event(label+'-CONFIRMED',{'http_status':status})
+        return decode(raw) if raw else None
+
+    def docker_mutate(self, label, suffix, body=None):
+        return self.mutate(label,'POST',suffix,body,lambda:self.docker.call('POST',suffix,body),{204})
+
+    def bridge(self, method='GET', path='/state', payload=None):
+        need(not getattr(self,'reconciling',False) or method=='GET','reconciliation_is_readonly')
+        need(self.bridge_identity is not None and same_proc(self.bridge_identity)
+             and sha_file('/proc/'+str(self.bridge_identity['pid'])+'/exe') == FIXED_BRIDGE,'owned_bridge_identity_changed')
+        status, raw = exchange(UnixHTTP(Path(self.c['bridge']['control_directory'])/'bridge.sock',self.timeout()),
+                               method,path,None if payload is None else canonical(payload),
+                               {'Content-Type':'application/json'} if payload is not None else {},8192)
+        self.j.event('bridge-'+method+'-'+path.strip('/'),{'http_status':status,'body_sha256':hashlib.sha256(raw).hexdigest()})
+        value = decode(raw)
+        need(type(value) is dict, 'bridge_json_shape')
+        return status,value
+
+    def state(self):
+        status,state = self.bridge(); need(status == 200,'state_refused'); return state
+
+    def clean_state(self, state, mode=None):
+        need((not mode or state['mode'] == mode) and state['alarm'] == ''
+             and all(type(state[k]) is int and state[k] == 0 for k in INCIDENTS), 'bridge_incident_or_mode')
+        return state
+
+    def assert_bindings(self, container, expected, running):
+        config_sha,host_sha=actor_phase_hashes(self.c,expected,running)
+        need(container['Id'] == expected['id'] and container['Image'] == expected['image']
+             and container['State']['Running'] is running and container['RestartCount'] == 0
+             and digest(container['Config']) == config_sha
+             and digest(container['HostConfig']) == host_sha
+             and digest(mounts_signature(container)) == expected['mounts_sha256']
+             and container['Config'].get('Labels',{}).get(self.c['runtime']['revision_label']) == expected['source'], 'container_complete_binding')
+        if running:
+            ident = proc_identity(container['State']['Pid']); need(ident is not None,'process_absent')
+            if 'birth' in expected: need(ident['pid'] == expected['pid'] and ident['birth'] == expected['birth']
+                                      and container['State']['StartedAt'] == expected['started_at'],'process_birth_changed')
+            need(sha_file('/proc/'+str(ident['pid'])+'/exe') == expected['elf_sha256'],'process_elf_differs')
+            if expected.get('startup_phase') is not None:
+                self.j.event('candidate-warm-full-literal-bindings-match',{
+                    'actual_Config_sha256':digest(container['Config']),
+                    'actual_HostConfig_sha256':digest(container['HostConfig']),
+                    'actual_full_Mounts_sha256':digest(mounts_signature(container)),
+                    'expected_complete_warm_hashes_matched':True,'zero_value_normalization':False})
+        return container
+
+    def protected(self):
+        for expected in self.c['runtime']['protected']:
+            item = self.docker.inspect(expected['id'])
+            need(digest(signature(item)) == expected['signature_sha256'], 'protected_runtime_changed')
+
+    def one_writer(self, active_id=None):
+        for item in self.docker.containers():
+            if item['State'] != 'running': continue
+            full = self.docker.inspect(item['Id'])
+            env=environment(full); dsn=env.get('SQL_DSN',''); same_database=dsn==self.env['SQL_DSN']
+            if dsn.startswith(('postgres://','postgresql://')):
+                uri=urlsplit(dsn)
+                if uri.hostname in self.pg.peer_names and (uri.port or 5432)==5432:
+                    same_database=auth_capture.actual_database(env)==self.pg.database
+            if same_database:
+                need(item['Id'] == active_id, 'other_same_database_writer_container')
+
+    def receipts(self, phase, base):
+        rows = {}
+        prod=self.c['domain']=='production'
+        # Exercise both unauthenticated boundaries in real qualification as well.
+        # Fixture credentials stay confined to the synthetic requests.
+        cases=service_receipts() if prod else self.c['receipts']+service_receipts()
+        for case in cases:
+            anonymous=case in service_receipts()
+            if (anonymous and not prod and phase=='recovered' and self.degraded_old_health is not None and
+                    case['path']=='/v1/media-v2/models'):
+                # Authenticated fixture got the exact old CPU refusal. No second recovery call or claim.
+                continue
+            if anonymous:
+                self.header_cache[case['name']]={}
+            elif case['name'] not in self.header_cache:
+                headers=decode(private_read(case['headers_file'],case['headers_sha256'],65536))
+                need(type(headers) is dict and all(type(k) is str and type(v) is str and '\n' not in k+v and '\r' not in k+v for k,v in headers.items()),'receipt_headers_shape')
+                self.header_cache[case['name']]=headers
+            if not anonymous and case['path']=='/api/user/self':
+                try:
+                    bearer=self.header_cache[case['name']]['Authorization']
+                    need(bearer.startswith('Bearer '),'existing_access_JWT_required')
+                    claims=decode(base64.urlsafe_b64decode(bearer[7:].split('.')[1]+'==='))
+                    need(claims.get('token_use')=='access' and bool(claims.get('sid')) and
+                         claims.get('exp',0)>time.time()+self.c['timing']['hold_ms']/1000+5,'existing_SID_access_expiry')
+                except (ValueError,KeyError,IndexError): raise GateError('existing_access_JWT_invalid') from None
+            if phase=='warm' and case['path']=='/v1/media-v2/models':
+                def attempt_record(attempt,status,raw,error_type):
+                    self.j.event('receipt-warm-'+case['name']+'-attempt-'+str(attempt),{
+                        'method':'GET','path':case['path'],'http_status':status,
+                        'body_sha256':hashlib.sha256(raw).hexdigest() if raw is not None else None,
+                        'bytes':len(raw) if raw is not None else None,'error_type':error_type,
+                        'original_hold_deadline_and_resume_margin_unchanged':True})
+                status,raw=warm_performance_receipt(
+                    lambda timeout:get_url(base,case['path'],self.header_cache[case['name']],timeout),
+                    self.timeout,attempt_record)
+            elif (phase=='recovered-public' and case['path']=='/v1/media-v2/models'
+                  and self.degraded_old_health is not None and self.resumed):
+                def postopen_budget():
+                    left=min(self.timeout(),self.postopen_health_deadline-time.monotonic())
+                    need(left>0,'postOPEN_old_health30s_deadline')
+                    return left
+                def postopen_record(attempt,status,raw,error_type):
+                    self.j.snapshot(('POSTOPEN-ANONYMOUS-OLD-HEALTH-ATTEMPT-' if anonymous else 'POSTOPEN-OLD-HEALTH-ATTEMPT-')+str(attempt),{
+                        'http_status':status,'body_sha256':hashlib.sha256(raw).hexdigest() if raw is not None else None,
+                        'body_base64':base64.b64encode(raw).decode() if raw is not None else None,
+                        'bytes':len(raw) if raw is not None else None,'error_type':error_type,
+                        'method':'GET','path':case['path'],'not_preOPEN_timing_proof':True})
+                status,raw=postopen_old_health_get(
+                    lambda timeout:get_url(base,case['path'],self.header_cache[case['name']],timeout),
+                    postopen_budget,postopen_record)
+            else:
+                status,raw = get_url(base,case['path'],self.header_cache[case['name']],self.timeout())
+            self.j.event('receipt-'+phase+'-'+case['name'],{'http_status':status,'body_sha256':hashlib.sha256(raw).hexdigest(),'bytes':len(raw)})
+            if (phase=='recovered' and (prod or not anonymous) and case['path']=='/v1/media-v2/models'
+                    and old_degraded_restore_allowed(self) and known_cpu503(status,raw)):
+                record={'contract':OLD_RECOVERY_HEALTH_CONTRACT,'name':case['name'],'phase':phase,
+                        'method':'GET','path':case['path'],'http_status':503,
+                        'body_base64':base64.b64encode(raw).decode(),'body_sha256':hashlib.sha256(raw).hexdigest(),
+                        'bytes':len(raw),'no_capabilities_or_expected_projection_invented':True}
+                self.degraded_old_health=self.j.snapshot('OLD-RECOVERY-ACTUAL-CPU503',record)
+                self.j.event('old-recovery-known-CPU503-recorded-separate',{
+                    'http_status':503,'body_sha256':record['body_sha256'],'contract':OLD_RECOVERY_HEALTH_CONTRACT})
+                continue
+            if anonymous:
+                denial=verify_denial(case['path'],status,raw)
+                if prod:rows[case['name']]=denial
+                continue
+            need(status == 200,'original_receipt_GET_failed')
+            body=decode(raw); projection={x:pointer(body,x) for x in case['stable_pointers']}
+            need(body.get('success',True) is True, 'receipt_application_failure')
+            rows[case['name']]=projection
+            if (phase=='recovered-public' and case['path']=='/v1/media-v2/models'
+                    and self.degraded_old_health is not None and self.resumed):
+                need(projection==self.before_receipts[case['name']],'postOPEN_actual_performance_projection_changed')
+                self.j.event('DEGRADED_OLD_HEALTH_LATER_200',{
+                    'body_sha256':hashlib.sha256(raw).hexdigest(),'contract':OLD_RECOVERY_HEALTH_CONTRACT,
+                    'actual_200':True,'not_preOPEN_timing_proof':True})
+        return self.j.snapshot(phase+'-receipt-projections',rows)
+
+    def capture(self, phase, source):
+        self.protected()
+        exact_auth = auth_capture.auth_files_for_revision(source)
+        role = 'old' if source == binding.OLD_SOURCE else 'candidate'
+        need(self.c['runtime']['auth_files_sha256'][role] == exact_auth,
+             'auth_runtime_source_hashes_changed')
+        source_evidence = {'runtime_source_revision':source,'go_int_bits':64,'auth_files_sha256':exact_auth}
+        a=auth_capture.capture_auth(runtime_env=self.env,verified_complete=True,source_binding=source_evidence,
+            evidence_module=evidence,evidence_module_sha256=auth_capture.MODULE_SHA256,key=self.key,
+            scope=REQUEST+':'+self.c['nonce'],query=self.pg.query)
+        auth_path=self.j.path/(phase+'-auth.PRIVATE.json')
+        evidence.write_private(auth_path,a['snapshot'],key=self.key)
+        auth=evidence.read_private(auth_path,key=self.key)
+        envelope=self.pg.json(protection.capture_sql(self.task_schema))
+        need(type(envelope) is dict and set(envelope)=={'schema_before','ledger','schema_after'},
+             'task_capture_envelope_shape')
+        protection.assert_schema_pair(self.task_schema,envelope['schema_before'])
+        protection.assert_schema_pair(self.task_schema,envelope['schema_after'])
+        ledger=envelope['ledger']
+        protection.validate_protection(ledger,self.c['require_uid277'])
+        if self.c['domain']=='production':
+            pin=original_accepted(ledger,self.c['original_task_sha256'],1,True)
+            need(getattr(self,'original_accepted_identity',pin)==pin,'existing_accepted_identity_changed')
+            self.original_accepted_identity=pin
+            self.j.event(phase+'-original-task',{'owner':1,'immutable_sha256':pin,'source':'pg_protected_ledger'})
+        ledger=self.j.snapshot(phase+'-task-finance',ledger)
+        self.j.event(phase+'-capture-complete',{'auth_counts':auth['observed_counts'],'server_epoch':a['server_epoch'],
+            'auth_sha256':sha_file(auth_path),'ledger_sha256':digest(ledger),'raw_auth_persisted':False})
+        return {'auth':auth,'ledger':ledger}
+
+    def compare(self, before, after):
+        result=evidence.compare(before['auth'],after['auth'],key=self.key)
+        self.j.event('per-row-auth-comparison',result); need(result['status']=='PASS','auth_'+result['status'])
+        result=protection.compare_protection(before['ledger'],after['ledger'],self.c['require_uid277'])
+        self.j.event('task-finance-comparison',result)
+
+    def ready(self, version):
+        until=time.monotonic()+min(30,self.remaining())
+        if self.recovering and not self.resumed and self.c.get('recovery_health_contract')==OLD_RECOVERY_HEALTH_CONTRACT:
+            until=min(until,self.recovery_deadline)
+        while True:
+            try:
+                status,raw=get_url('http://'+self.c['bridge']['backend'],'/api/status',{},self.timeout())
+                if status==200 and decode(raw).get('data',{}).get('version')==version: return
+            except (OSError,ValueError,GateError,http.client.HTTPException): pass
+            need(time.monotonic()<until,'normal_main_not_ready'); time.sleep(.02)
+
+    def nginx_command(self, option):
+        n=self.c['nginx']; args=n.get('command_prefix',[n['binary']])
+        need(args[0]==n['binary'] and all(args[i] in ('-p','-c') for i in range(1,len(args),2))
+             and len(args)%2==1,'nginx_argv')
+        return command(args+[option],timeout=self.timeout(),maximum=8<<20,combine=True)
+
+    def nginx_workers(self):
+        rows=[]
+        for entry in Path('/proc').iterdir():
+            if not entry.name.isdecimal(): continue
+            ident=proc_identity(int(entry.name))
+            if not ident or ident['parent']!=self.nginx_master['pid']: continue
+            try: cmd=(entry/'cmdline').read_bytes()
+            except FileNotFoundError: continue
+            if cmd.startswith(b'nginx: worker process'): rows.append(ident)
+        need(rows,'nginx_workers_missing'); return rows
+
+    def nginx_switch(self, bridged):
+        if self.c['nginx']['mode']=='direct_proxy':
+            need(self.c['domain']=='synthetic','production_nginx_required'); return
+        n=self.c['nginx']; target=self.bridged if bridged else self.original
+        expected=self.original if bridged else self.bridged
+        need(Path(n['snippet']).read_bytes()==expected and same_proc(self.nginx_master),'nginx_CAS_changed')
+        label='nginx-to-bridge' if bridged else 'nginx-original-restore'
+        self.inflight=label; self.j.event(label+'-POSSIBLE',{'original_sha256':hashlib.sha256(expected).hexdigest(),'target_sha256':hashlib.sha256(target).hexdigest()})
+        path=Path(n['snippet']); previous=path.stat(); fd,name=tempfile.mkstemp(prefix='.fresh-rc521eb6-',dir=path.parent)
+        with os.fdopen(fd,'wb') as stream: stream.write(target); stream.flush(); os.fsync(stream.fileno())
+        os.chmod(name,stat.S_IMODE(previous.st_mode)); os.chown(name,previous.st_uid,previous.st_gid); os.replace(name,path)
+        directory=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try: os.fsync(directory)
+        finally: os.close(directory)
+        self.nginx_command('-t')
+        expected_full=self.full_nginx.replace(self.original,self.bridged,1) if bridged else self.full_nginx
+        need(self.nginx_command('-T')==expected_full,'nginx_full_bytes_differs')
+        os.kill(self.nginx_master['pid'],signal.SIGHUP)
+        self.inflight=None; self.j.event(label+'-CONFIRMED',{'master':self.nginx_master})
+
+    def preflight(self):
+        c=self.c; r=c['runtime']; self.j.event('fresh-resource',resource_gate(c['resources']))
+        old=self.assert_bindings(self.docker.inspect(r['old']['id']),r['old'],True)
+        if c['domain']=='production': need(old['Name']=='/yunshu-harness-newapi','actual_production_alias_changed')
+        candidate=self.assert_bindings(self.docker.inspect(r['candidate']['id']),r['candidate'],False)
+        need(candidate['State']['Status']=='created' and candidate['State']['StartedAt'].startswith('0001-01-01')
+             and candidate['Name']=='/'+r['candidate']['name'],'candidate_not_neverstarted')
+        need(old['Config'].get('StopSignal')=='SIGINT','native_SIGINT_required')
+        need(old['HostConfig'].get('LogConfig',{}).get('Type')=='json-file','bounded_shutdown_log_required')
+        # Pin raw created bytes separately; only a source-witnessed startup
+        # transition may target full literal warm old Config/HostConfig.
+        phase=r['candidate'].get('startup_phase')
+        anchor=self.docker.inspect(r['postgres']['id']) if phase is not None and c['domain']=='synthetic' else None
+        pair=paired_configuration(c,old,candidate,anchor)
+        if phase is not None:
+            witness=verify_startup_phase_witness(self.docker,phase,r['candidate']['image'],r['candidate']['source'])
+            self.j.event('declared-created-to-warm-phase',dict(pair,witness=witness))
+        label=r['revision_label']
+        need({k:v for k,v in old['Config'].get('Labels',{}).items() if k!=label}==
+             {k:v for k,v in candidate['Config'].get('Labels',{}).items() if k!=label},'unrelated_labels_changed')
+        need(self.docker.image(r['candidate']['image'])['Config']['Labels'][label]==r['candidate']['source'],'OCI_source_label')
+        need(self.docker.archive_sha(candidate['Id'],r['candidate']['elf_path'],r['candidate']['elf_bytes'])==r['candidate']['elf_sha256'],'candidate_ELF_not_exact')
+        self.old=old; self.env=environment(old); need(self.env.get('NODE_TYPE','master')=='master','master_required')
+        need(self.env.get('REDIS_CONN_STRING') and self.env.get('DEMAND_STORAGE_DIR'),'persistent_runtime_bindings_missing')
+        self.pg=PG(r['postgres'],self.env,self.docker,self.timeout,
+                   namespace_peers=(old,candidate) if c['domain']=='synthetic' else None)
+        self.protected(); self.one_writer(old['Id'])
+        version=self.pg.json("SELECT json_build_object('major',current_setting('server_version_num')::int/10000,'database',current_database())")
+        need(version=={'major':17,'database':r['postgres']['database']},'actual_PG17_database_changed')
+        task_schema=self.pg.json(protection.schema_closure_sql())
+        protection.validate_schema_closure(task_schema)
+        self.task_schema=self.j.snapshot('TASK-SCHEMA-BINDING',task_schema)
+        self.j.event('task-schema-bound',{'sha256':digest(task_schema)})
+        self.ready(r['old']['version'])
+        status,raw=get_url(c['public_base'],'/api/status',{},self.timeout())
+        self.j.event('public-before-status',{'http_status':status,'body_sha256':hashlib.sha256(raw).hexdigest()})
+        need(status==200 and decode(raw).get('data',{}).get('version')==r['old']['version'],'public_old_TLS_version')
+        self.before_receipts=self.receipts('before','http://'+c['bridge']['backend'])
+        self.prehold=self.capture('prehold',r['old']['source'])
+        if c['nginx']['mode']=='owned_nginx':
+            n=c['nginx']; info=os.lstat(n['snippet'])
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.geteuid(),'nginx_snippet_must_be_owned_regular_unique')
+            self.original=Path(n['snippet']).read_bytes(); need(len(self.original)<=262144,'nginx_snippet_bound')
+            self.full_nginx=self.nginx_command('-T')
+            need(hashlib.sha256(self.original).hexdigest()==n['snippet_sha256'] and hashlib.sha256(self.full_nginx).hexdigest()==n['full_sha256']
+                 and self.full_nginx.count(self.original)==1,'original_nginx_full_binding')
+            port=c['bridge']['backend'].split(':')[1]; newport=c['bridge']['listen'].split(':')[1]
+            self.bridged=bridged_nginx_routes(self.original,port,newport,n['expected_directives'])
+            pid=int(Path(n['pid_file']).read_text().strip()); self.nginx_master=proc_identity(pid)
+            need(self.nginx_master is not None,'nginx_master_missing'); self.workers=self.nginx_workers()
+            self.j.snapshot('NGINX-ORIGINAL-CONTROL-METADATA',{'path':n['snippet'],
+                'snippet_base64':base64.b64encode(self.original).decode(),'snippet_sha256':n['snippet_sha256'],
+                'full_sha256':n['full_sha256'],'master_identity':self.nginx_master})
+        else: need(c['nginx']['mode']=='direct_proxy' and c['domain']=='synthetic','nginx_mode')
+        need(c['runtime']['retired_name'].startswith(c['scope_name']),'retired_name_not_owned')
+        need(not any(x['Names'] and '/'+r['retired_name'] in x['Names'] for x in self.docker.containers()),'retired_name_exists')
+
+    def launch_bridge(self):
+        b=self.c['bridge']; directory=Path(b['control_directory']); directory.mkdir(mode=0o700,exist_ok=False)
+        need(directory.is_absolute() and directory.stat().st_uid==os.geteuid(),'bridge_directory_owner')
+        with socket.socket() as probe: probe.bind(('127.0.0.1',int(b['listen'].split(':')[1])))
+        args=[b['binary'],'-listen',b['listen'],'-backend',b['backend'],'-control-socket',str(directory/'bridge.sock'),
+              '-old-version',self.c['runtime']['old']['version'],'-new-version',self.c['runtime']['candidate']['version']]
+        if self.c['domain']=='synthetic': args.append('-allow-test-configuration')
+        self.inflight='bridge-launch'; self.j.event('bridge-launch-POSSIBLE',{'argv':args})
+        logfd=os.open(self.j.path/'bridge.PRIVATE.log',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        try: self.bridge_child=subprocess.Popen(args,stdout=logfd,stderr=logfd,start_new_session=True)
+        finally: os.close(logfd)
+        self.bridge_identity=proc_identity(self.bridge_child.pid); need(self.bridge_identity,'bridge_process_unknown')
+        self.inflight=None; self.j.event('bridge-launch-CONFIRMED',{'identity':self.bridge_identity,'ELF':FIXED_BRIDGE})
+        until=time.monotonic()+5
+        while not (directory/'bridge.sock').exists():
+            need(self.bridge_child.poll() is None and time.monotonic()<until,'bridge_not_ready'); time.sleep(.02)
+        state=self.clean_state(self.state(),'forwarding'); need(state['epoch']==1 and state['deadline_unix_nano']==0,'fresh_bridge_epoch')
+
+    def drain_prepare(self):
+        self.nginx_switch(True); until=time.monotonic()+self.c['timing']['natural_wait_ms']/1000; attempts=0
+        while True:
+            need(time.monotonic()<until and attempts<100,'natural_drain_timeout_old_not_signalled')
+            state=self.clean_state(self.state(),'forwarding')
+            workers_gone=not any(same_proc(x) for x in self.workers)
+            if not workers_gone or any(state[k] for k in GAUGES): time.sleep(.05); continue
+            if not forwarding_physical_quiet(until,lambda detail:self.j.event('forwarding-physical-quiet-sample',detail)):
+                continue  # Same natural-wait deadline; old remains forwarding, never signalled.
+            state=self.clean_state(self.state(),'forwarding')
+            if any(state[k] for k in GAUGES) or any(same_proc(x) for x in self.workers):continue
+            self.assert_bindings(self.docker.inspect(self.old['Id']),self.c['runtime']['old'],True)
+            self.protected(); resource_gate(self.c['resources']); self.one_writer(self.old['Id'])
+            need(time.time()<min(self.c['expires_at'],getattr(self,'approval_expires_at',0)),
+                 'input_or_approval_expired_before_hold')
+            need(self.receipts('adjacent'+str(attempts),'http://'+self.c['bridge']['backend'])==self.before_receipts,
+                 'adjacent_existing_owner_receipt_changed')
+            self.shutdown_witness=shutdown_tail.capture(self.old['LogPath'])
+            self.j.event('shutdown-tail-witness',self.shutdown_witness)
+            self.cleanup_boundary_guard()
+            attempts+=1; start=time.monotonic()
+            prepared=prepare_cas.prepare_once(state,lambda path,body:self.bridge('POST',path,body),self.state,self.j.event,'prepare-'+str(attempts))
+            if prepared is None:
+                self.boundary=None  # Only proven unadmitted409; next admission reads fresh readonly SQL.
+                continue
+            self.hold_start=start
+            need(prepared['deadline_unix_nano']>time.time_ns(),'prepare_expired')
+            payload={'expected_epoch':prepared['epoch']}
+            committed=self.mutate('bridge-commit','POST','/commit',payload,
+                lambda:self.bridge_raw('/commit',payload),{200})
+            self.deadline=committed['deadline_unix_nano']; self.commit_epoch=committed['epoch']
+            need(committed['mode']=='committed_hold' and self.commit_epoch==prepared['epoch']+1
+                 and 0<self.deadline-time.time_ns()<=15_000_000_000,'commit_state')
+            self.held(); return
+
+    def cleanup_boundary_guard(self):
+        # One actual readonly query, immediately before prepare. Definite busy
+        # may try a NEW CAS only while this same observation remains fresh.
+        policy=auth_capture.effective_policy(self.env,verified_complete=True,evidence_module=evidence)
+        if self.boundary is None:
+            self.boundary_monotonic=time.monotonic(); self.boundary_wall=time.time()
+            query=auth_capture.next_cleanup_boundary_sql(policy)
+            self.boundary=self.pg.json(query,maximum=8192)
+            self.j.event('next-cleanup-boundary-captured',{'input_sha256':digest(self.c),
+                'query_sha256':hashlib.sha256(query.encode()).hexdigest(),'actual_PG_result':self.boundary,
+                'sampled_monotonic':self.boundary_monotonic,'policy':policy,
+                'auth_source_closure_sha256':digest(self.c['runtime']['auth_files_sha256']),
+                'asset_source_closure_sha256':digest(self.c['runtime']['asset_cleanup_sources'])})
+        elapsed=time.monotonic()-self.boundary_monotonic
+        need(elapsed>=0 and abs((time.time()-self.boundary_wall)-elapsed)<=1,'server_clock_continuity_unproven_before_hold')
+        horizon=max(30000,self.c['timing']['qualified_forward_remaining_ms']+self.c['timing']['resume_margin_ms'],
+                    self.c['recovery']['maximum_ms']+self.c['timing']['resume_margin_ms'])
+        try:
+            result=auth_capture.boundary_admission(self.boundary,elapsed_us=math.ceil(elapsed*1000000),horizon_ms=horizon)
+        except ValueError:
+            self.j.event('cleanup-boundary-REFUSED-BEFORE-HOLD',{'no_prepare_sent':True,'no_old_signal_sent':True})
+            raise GateError('cleanup_boundary_imminent_stale_or_unknown_before_hold') from None
+        self.j.event('cleanup-boundary-fresh-admission',dict(result,input_sha256=digest(self.c)))
+
+    def bridge_raw(self,path,payload):
+        status,value=self.bridge('POST',path,payload); return status,canonical(value)
+
+    def held(self):
+        s=self.clean_state(self.state(),'committed_hold')
+        need(s['epoch']==self.commit_epoch and s['deadline_unix_nano']==self.deadline,'held_epoch_changed'); self.remaining()
+
+    def no_pg_activity(self):
+        n=self.pg.json("SELECT json_build_object('other_active',count(*)) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend' AND (state='active' OR xact_start IS NOT NULL)")
+        need(n=={'other_active':0},'other_active_database_client')
+
+    def switch(self):
+        r=self.c['runtime']; self.held()
+        need(self.remaining()*1000>self.c['timing']['qualified_forward_remaining_ms']+self.c['timing']['resume_margin_ms'],'insufficient_forward_budget')
+        self.old_signal_possible=True
+        self.docker_mutate('old-native-SIGINT','/containers/'+self.old['Id']+'/kill?signal=SIGINT')
+        while self.docker.inspect(self.old['Id'])['State']['Running']: self.remaining(); time.sleep(.01)
+        stopped=self.docker.inspect(self.old['Id'])
+        need(stopped['State']['ExitCode']==0 and not stopped['State'].get('OOMKilled') and stopped['RestartCount']==0
+             and not same_proc({'pid':r['old']['pid'],'birth':r['old']['birth']}),'old_natural_exit_not_proven')
+        tail=shutdown_tail.read(self.shutdown_witness); lower=tail['text'].casefold()
+        need(('server exited' in lower or '服务已退出' in tail['text']) and 'server forced to shutdown' not in lower
+             and '服务未能正常关闭，已强制退出' not in tail['text'] and 'deadline exceeded' not in lower,'shutdown_flush_not_proven')
+        self.j.snapshot('SHUTDOWN-APPENDED-LOGS.PRIVATE',tail); self.old_exited=True
+        self.one_writer(); self.no_pg_activity()
+        # Cached bound old Env remains authoritative after its process exited.
+        need(environment(stopped)==self.env,'stopped_old_environment_changed')
+        self.cold=self.capture('authoritative-cold',r['old']['source'])
+        self.j.event('authoritative-cold-DURABLE',{'candidateStart_POSSIBLE':False})
+        need(self.remaining()*1000>self.c['timing']['recovery_reserve_ms']+self.c['timing']['resume_margin_ms'],
+             'insufficient_prestart_recovery_reserve')
+        self.one_writer(); self.no_pg_activity()
+        final_name=self.old['Name'].lstrip('/')
+        self.docker_mutate('rename-old','/containers/'+self.old['Id']+'/rename?name='+quote(r['retired_name'],safe=''))
+        self.docker_mutate('rename-candidate','/containers/'+r['candidate']['id']+'/rename?name='+quote(final_name,safe=''))
+        self.assert_bindings(self.docker.inspect(r['candidate']['id']),r['candidate'],False)
+        self.candidate_may_write=True
+        self.j.event('candidate-may-write',{'old_restart_forbidden':True,'database_restore_forbidden':True})
+        self.docker_mutate('candidate-start','/containers/'+r['candidate']['id']+'/start')
+        self.ready(r['candidate']['version'])
+        self.assert_bindings(self.docker.inspect(r['candidate']['id']),r['candidate'],True)
+        self.one_writer(r['candidate']['id']); self.protected()
+        need(self.receipts('warm','http://'+self.c['bridge']['backend'])==self.before_receipts,'original_owner_or_receipt_changed')
+        warm=self.capture('preopen-warm',r['candidate']['source']); self.compare(self.cold,warm)
+        self.held(); payload={'expected_epoch':self.commit_epoch,'expected_version':r['candidate']['version']}
+        opened=self.mutate('bridge-resume','POST','/resume',payload,lambda:self.bridge_raw('/resume',payload),{200})
+        need(opened['mode']=='forwarding' and opened['epoch']==self.commit_epoch+1 and opened['deadline_unix_nano']==0
+             and opened['alarm']=='','OPEN_unconfirmed_readonly_only')
+        elapsed=(time.monotonic()-self.hold_start)*1000
+        self.resumed=True
+        need(elapsed<=self.c['timing']['hold_ms'],'actual_hold_exceeded_record_incident')
+        self.hold_start=None; self.deadline=None
+        self.j.event('actual-hold',{'milliseconds':elapsed,'within_11s':True})
+        restored_workers=self.nginx_workers() if self.nginx_master else []
+        self.nginx_switch(False)
+        need(self.receipts('public',self.c['public_base'])==self.before_receipts,'public_original_receipt_changed')
+        status,raw=get_url(self.c['public_base'],'/api/status',{},self.timeout())
+        self.j.event('public-status',{'http_status':status,'body_sha256':hashlib.sha256(raw).hexdigest()})
+        need(status==200 and decode(raw).get('data',{}).get('version')==r['candidate']['version'],'public_new_version')
+        self.close_idle_bridge(restored_workers)
+        return {'status':'ACTUAL_SYNTHETIC_CRITICAL_PATH_PASS' if self.c['domain']=='synthetic' else 'ACTUAL_PRODUCTION_CUTOVER_COMPLETE',
+                'domain':self.c['domain'],'hold_ms':elapsed,'nginx_qualified':self.c['nginx']['mode']=='owned_nginx',
+                'bundle_sha256':self.c['bundle_sha256'],'candidate_elf_sha256':r['candidate']['elf_sha256'],
+                'all_failures_hard_11s_guaranteed':False,'new_backups':0,'production_DBcopies':0,
+                'recovery_health_contract':self.c.get('recovery_health_contract','strict'),
+                'candidate_performance_actual200_required':self.c['domain']=='synthetic',
+                'production_login_required':False,'service_auth_boundary_required':401,
+                'authenticated_fixture_probes':self.c['domain']=='synthetic'}
+
+    def close_idle_bridge(self, restored_workers):
+        until=time.monotonic()+self.c['timing']['postopen_drain_ms']/1000
+        while True:
+            state=self.clean_state(self.state(),'forwarding')
+            if state.get('proxy_idle') is True and all(state[k]==0 for k in GAUGES) and not any(same_proc(x) for x in restored_workers): break
+            need(time.monotonic()<until,'bridge_still_active_never_force'); time.sleep(.05)
+        self.j.event('bridge-owned-idle-SIGTERM-POSSIBLE',{'identity':self.bridge_identity})
+        need(same_proc(self.bridge_identity) and sha_file('/proc/'+str(self.bridge_identity['pid'])+'/exe')==FIXED_BRIDGE,
+             'bridge_identity_changed_before_signal'); os.kill(self.bridge_identity['pid'],signal.SIGTERM)
+        need(self.bridge_child.wait(timeout=6)==0,'bridge_natural_exit_unknown')
+        self.j.event('bridge-owned-idle-SIGTERM-CONFIRMED',{'process_absent':not same_proc(self.bridge_identity)})
+
+    def recover_before_start(self):
+        """Definite pre-start failure only. Never used after unknown mutation/start."""
+        recovery_entry=time.monotonic()
+        need(self.old_exited and not self.candidate_may_write and self.inflight is None and not self.resumed,
+             'prestart_recovery_forbidden')
+        need(self.c.get('recovery',{}).get('enabled') is True,'prestart_recovery_not_enabled')
+        if self.c.get('recovery_health_contract')==OLD_RECOVERY_HEALTH_CONTRACT:
+            need(self.recovery_entry is None,'original_recovery_entry_cannot_reset')
+            self.recovery_entry=recovery_entry
+            self.recovery_deadline=recovery_entry+self.c['recovery']['maximum_ms']/1000
+        self.recovering=True; r=self.c['runtime']; self.held(); self.one_writer(); self.no_pg_activity()
+        candidate=self.docker.inspect(r['candidate']['id'])
+        need(candidate['State']['Status']=='created' and not candidate['State']['Running']
+             and candidate['State']['StartedAt'].startswith('0001-01-01'),'candidate_start_possible_recovery_forbidden')
+        old=self.docker.inspect(self.old['Id'])
+        self.assert_bindings(candidate,r['candidate'],False)
+        self.assert_bindings(old,r['old'],False)
+        need(not old['State']['Running'] and environment(old)==self.env and old['Image']==r['old']['image'],
+             'old_current_DB_compatibility_changed')
+        need(self.remaining()*1000>self.c['recovery']['maximum_ms']+self.c['timing']['resume_margin_ms'],
+             'recovery_would_exceed_11s')
+        final_name=self.old['Name'].lstrip('/')
+        if candidate['Name']==self.old['Name']:
+            self.docker_mutate('recover-rename-unstarted-candidate','/containers/'+candidate['Id']+'/rename?name='+quote(r['candidate']['name'],safe=''))
+        if old['Name']!=self.old['Name']:
+            self.docker_mutate('recover-original-name','/containers/'+old['Id']+'/rename?name='+quote(final_name,safe=''))
+        self.docker_mutate('recover-old-current-DB-once','/containers/'+old['Id']+'/start')
+        self.old_recovery_start_confirmed=True
+        self.ready(r['old']['version']); self.one_writer(old['Id']); self.protected()
+        expected={k:v for k,v in r['old'].items() if k not in ('pid','birth','started_at')}
+        self.assert_bindings(self.docker.inspect(old['Id']),expected,True)
+        recovery_receipts=self.receipts('recovered','http://'+self.c['bridge']['backend'])
+        compare_recovered_receipts(recovery_receipts,self.before_receipts,self.degraded_old_health)
+        recovered=self.capture('recovered-old-warm',r['old']['source'])
+        self.compare(self.cold if self.cold is not None else self.prehold,recovered)
+        self.held(); payload={'expected_epoch':self.commit_epoch,'expected_version':r['old']['version']}
+        state=self.mutate('recover-resume-old','POST','/resume',payload,lambda:self.bridge_raw('/resume',payload),{200})
+        need(state['mode']=='forwarding' and state['epoch']==self.commit_epoch+1 and state['deadline_unix_nano']==0,'recovery_OPEN_unknown')
+        elapsed=(time.monotonic()-self.hold_start)*1000
+        self.recovered_old=True; self.resumed=True
+        if self.degraded_old_health is not None:
+            self.postopen_health_deadline=time.monotonic()+30
+        need(elapsed<=self.c['timing']['hold_ms'],'recovery_actual_hold_exceeded')
+        self.hold_start=None; self.deadline=None
+        workers=self.nginx_workers() if self.nginx_master else []
+        self.nginx_switch(False)
+        recovery_ms=(time.monotonic()-recovery_entry)*1000
+        if self.c.get('recovery_health_contract')==OLD_RECOVERY_HEALTH_CONTRACT:
+            need(recovery_ms<=self.c['recovery']['maximum_ms'],'actual_old_restore6500_exceeded_not_qualified')
+        detail={'hold_ms':elapsed,'no_DB_restore':True,'candidateStart_never_possible':True,'new_release_NOT_complete':True,
+                'recovery_health_contract':self.c.get('recovery_health_contract','strict'),
+                'actual_restore_entry_to_OPEN_and_nginx_ms':recovery_ms,
+                'old_performance_at_OPEN':'KNOWN_CPU503_NOT_200' if self.degraded_old_health is not None else ('ACTUAL_200' if self.c['domain']=='synthetic' else 'ANONYMOUS_401')}
+        self.j.event('DEFINITE-PRESTART-RECOVERED-OLD-CURRENT-DB',detail)
+        if self.degraded_old_health is not None:self.j.event('DEGRADED_OLD_RESTORED',detail)
+        need(self.receipts('recovered-public',self.c['public_base'])==self.before_receipts,'recovered_public_original_GET')
+        self.close_idle_bridge(workers)
+
+    def execute(self):
+        try:
+            self.preflight(); self.launch_bridge(); self.drain_prepare(); result=self.switch()
+            return durable(self.j.path/'FINAL.json',result)
+        except BaseException as error:
+            if isinstance(error,(GateError,ValueError,OSError)) and self.old_exited and not self.candidate_may_write and self.inflight is None and self.c['recovery']['enabled']:
+                try: self.recover_before_start()
+                except BaseException as recovery_error:
+                    self.j.event('recovery-stopped-no-repeat',{'type':type(recovery_error).__name__,'inflight':self.inflight})
+            self.reconciling=True
+            observations={}
+            # Read original identities only; do not resend mutations or restart old.
+            for actor in ('old','candidate'):
+                try:
+                    item=self.docker.inspect(self.c['runtime'][actor]['id'])
+                    observations[actor]={'state':item['State'],'restart_count':item['RestartCount']}
+                except BaseException: observations[actor]={'outcome':'UNKNOWN'}
+            if self.bridge_identity:
+                if isinstance(error,prepare_cas.PrepareCASUnknown):
+                    observations['bridge']={'outcome':'UNKNOWN','single_original_GET_already_recorded_in_prepare_WAL':True}
+                else:
+                    try: observations['bridge']=self.state()
+                    except BaseException: observations['bridge']={'outcome':'UNKNOWN'}
+            durable(self.j.path/'FAILED.json',{'status':'FAILED_STOP_RECONCILE_ORIGINAL_ONLY','error_type':type(error).__name__,
+                'error_code':str(error) if isinstance(error,GateError) else 'details_withheld',
+                'inflight':self.inflight,'old_signal_possible':self.old_signal_possible,'old_exited':self.old_exited,
+                'candidate_may_write':self.candidate_may_write,'resumed':self.resumed,'observations':observations,
+                'old_restart_performed':self.recovered_old,'database_restore_performed':False})
+            raise
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser(); p.add_argument('--plan'); p.add_argument('--execute'); p.add_argument('--approval'); p.add_argument('--output')
+    a=p.parse_args(argv)
+    if not a.plan and not a.execute: print('UNARMED: --plan or explicit Root --execute required'); return 0
+    need(not(a.plan and a.execute),'one_mode_only')
+    c=decode(private_read(a.plan or a.execute)); plan=validate(c)
+    if a.plan: print(canonical(plan).decode()); return 0
+    need(sys.platform=='linux' and os.geteuid()==0 and a.approval and a.output,'Root_linux_explicit_approval_output_required')
+    approval=decode(private_read(a.approval)); need(approval=={'schema':1,'scope_name':c['scope_name'],'nonce':c['nonce'],
+         'input_sha256':digest(c),'bundle_sha256':c['bundle_sha256'],'expires_at':approval.get('expires_at'),
+         'execute':True,'acknowledged_by_root':True} and type(approval.get('schema')) is int
+         and approval.get('execute') is True and approval.get('acknowledged_by_root') is True
+         and type(approval.get('expires_at')) is int and time.time()<approval['expires_at']<=c['expires_at'],'approval_binding')
+    if c['domain']=='production':
+        q=c['native_qualification']; result=decode(private_read(q['path'],q['sha256']))
+        need(result['status']=='ACTUAL_SYNTHETIC_CRITICAL_PATH_PASS' and result['bundle_sha256']==c['bundle_sha256']
+             and result['candidate_elf_sha256']==c['runtime']['candidate']['elf_sha256']
+             and result['nginx_qualified'] is True and result['hold_ms']<=c['timing']['hold_ms'],'native_qualification_required')
+        validate_recovery_health_qualification(c,result)
+        need(result.get('candidate_performance_actual200_required') is True,'actual_authenticated_synthetic_qualification')
+        need(result.get('prestart_current_DB_recovery_qualified') is True
+             and result.get('poststart_no_old_restart_qualified') is True
+             and result.get('unknown_ACK_no_repeat_qualified') is True,'failure_paths_require_native_qualification')
+    parent=Path(a.execute).resolve().parent
+    need(parent.stat().st_uid==os.geteuid() and stat.S_IMODE(parent.stat().st_mode)==0o700
+         and Path(a.output).absolute().parent==parent,'new_owned_control_root_required')
+    journal=Journal(a.output)
+    journal.event('ROOT-INPUT-AND-APPROVAL-CONSUMED',{'input_sha256':digest(c),'approval_sha256':digest(approval),
+        'bundle':bundle(),'scope_name':c['scope_name'],'nonce':c['nonce']})
+    # Atomic nonce fence outside output prevents a fresh output path replay.
+    durable(Path(a.execute).parent/('CONSUMED-'+c['nonce']+'.json'),{'scope_name':c['scope_name'],'input_sha256':digest(c)})
+    driver=Driver(c,journal); driver.approval_expires_at=approval['expires_at']
+    result=driver.execute(); print(canonical(result).decode()); return 0
+
+
+if __name__=='__main__':
+    try: raise SystemExit(main())
+    except GateError as error: print('STOP: '+str(error),file=sys.stderr); raise SystemExit(1)
