@@ -8,21 +8,25 @@ import (
 
 // PubliclyAvailable is the sale fence for exact reviewed candidates and the
 // retired CodeBloom namespace. The ys prefix is shared with existing models.
-// Approved user prices do not imply verified credentials or capabilities.
+// Explicit normal administrator publication may enable a candidate without
+// changing its retained paid capability qualifications.
 // Existing providers retain their ordinary availability rules.
 func PubliclyAvailable(id string) bool {
 	if isFreshImageProtocolModel(id) {
 		m, ok := Lookup(id)
-		return ok && m.ActivationReady
+		_, published := PublishedModelKind(id)
+		return ok && m.ActivationReady || published
 	}
 	if slices.Contains(liveText.ReviewedModelIDs, id) {
 		m, ok := Lookup(id)
-		return ok && m.ActivationReady
+		_, published := PublishedModelKind(id)
+		return ok && m.ActivationReady || published
 	}
 	for _, candidate := range approved.Models {
 		if candidate.ID == id {
 			m, ok := Lookup(id)
-			return ok && m.ActivationReady
+			_, published := PublishedModelKind(id)
+			return ok && m.ActivationReady || published
 		}
 	}
 	return !strings.HasPrefix(id, "codebloom-")
@@ -33,7 +37,11 @@ func PubliclyAvailable(id string) bool {
 func ClientParameters(id string) map[string]any {
 	m, ok := Lookup(id)
 	if !ok {
-		return nil
+		kind, published := PublishedModelKind(id)
+		if !published || kind != "text" {
+			return nil
+		}
+		m.Kind = kind
 	}
 	if m.Kind == "text" {
 		if m.ActivationReady {
@@ -58,10 +66,14 @@ func ClientParameters(id string) map[string]any {
 				"native_max_input_tokens": nil, "native_max_output_tokens": nil,
 			}}
 		}
+		status := "pending_verification"
+		if _, published := PublishedModelKind(id); published {
+			status = "available"
+		}
 		return map[string]any{"type": "object", "properties": map[string]any{}, "x-model-kind": "text", "x-text-capabilities": map[string]any{
 			"schema_version": 2, "tools": false, "vision": false, "reasoning": false, "stream": true,
 			"verification":     map[string]string{"tools": "unverified", "vision": "unverified", "reasoning": "unverified"},
-			"input_modalities": []string{"text"}, "reasoning_controls": map[string]any{}, "operational_status": "pending_verification",
+			"input_modalities": []string{"text"}, "reasoning_controls": map[string]any{}, "operational_status": status,
 		}}
 	}
 	properties := map[string]any{

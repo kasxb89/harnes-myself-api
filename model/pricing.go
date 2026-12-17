@@ -440,6 +440,9 @@ func updatePricing() {
 			pricing.Kind = candidate.Kind
 			pricing.Parameters = codebloom.ClientParameters(model)
 			pricing.RetailPriceRows = codebloom.ClientPrices(model)
+		} else if kind, published := codebloom.PublishedModelKind(model); published {
+			pricing.Kind = kind
+			pricing.Parameters = codebloom.ClientParameters(model)
 		}
 		usageModel := model
 		if approved, ok := ycapi.Lookup(model); ok {
