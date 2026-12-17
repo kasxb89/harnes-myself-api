@@ -48,7 +48,7 @@ func publishedModelTestDocument(t *testing.T, id, kind string, change func(map[s
 	if change != nil {
 		change(definition)
 	}
-	raw, err := json.Marshal(map[string]any{"schema_version": 1, "published": map[string]any{id: map[string]any{"definition": definition}}})
+	raw, err := json.Marshal(map[string]any{"schema_version": 1, "published": map[string]any{id: map[string]any{"version": strings.Repeat("a", 64), "published_at": int64(1797465600), "definition": definition}}})
 	require.NoError(t, err)
 	return string(raw)
 }
@@ -66,19 +66,21 @@ func TestPublishedCodeBloomModelAvailability(t *testing.T) {
 	require.False(t, model.ActivationReady)
 	valid := publishedModelTestDocument(t, id, "image", nil)
 	for name, raw := range map[string]string{
-		"absent":         "",
-		"malformed":      "{",
-		"wrong_schema":   strings.Replace(valid, `"schema_version":1`, `"schema_version":2`, 1),
-		"draft_only":     strings.Replace(valid, `"published":`, `"drafts":`, 1),
-		"disabled":       publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["enabled"] = false }),
-		"wrong_kind":     publishedModelTestDocument(t, id, "text", nil),
-		"wrong_name":     publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["model_name"] = "another-model" }),
-		"no_route":       publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"] = []any{} }),
-		"disabled_route": publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["enabled"] = false }),
-		"wrong_upstream": publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["upstream_model"] = "other-image" }),
-		"no_channel":     publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["channel_id"] = 0 }),
-		"no_group":       publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["group"] = " " }),
-		"oversized":      strings.Repeat(" ", maxPublishedConfigurationBytes+1),
+		"absent":                   "",
+		"malformed":                "{",
+		"wrong_schema":             strings.Replace(valid, `"schema_version":1`, `"schema_version":2`, 1),
+		"missing_version":          strings.Replace(valid, `"version":"`+strings.Repeat("a", 64)+`"`, `"version":""`, 1),
+		"missing_publication_time": strings.Replace(valid, `"published_at":1797465600`, `"published_at":0`, 1),
+		"draft_only":               strings.Replace(valid, `"published":`, `"drafts":`, 1),
+		"disabled":                 publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["enabled"] = false }),
+		"wrong_kind":               publishedModelTestDocument(t, id, "text", nil),
+		"wrong_name":               publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["model_name"] = "another-model" }),
+		"no_route":                 publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"] = []any{} }),
+		"disabled_route":           publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["enabled"] = false }),
+		"wrong_upstream":           publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["upstream_model"] = "other-image" }),
+		"no_channel":               publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["channel_id"] = 0 }),
+		"no_group":                 publishedModelTestDocument(t, id, "image", func(d map[string]any) { d["routes"].([]any)[0].(map[string]any)["group"] = " " }),
+		"oversized":                strings.Repeat(" ", maxPublishedConfigurationBytes+1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			setPublishedModelOption(raw)
@@ -122,6 +124,12 @@ func TestPublishedCodeBloomTextKeepsUnverifiedCapabilities(t *testing.T) {
 			assert.Equal(t, "unverified", capabilities["verification"].(map[string]string)[feature])
 		}
 		assert.Equal(t, []string{"text"}, capabilities["input_modalities"])
+		assert.Equal(t, strings.Repeat("a", 64), capabilities["revision"])
+		assert.Equal(t, "2026-12-17T00:00:00Z", capabilities["checked_at"])
+		assert.Equal(t, false, capabilities["tools_config"].(map[string]any)["roundtrip_verified"])
+		assert.Equal(t, []string{}, capabilities["vision_config"].(map[string]any)["verified_transports"])
+		assert.Equal(t, "unverified", capabilities["vision_config"].(map[string]any)["billing"])
+		assert.NotContains(t, capabilities, "max_input_tokens", "the service supplies the effective gateway limit, not an invented vendor maximum")
 	}
 	_, lookup := Lookup("ys-mimo-v2.5")
 	assert.False(t, lookup, "a declaration must not manufacture a historical qualification record")
@@ -137,6 +145,21 @@ func TestPublishedCodeBloomTextKeepsUnverifiedCapabilities(t *testing.T) {
 	assert.True(t, PubliclyAvailable("ys-unrelated"))
 	_, published := PublishedModelKind("ys-unrelated")
 	assert.False(t, published)
+}
+
+func TestPublishedCodeBloomMetadataCacheChangesWithPublication(t *testing.T) {
+	preservePublishedModelOption(t)
+	const id = "ys-mimo-v2.5"
+	raw := publishedModelTestDocument(t, id, "text", nil)
+	setPublishedModelOption(raw)
+	before := ClientParameters(id)["x-text-capabilities"].(map[string]any)
+	updated := strings.ReplaceAll(raw, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	updated = strings.ReplaceAll(updated, "1797465600", "1797552000")
+	setPublishedModelOption(updated)
+	after := ClientParameters(id)["x-text-capabilities"].(map[string]any)
+	assert.Equal(t, strings.Repeat("b", 64), after["revision"])
+	assert.Equal(t, "2026-12-18T00:00:00Z", after["checked_at"])
+	assert.Equal(t, strings.Repeat("a", 64), before["revision"], "a prior caller's metadata remains immutable")
 }
 
 func TestPublishedCodeBloomAvailabilityConcurrentUpdates(t *testing.T) {

@@ -401,6 +401,25 @@ func ListModels(c *gin.Context, modelType int) {
 				value["parameters"] = parameters
 				value["retail_price_rows"] = codebloom.ClientPrices(entry.Id)
 				publicModels = append(publicModels, value)
+			} else if kind, published := codebloom.PublishedModelKind(entry.Id); published && kind == "text" {
+				data, err := common.Marshal(entry)
+				if err != nil {
+					c.AbortWithStatus(http.StatusServiceUnavailable)
+					return
+				}
+				var value map[string]any
+				if common.Unmarshal(data, &value) != nil {
+					c.AbortWithStatus(http.StatusServiceUnavailable)
+					return
+				}
+				capacity := model.EffectiveModelCapacity{ContextWindow: entry.ContextWindow, MaxOutputTokens: entry.MaxOutputTokens, DefaultOutputTokens: entry.DefaultOutputTokens}
+				parameters, err := service.WithEffectiveTextCatalogCapacity(entry.Id, codebloom.ClientParameters(entry.Id), capacity)
+				if err != nil {
+					c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"code": "model_capacity_unavailable", "message": "Model capacity configuration is unavailable"}})
+					return
+				}
+				value["kind"], value["display_name"], value["parameters"] = kind, presentation.DisplayName(entry.Id, model.ClientModelDisplayName(entry.Id)), parameters
+				publicModels = append(publicModels, value)
 			} else if entry.Id == "MiniMax-H3" {
 				data, _ := common.Marshal(entry)
 				var value map[string]any

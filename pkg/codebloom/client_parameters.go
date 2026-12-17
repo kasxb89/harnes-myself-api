@@ -66,15 +66,21 @@ func ClientParameters(id string) map[string]any {
 				"native_max_input_tokens": nil, "native_max_output_tokens": nil,
 			}}
 		}
-		status := "pending_verification"
-		if _, published := PublishedModelKind(id); published {
-			status = "available"
-		}
-		return map[string]any{"type": "object", "properties": map[string]any{}, "x-model-kind": "text", "x-text-capabilities": map[string]any{
+		capabilities := map[string]any{
 			"schema_version": 2, "tools": false, "vision": false, "reasoning": false, "stream": true,
 			"verification":     map[string]string{"tools": "unverified", "vision": "unverified", "reasoning": "unverified"},
-			"input_modalities": []string{"text"}, "reasoning_controls": map[string]any{}, "operational_status": status,
-		}}
+			"input_modalities": []string{"text"}, "reasoning_controls": map[string]any{}, "operational_status": "pending_verification",
+		}
+		if metadata, published := publishedModelMetadata(id); published {
+			capabilities["revision"], capabilities["checked_at"] = metadata.Version, metadata.CheckedAt
+			capabilities["operational_status"] = "available"
+			capabilities["tools_config"] = map[string]any{"protocol": "openai-chat", "roundtrip_verified": false, "verified_tool_choices": []string{}, "parallel_calls": "unverified"}
+			capabilities["vision_config"] = map[string]any{"verified_transports": []string{}, "verified_mime_types": []string{}, "billing": "unverified"}
+			capabilities["reasoning_mode"] = "unknown"
+			capabilities["reasoning_omit_behavior"] = "provider_default"
+			capabilities["reasoning_controls"] = map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+		}
+		return map[string]any{"type": "object", "properties": map[string]any{}, "x-model-kind": "text", "x-text-capabilities": capabilities}
 	}
 	properties := map[string]any{
 		"n":    map[string]any{"type": "integer", "enum": []int{1}, "default": 1},

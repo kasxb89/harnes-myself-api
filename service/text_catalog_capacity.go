@@ -38,7 +38,8 @@ func WithEffectiveTextCatalogCapacity(id string, parameters map[string]any, capa
 	codeBloomText := false
 	if !ok || approved.Kind != "text" {
 		candidate, found := codebloom.Lookup(id)
-		if !found || candidate.Kind != "text" || !candidate.ActivationReady {
+		kind, published := codebloom.PublishedModelKind(id)
+		if !(found && candidate.Kind == "text" && candidate.ActivationReady) && !(published && kind == "text") {
 			return parameters, nil
 		}
 		codeBloomText = true
@@ -118,6 +119,11 @@ func ProjectPricingModelCapacities(pricing []model.Pricing, groups []string, sep
 				}
 			} else if candidate.Kind == "image" {
 				item.Parameters = model.WithMediaClientConcurrencyHint(item.Parameters, "codebloom-image", item.ModelName, candidate.Kind)
+			}
+		} else if kind, published := codebloom.PublishedModelKind(item.ModelName); published && kind == "text" {
+			item.Parameters, err = WithEffectiveTextCatalogCapacity(item.ModelName, item.Parameters, capacity)
+			if err != nil {
+				return nil, err
 			}
 		}
 		result = append(result, item)

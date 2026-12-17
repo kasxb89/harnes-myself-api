@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -17,16 +18,27 @@ const maxPublishedConfigurationBytes = 4 << 20
 
 var publishedModelCache struct {
 	sync.RWMutex
-	raw   string
-	kinds map[string]string
+	raw    string
+	models map[string]publishedModel
+}
+
+type publishedModel struct {
+	Kind      string
+	Version   string
+	CheckedAt string
 }
 
 // PublishedModelKind reports an explicitly enabled, published CodeBloom model
 // with a matching enabled route. It does not confer paid, tool, vision or edit
 // qualification, and does not replace the ordinary channel/admission checks.
 func PublishedModelKind(id string) (string, bool) {
+	metadata, ok := publishedModelMetadata(id)
+	return metadata.Kind, ok
+}
+
+func publishedModelMetadata(id string) (publishedModel, bool) {
 	if catalogError != nil || textQualificationError != nil || imageQualificationError != nil || strings.HasPrefix(id, "codebloom-") {
-		return "", false
+		return publishedModel{}, false
 	}
 	common.OptionMapRWMutex.RLock()
 	raw := common.OptionMap[publishedConfigurationKey]
@@ -34,9 +46,9 @@ func PublishedModelKind(id string) (string, bool) {
 
 	publishedModelCache.RLock()
 	if publishedModelCache.raw == raw {
-		kind, ok := publishedModelCache.kinds[id]
+		metadata, ok := publishedModelCache.models[id]
 		publishedModelCache.RUnlock()
-		return kind, ok
+		return metadata, ok
 	}
 	publishedModelCache.RUnlock()
 
@@ -44,20 +56,22 @@ func PublishedModelKind(id string) (string, bool) {
 	defer publishedModelCache.Unlock()
 	if publishedModelCache.raw != raw {
 		publishedModelCache.raw = raw
-		publishedModelCache.kinds = publishedModelKinds(raw)
+		publishedModelCache.models = publishedModelMetadataByID(raw)
 	}
-	kind, ok := publishedModelCache.kinds[id]
-	return kind, ok
+	metadata, ok := publishedModelCache.models[id]
+	return metadata, ok
 }
 
-func publishedModelKinds(raw string) map[string]string {
+func publishedModelMetadataByID(raw string) map[string]publishedModel {
 	if len(raw) == 0 || len(raw) > maxPublishedConfigurationBytes {
 		return nil
 	}
 	var doc struct {
 		SchemaVersion int `json:"schema_version"`
 		Published     map[string]struct {
-			Definition struct {
+			Version     string `json:"version"`
+			PublishedAt int64  `json:"published_at"`
+			Definition  struct {
 				ModelName string `json:"model_name"`
 				Kind      string `json:"kind"`
 				Enabled   bool   `json:"enabled"`
@@ -73,7 +87,7 @@ func publishedModelKinds(raw string) map[string]string {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc.SchemaVersion != 1 {
 		return nil
 	}
-	kinds := make(map[string]string)
+	models := make(map[string]publishedModel)
 	for id, record := range doc.Published {
 		kind := ""
 		for _, candidate := range approved.Models {
@@ -86,16 +100,16 @@ func publishedModelKinds(raw string) map[string]string {
 			kind = "text"
 		}
 		definition := record.Definition
-		if kind == "" || definition.ModelName != id || definition.Kind != kind || !definition.Enabled {
+		if kind == "" || definition.ModelName != id || definition.Kind != kind || !definition.Enabled || len(record.Version) != 64 || strings.Trim(record.Version, "0123456789abcdef") != "" || record.PublishedAt <= 0 || record.PublishedAt > 253402300799 {
 			continue
 		}
 		upstream := strings.TrimPrefix(id, "ys-")
 		for _, route := range definition.Routes {
 			if route.Enabled && route.ChannelID > 0 && strings.TrimSpace(route.Group) != "" && (route.UpstreamModel == upstream || route.UpstreamModel == id) {
-				kinds[id] = kind
+				models[id] = publishedModel{Kind: kind, Version: record.Version, CheckedAt: time.Unix(record.PublishedAt, 0).UTC().Format(time.RFC3339)}
 				break
 			}
 		}
 	}
-	return kinds
+	return models
 }
