@@ -112,3 +112,13 @@ func TestRefreshedPromptLimitsRetainUnicodeAndByteUnits(t *testing.T) {
 	contract.MaxPromptBytes = 3
 	require.Error(t, validateMediaPrompt(contract, map[string]any{"prompt": "🎵"}))
 }
+
+func TestRefreshedDisabledTextModeDoesNotAdvertiseTextIntent(t *testing.T) {
+	contract, ok := LookupMediaContract("ycapi-veo-3-1-manju-special")
+	require.True(t, ok)
+	require.NotContains(t, MediaContractIntents(contract), "text")
+	require.Contains(t, MediaContractIntents(contract), "frames")
+	schema, ok := MediaContractSchema(contract.ID)
+	require.True(t, ok)
+	require.NotContains(t, schema["properties"].(map[string]any)["mode"].(map[string]any)["enum"], "text-to-video")
+}

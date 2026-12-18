@@ -160,3 +160,84 @@ func TestModelParameterSyncReviewLeavesNonNativeProductsUnchanged(t *testing.T) 
 	assert.Equal(t, before, MediaGenerationDigest(definitions))
 	assert.False(t, plan.Executable)
 }
+
+func TestModelParameterSyncReviewMultiEnumCandidatesAreSingleSelections(t *testing.T) {
+	totalChoices := 0
+	for _, tc := range []struct {
+		model, field string
+		choices      int
+	}{
+		{"ycapi-grok-imagine-1.5", "voices", 26},
+		{"ycapi-grok-imagine-1-5-7tu-special", "voices", 26},
+		{"ycapi-muse-video", "skill_preset", 17},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			old, ok := ycapi.LookupMediaContract(tc.model)
+			require.True(t, ok)
+			originalDigest := MediaGenerationDigest(old)
+			originalField := old.Parameters[tc.field]
+			require.Equal(t, "multi_enum", originalField.Type)
+			require.Len(t, originalField.Enum, tc.choices)
+			totalChoices += len(originalField.Enum)
+			clone := func(contract ycapi.MediaContract) ycapi.MediaContract {
+				raw, err := common.Marshal(contract)
+				require.NoError(t, err)
+				var detached ycapi.MediaContract
+				require.NoError(t, common.Unmarshal(raw, &detached))
+				return detached
+			}
+			// A metadata-only change must exercise the source-change loop while
+			// leaving every existing multi-select candidate legal.
+			next := clone(old)
+			field := next.Parameters[tc.field]
+			field.Native["description"] = "Synthetic metadata-only review drift; choices unchanged"
+			next.Parameters[tc.field] = field
+			entry := ModelParameterSyncReviewEntry{}
+			parameterSyncSourceChanges(old, next, &entry)
+			require.Len(t, parameterSyncTestIssues(entry, "source_constraints_changed"), 1)
+			assert.Empty(t, parameterSyncTestIssues(entry, "previous_choice_invalid"), "scalar enum declarations describe legal one-element selections")
+			controls, err := common.Marshal(map[string]any{"properties": map[string]any{tc.field: map[string]any{"type": "array", "enum": originalField.Enum}}})
+			require.NoError(t, err)
+			configured := ModelParameterSyncReviewEntry{}
+			parameterSyncNativeControls(controls, next, &configured)
+			assert.Empty(t, parameterSyncTestIssues(configured, "configured_choice_invalid"))
+
+			removed := originalField.Enum[0]
+			narrowed := clone(next)
+			field = narrowed.Parameters[tc.field]
+			field.Enum = append([]any(nil), field.Enum[1:]...)
+			field.Native["enum"] = field.Enum
+			narrowed.Parameters[tc.field] = field
+			invalidSource := ModelParameterSyncReviewEntry{}
+			parameterSyncSourceChanges(old, narrowed, &invalidSource)
+			removedSource := parameterSyncTestIssues(invalidSource, "previous_choice_invalid")
+			require.Len(t, removedSource, 1, "only the actually removed candidate needs migration")
+			assert.Equal(t, MediaGenerationDigest(removed), MediaGenerationDigest(removedSource[0].Original))
+			assert.True(t, removedSource[0].MigrationRequired)
+			invalidConfigured := ModelParameterSyncReviewEntry{}
+			parameterSyncNativeControls(controls, narrowed, &invalidConfigured)
+			removedConfigured := parameterSyncTestIssues(invalidConfigured, "configured_choice_invalid")
+			require.Len(t, removedConfigured, 1)
+			assert.Equal(t, MediaGenerationDigest(removed), MediaGenerationDigest(removedConfigured[0].Original))
+			assert.True(t, removedConfigured[0].MigrationRequired)
+
+			// Wrapping is limited to declaration review. A complete saved scalar
+			// must remain an error, never silently become a selected array.
+			scalar := ModelParameterSyncSelection{ID: "saved-scalar", ModelName: old.ID, Parameters: map[string]any{tc.field: removed}}
+			scalarDigest := MediaGenerationDigest(scalar)
+			invalidSelection := ModelParameterSyncReviewEntry{}
+			parameterSyncSelection(next, scalar, &invalidSelection)
+			require.Len(t, parameterSyncTestIssues(invalidSelection, "selection_invalid"), 1)
+			assert.Equal(t, scalarDigest, MediaGenerationDigest(scalar))
+			array := ModelParameterSyncSelection{ID: "saved-array", ModelName: old.ID, Parameters: map[string]any{tc.field: []any{removed}}}
+			validSelection := ModelParameterSyncReviewEntry{}
+			parameterSyncSelection(next, array, &validSelection)
+			assert.Empty(t, parameterSyncTestIssues(validSelection, "selection_invalid"))
+			removedSelection := ModelParameterSyncReviewEntry{}
+			parameterSyncSelection(narrowed, array, &removedSelection)
+			require.Len(t, parameterSyncTestIssues(removedSelection, "selection_invalid"), 1)
+			assert.Equal(t, originalDigest, MediaGenerationDigest(old), "real embedded declarations are never edited by the synthetic review cases")
+		})
+	}
+	require.Equal(t, 69, totalChoices)
+}

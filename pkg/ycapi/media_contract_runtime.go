@@ -24,6 +24,9 @@ const (
 func MediaContractIntents(contract MediaContract) []string {
 	allowed := map[string]bool{}
 	for _, raw := range contract.Parameters["mode"].Enum {
+		if !mediaOptionAvailable(contract.Parameters["mode"], raw) {
+			continue
+		}
 		mode := mediaString(raw)
 		switch mode {
 		case "text-to-image", "text-to-video":

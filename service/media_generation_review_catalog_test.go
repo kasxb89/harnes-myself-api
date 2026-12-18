@@ -424,12 +424,28 @@ func TestMediaGenerationFullReviewedContractSourcePreview(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, contracts, 75)
 	entries, bindings := []any{}, []any{}
+	unavailableContracts := []any{}
 	kinds := map[string]int{}
 	for _, contract := range contracts {
 		before := MediaGenerationDigest(contract)
+		declaredIntents := ycapi.MediaContractIntents(contract)
+		if !contract.Available {
+			require.Equal(t, "ycapi-magi-2-special", contract.ID)
+			require.Empty(t, declaredIntents, "all unavailable mode options must not acquire an executable intent")
+			require.NotEmpty(t, contract.Parameters["mode"].Options)
+			for _, option := range contract.Parameters["mode"].Options {
+				require.NotNil(t, option.Available)
+				require.False(t, *option.Available)
+			}
+			_, err := ycapi.ValidateMediaContractParams(contract.ID, map[string]any{"mode": "text-to-video", "prompt": "Local unavailable-source preview check"}, nil)
+			require.ErrorContains(t, err, "available supplier contract")
+			unavailableContracts = append(unavailableContracts, map[string]any{"model": contract.ID, "available": false, "intents": declaredIntents, "contract_sha256": before, "native_contract": contract, "execution_binding_created": false})
+			assert.Equal(t, before, MediaGenerationDigest(contract))
+			continue
+		}
 		def := model.ModelConfiguration{ModelName: contract.ID, DisplayName: contract.Name, Kind: contract.Kind,
 			Source:         "SYNTHETIC_CONFIG_NOT_PUBLISHED_NOT_ACTIVATION_OR_BATCH_EVIDENCE",
-			MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic-shape:only", Intents: ycapi.MediaContractIntents(contract), ContractSHA256: before, QualificationSHA256: MediaGenerationDigest([]string{"synthetic source shape, never execution evidence", contract.ID}), CheckedAt: "2026-11-29", ParameterPolicy: "reviewed_contract"}}
+			MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic-shape:only", Intents: declaredIntents, ContractSHA256: before, QualificationSHA256: MediaGenerationDigest([]string{"synthetic source shape, never execution evidence", contract.ID}), CheckedAt: "2026-11-29", ParameterPolicy: "reviewed_contract"}}
 		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def), contract.ID)
 		maximum := 1
 		if count, exists := contract.Parameters["count"]; exists && count.Maximum != nil {
@@ -467,7 +483,10 @@ func TestMediaGenerationFullReviewedContractSourcePreview(t *testing.T) {
 		bindings = append(bindings, map[string]any{"model": contract.ID, "parameter_policy": def.MediaExecution.ParameterPolicy, "contract_sha256": before, "native_count_maximum_shape_only": maximum, "real_review_evidence": false})
 		kinds[contract.Kind]++
 	}
-	require.Equal(t, map[string]int{"image": 31, "video": 44}, kinds)
+	require.Len(t, entries, 74, "every currently available source contract retains the complete positive preview checks")
+	require.Len(t, unavailableContracts, 1)
+	require.Equal(t, len(contracts), len(entries)+len(unavailableContracts), "the unavailable declaration remains covered and visible separately")
+	require.Equal(t, map[string]int{"image": 31, "video": 43}, kinds)
 	output := os.Getenv("YC_FULL_NATIVE_SOURCE_PREVIEW_OUTPUT")
 	if output == "" {
 		return
@@ -484,7 +503,7 @@ func TestMediaGenerationFullReviewedContractSourcePreview(t *testing.T) {
 	preview := map[string]any{
 		"success": true, "schema_version": 1, "request_id": "0a8d7977-1006-43b2-b6fe-fe8e625533b2",
 		"classification": "SYNTHETIC_CONFIG_NOT_PUBLISHED_NOT_ACTIVATION_OR_BATCH_EVIDENCE", "synthetic_config": true, "published": false, "activation_evidence": false, "batch_evidence": false,
-		"model_count": len(entries), "kind_counts": kinds, "source_files": sourceFiles, "private_review_binding_shapes": bindings,
+		"model_count": len(entries), "kind_counts": kinds, "source_model_count": len(contracts), "unavailable_source_contracts": unavailableContracts, "source_files": sourceFiles, "private_review_binding_shapes": bindings,
 		"pricing_note":        "No price amount or unit rows are supplied. quote_required remains true. Missing prices do not mean free.",
 		"count_note":          "Native count bounds are source shape only; this preview does not grant video batch execution. Real count>1 requires the existing explicit protocol/output/accounting/capacity review.",
 		"source_runtime_note": "Current Go helpers and embedded contracts; no HTTP server, credential, database, provider or published model configuration was used.",

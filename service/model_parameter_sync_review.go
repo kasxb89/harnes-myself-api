@@ -248,7 +248,11 @@ func parameterSyncSourceChanges(old, next ycapi.MediaContract, entry *ModelParam
 			entry.Issues = append(entry.Issues, parameterSyncIssue(path+".default", "previous_default_invalid", "The old default is no longer legal and must not be replaced silently", before.Default, true))
 		}
 		for _, value := range before.Enum {
-			if parameterSyncValueError(after, value, nil) != nil {
+			candidate := value
+			if after.Type == "multi_enum" {
+				candidate = []any{value} // One menu candidate, not a complete saved selection.
+			}
+			if parameterSyncValueError(after, candidate, nil) != nil {
 				entry.Issues = append(entry.Issues, parameterSyncIssue(path+".enum", "previous_choice_invalid", "An existing explicit choice is no longer legal; no alternative is selected", value, true))
 			}
 		}
@@ -282,7 +286,11 @@ func parameterSyncNativeControls(raw json.RawMessage, contract ycapi.MediaContra
 			}
 		}
 		for _, value := range parameterSyncArray(control["enum"]) {
-			if parameterSyncValueError(field, value, nil) != nil {
+			candidate := value
+			if field.Type == "multi_enum" {
+				candidate = []any{value} // Keep complete saved selections on the array-only path.
+			}
+			if parameterSyncValueError(field, candidate, nil) != nil {
 				entry.Issues = append(entry.Issues, parameterSyncIssue(path+".enum", "configured_choice_invalid", "Do not drop or substitute an explicit configured choice", value, true))
 			}
 		}
