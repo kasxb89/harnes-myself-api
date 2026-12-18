@@ -40,7 +40,7 @@ type MediaTextFlagPolicy struct {
 // that clients can apply without hardcoding MJ IDs. This deliberately supports a
 // reviewed subset of advanced syntax, not every Midjourney website parameter.
 func MediaContractParameterConditions(contract MediaContract) *MediaParameterConditions {
-	if contract.NativeID == "seedance-2-5" || contract.NativeID == "seedance-2-5-promo" {
+	if !contract.previousRules && (contract.NativeID == "seedance-2-5" || contract.NativeID == "seedance-2-5-promo") {
 		return &MediaParameterConditions{SchemaVersion: 2, Rules: []MediaParameterRule{{
 			ID: "flash-no-draft", When: map[string][]any{"quality": {"flash"}},
 			Parameter: "draft", DisallowedValues: []any{true},

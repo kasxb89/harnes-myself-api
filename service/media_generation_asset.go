@@ -97,12 +97,25 @@ func MediaGenerationMaxUploadBytes() (int64, error) {
 
 // An upload has no role field. It must fit at least one native role; binding
 // subsequently enforces the exact role's smaller byte and format limits.
-func mediaGenerationAssetLimit(modelID, kind, mime string) (int64, error) {
+// An explicit contract is a captured published binding. The no-contract form
+// remains a latest-source helper for isolated callers; HTTP uses the published
+// wrapper and the quote pipeline always supplies its already resolved value.
+func mediaGenerationAssetContract(modelID string, contracts []ycapi.MediaContract) (ycapi.MediaContract, bool) {
+	if len(contracts) == 0 {
+		return ycapi.LookupMediaContract(modelID)
+	}
+	if len(contracts) != 1 || contracts[0].ID != modelID {
+		return ycapi.MediaContract{}, false
+	}
+	return ycapi.ResolveMediaContract(modelID, ycapi.MediaContractSHA256(contracts[0]))
+}
+
+func mediaGenerationAssetLimit(modelID, kind, mime string, contracts ...ycapi.MediaContract) (int64, error) {
 	limit, err := MediaGenerationMaxUploadBytes()
 	if err != nil {
 		return 0, err
 	}
-	contract, ok := ycapi.LookupMediaContract(modelID)
+	contract, ok := mediaGenerationAssetContract(modelID, contracts)
 	if !ok {
 		return 0, errors.New("model_not_available")
 	}
@@ -193,10 +206,35 @@ func mediaGenerationAssetPath(key string) (string, error) {
 	return filepath.Join(root, key), nil
 }
 
+// The native HTTP handler already captured and checked the model version during
+// channel selection. Keep that exact immutable record for the whole upload;
+// rereading published configuration here could apply B's limits to an A request.
+func StorePublishedMediaGenerationAsset(c *gin.Context, db *gorm.DB, a MediaGenerationActor, modelID, clientID string, source io.Reader) (*model.MediaGenerationAsset, error) {
+	if c == nil || c.Request == nil {
+		return nil, errors.New("model_version_changed")
+	}
+	value, exists := c.Get(modelConfigurationCaptureKey)
+	capture, typed := value.(modelConfigurationCapture)
+	if !exists || !typed || capture.Name != modelID || capture.Record == nil || capture.Version == "" ||
+		c.GetHeader(ModelConfigurationHeader) != "" && c.GetHeader(ModelConfigurationHeader) != capture.Version {
+		return nil, errors.New("model_version_changed")
+	}
+	// Reuse the native preparation guard only after requiring an existing
+	// capture. It cannot create a new capture from a later published revision.
+	if err := CaptureMediaGenerationConfiguration(c, modelID); err != nil {
+		return nil, errors.New("model_version_changed")
+	}
+	contract, err := validateMediaGenerationRecord(modelID, *capture.Record, true)
+	if err != nil {
+		return nil, err
+	}
+	return StoreMediaGenerationAsset(c.Request.Context(), db, a, modelID, clientID, source, contract)
+}
+
 // StoreMediaGenerationAsset performs no provider call or generation. The ready
 // receipt is published only after the exact private file is synced and probed.
-func StoreMediaGenerationAsset(ctx context.Context, db *gorm.DB, a MediaGenerationActor, modelID, clientID string, source io.Reader) (*model.MediaGenerationAsset, error) {
-	limit, err := mediaGenerationAssetLimit(modelID, "", "")
+func StoreMediaGenerationAsset(ctx context.Context, db *gorm.DB, a MediaGenerationActor, modelID, clientID string, source io.Reader, contracts ...ycapi.MediaContract) (*model.MediaGenerationAsset, error) {
+	limit, err := mediaGenerationAssetLimit(modelID, "", "", contracts...)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +279,7 @@ func StoreMediaGenerationAsset(ctx context.Context, db *gorm.DB, a MediaGenerati
 	if err != nil {
 		return nil, err
 	}
-	limit, err = mediaGenerationAssetLimit(modelID, meta.Kind, meta.MIMEType)
+	limit, err = mediaGenerationAssetLimit(modelID, meta.Kind, meta.MIMEType, contracts...)
 	if err != nil || size > limit {
 		return nil, mediaprobe.ErrUnsupported
 	}
@@ -286,7 +324,7 @@ func FindMediaGenerationAsset(ctx context.Context, db *gorm.DB, a MediaGeneratio
 	return &v, nil
 }
 
-func ReadMediaGenerationAssets(ctx context.Context, db *gorm.DB, a MediaGenerationActor, modelID string, bindings map[string][]string) (map[string][]model.MediaGenerationAsset, error) {
+func ReadMediaGenerationAssets(ctx context.Context, db *gorm.DB, a MediaGenerationActor, modelID string, bindings map[string][]string, contracts ...ycapi.MediaContract) (map[string][]model.MediaGenerationAsset, error) {
 	if len(bindings) > 0 {
 		if _, err := MediaGenerationMaxUploadBytes(); err != nil {
 			return nil, err
@@ -297,7 +335,7 @@ func ReadMediaGenerationAssets(ctx context.Context, db *gorm.DB, a MediaGenerati
 		return nil, err
 	}
 	defer release()
-	fields, ok := ycapi.LookupMediaContract(modelID)
+	fields, ok := mediaGenerationAssetContract(modelID, contracts)
 	if !ok {
 		return nil, errors.New("model_not_available")
 	}
@@ -337,7 +375,7 @@ func ReadMediaGenerationAssets(ctx context.Context, db *gorm.DB, a MediaGenerati
 				len(declaration.MIMETypes) > 0 && !slices.Contains(declaration.MIMETypes, v.MIMEType) {
 				return nil, errors.New("asset_binding_mismatch")
 			}
-			limit, err := mediaGenerationAssetLimit(modelID, v.Kind, v.MIMEType)
+			limit, err := mediaGenerationAssetLimit(modelID, v.Kind, v.MIMEType, fields)
 			if err != nil {
 				return nil, err
 			}

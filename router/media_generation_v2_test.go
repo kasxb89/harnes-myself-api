@@ -48,6 +48,19 @@ import (
 // original is never represented by a whole-file byte slice in this test.
 type mediaV2UploadPaddingReader struct{}
 
+func previousNativeMediaContract(t *testing.T, name string) ycapi.MediaContract {
+	t.Helper()
+	contracts, err := ycapi.PreviousMediaContracts()
+	require.NoError(t, err)
+	for _, contract := range contracts {
+		if contract.ID == name || contract.NativeID == name {
+			return contract
+		}
+	}
+	t.Fatalf("the released DF contract is absent: %s", name)
+	return ycapi.MediaContract{}
+}
+
 func TestMediaGenerationV2NativeOnlyBlocksStaticLegacyPOSTBeforeFees(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
 	isolateNativeMediaFixtureOptions(t)
@@ -135,8 +148,9 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
-	contract, ok := ycapi.LookupMediaContract("ycapi-wan-3-0")
-	require.True(t, ok)
+	// This historical financial fixture keeps its released contract and producer.
+	// The new parameter rollout has its own current-controller qualification.
+	contract := previousNativeMediaContract(t, "ycapi-wan-3-0")
 	base, lane := "https://ycapi.token6688.com", contract.NativeID+"@synthetic-db:head"
 	channel := model.Channel{Id: 981, Type: constant.ChannelTypeTaskPlugin, Key: "synthetic-db-provider-only", Name: "New 06fc synthetic DB qualification", Models: contract.ID, Group: "default", Status: common.ChannelStatusEnabled, BaseURL: &base}
 	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
@@ -520,8 +534,8 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	// synthetic display evidence below explicitly uses FX7.3 and must be current.
 	operation_setting.USDExchangeRate = 7.3
 	// Read the immutable historical75 file only as a schema/legacy-route seed.
-	// Rebind a NEW in-memory synthetic SQL-shape fixture to today's canonical
-	// contracts below; none of its hashes are supplier qualification evidence.
+	// Rebind a NEW in-memory synthetic SQL-shape fixture to the exact released
+	// DF contracts below; none of its hashes are supplier qualification evidence.
 	// This creates no operation and calls no supplier.
 	candidateRaw, err := os.ReadFile("../deploy/reviews/yc-full-native-20261129.json")
 	require.NoError(t, err)
@@ -533,10 +547,16 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	require.NoError(t, common.Unmarshal(candidateRaw, &candidate))
 	require.Equal(t, "0a8d7977-1006-43b2-b6fe-fe8e625533b2", candidate.RequestID)
 	require.Len(t, candidate.Definitions, 75)
+	previousContracts, err := ycapi.PreviousMediaContracts()
+	require.NoError(t, err)
+	previousByID := map[string]ycapi.MediaContract{}
+	for _, released := range previousContracts {
+		previousByID[released.ID] = released
+	}
 	rebound := 0
 	for i := range candidate.Definitions {
 		def := &candidate.Definitions[i]
-		current, exists := ycapi.LookupMediaContract(def.ModelName)
+		current, exists := previousByID[def.ModelName]
 		require.True(t, exists)
 		e := def.MediaExecution
 		require.NotNil(t, e)
@@ -567,7 +587,7 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, 4, rebound, "only the four actual canonical contract changes differ from the immutable seed")
+	require.Equal(t, 4, rebound, "only the four released DF canonical changes differ from the immutable seed")
 	names := make([]string, 0, len(candidate.Definitions))
 	for _, def := range candidate.Definitions {
 		names = append(names, def.ModelName)
@@ -689,7 +709,7 @@ func TestMediaGenerationV2NewExecutionFinancialDBRoundTrip(t *testing.T) {
 	}
 	modeless := 0
 	for _, def := range candidate.Definitions {
-		declared, exists := ycapi.LookupMediaContract(def.ModelName)
+		declared, exists := previousByID[def.ModelName]
 		require.True(t, exists)
 		_, countDeclared := declared.Parameters["count"]
 		_, modeDeclared := declared.Parameters["mode"]
@@ -928,8 +948,9 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
 	contracts := []ycapi.MediaContract{}
 	for _, name := range []string{"magi-2-special", "minimax-h3", "wan-3-0", "wan-3-0-special"} {
-		contract, ok := ycapi.LookupMediaContract(name)
-		require.True(t, ok)
+		// The feb5 material matrix is historical; the fresh unavailable Magi
+		// declaration is independently covered by the current catalog below.
+		contract := previousNativeMediaContract(t, name)
 		contracts = append(contracts, contract)
 	}
 	publishSyntheticNativeMediaContracts(t, contracts)
@@ -1021,7 +1042,7 @@ func TestMediaGenerationV2MaterialConditionsProjectionAndQuoteGate(t *testing.T)
 		}{
 			{"images", imageBytes.Bytes()}, {"images", imageBytes.Bytes()}, {"videos", videoBytes}, {"audios", audioBytes},
 		} {
-			asset, e := service.StoreMediaGenerationAsset(t.Context(), f.db, actor, contract.ID, uuid.NewString(), bytes.NewReader(sample.bytes))
+			asset, e := service.StoreMediaGenerationAsset(t.Context(), f.db, actor, contract.ID, uuid.NewString(), bytes.NewReader(sample.bytes), contract)
 			if _, declared := contract.Parameters[sample.field]; !declared {
 				require.Error(t, e, "a removed media role cannot create a ready upload")
 				require.Nil(t, asset)
@@ -1396,7 +1417,12 @@ func TestMediaGenerationV2CapturedOldContractReceiptAfterRefresh(t *testing.T) {
 	_, err = ycapi.ValidateMediaContractParams(currentContract.ID, single, nil)
 	require.ErrorContains(t, err, "verified source asset metadata", "current source support does not bypass trusted upload metadata")
 	require.Error(t, ycapi.ValidateMediaRuntimeQuantity(currentContract, capture.Request.Parameters), "new video batches are not execution qualified")
-	source, err := plugins.Source("ycapi")
+	// The older96d layout is an accepted-record fixture, not a third contract
+	// admitted for fresh requests by this bounded DF/current registry.
+	_, registered := ycapi.ResolveMediaContract(oldContract.ID, service.MediaGenerationDigest(oldContract))
+	require.False(t, registered)
+	previousContract := previousNativeMediaContract(t, oldContract.ID)
+	source, err := plugins.CurrentMediaSource()
 	require.NoError(t, err)
 	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 	require.NoError(t, err)
@@ -1410,10 +1436,15 @@ func TestMediaGenerationV2CapturedOldContractReceiptAfterRefresh(t *testing.T) {
 	require.NoError(t, err)
 	definition := snapshot.Entries[0].Definition
 	definition.Kind, definition.Enabled, definition.DisplayName = "video", true, oldContract.Name
-	definition.Source, definition.Parameters = "synthetic96d layout compatibility only; not old-binary or paid evidence", nil
+	definition.Source, definition.Parameters = "synthetic released DF admission plus accepted96d layout; not old-binary or paid evidence", nil
 	definition.Routes = []model.ModelConfigurationRoute{{ChannelID: channel.Id, Group: "default", UpstreamModel: oldContract.ID, Enabled: true}}
 	definition.Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("synthetic-old-layout", 0.2 / 7.3)`}
-	definition.MediaExecution = &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: oldContract.NativeID + "@fixture:only", Intents: ycapi.MediaContractIntents(oldContract), ContractSHA256: service.MediaGenerationDigest(oldContract), QualificationSHA256: service.MediaGenerationDigest("synthetic-old-b016-layout"), CheckedAt: "2026-11-27"}
+	definition.MediaExecution = &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: previousContract.NativeID + "@fixture:only", Intents: ycapi.MediaContractIntents(previousContract), ContractSHA256: service.MediaGenerationDigest(previousContract), QualificationSHA256: service.MediaGenerationDigest("synthetic-released-DF-admission"), CheckedAt: "2026-12-17"}
+	unsupportedFresh := definition
+	unsupportedBinding := *definition.MediaExecution
+	unsupportedBinding.ContractSHA256 = service.MediaGenerationDigest(oldContract)
+	unsupportedFresh.MediaExecution = &unsupportedBinding
+	require.Error(t, model.ValidateModelMediaExecutionConfiguration(unsupportedFresh), "accepted96d receipts do not authorize new96d contract drafts")
 	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, definition))
 	snapshot, err = model.GetModelConfigurationSnapshot(oldContract.ID)
 	require.NoError(t, err)
@@ -1447,12 +1478,14 @@ func TestMediaGenerationV2CapturedOldContractReceiptAfterRefresh(t *testing.T) {
 	require.NoError(t, f.db.Order("id").Find(&beforeEvents).Error)
 	require.Len(t, beforeFunding, 1)
 	require.Len(t, beforeEvents, 1)
-	// Publish the refreshed contract through the normal CAS path. It cannot
-	// rewrite a previously accepted request, quote, task or wallet target.
+	// Publish DF->current through normal CAS while an older96d accepted receipt
+	// exists. Neither publication nor the bounded registry may rewrite its
+	// original request, quote, task or wallet target.
 	snapshot, err = model.GetModelConfigurationSnapshot(oldContract.ID)
 	require.NoError(t, err)
 	definition = snapshot.Entries[0].Definition
 	definition.MediaExecution.ContractSHA256 = service.MediaGenerationDigest(currentContract)
+	definition.MediaExecution.Intents = ycapi.MediaContractIntents(currentContract)
 	definition.MediaExecution.QualificationSHA256 = service.MediaGenerationDigest("synthetic-new-b016-contract")
 	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, definition))
 	snapshot, err = model.GetModelConfigurationSnapshot(oldContract.ID)
@@ -1612,7 +1645,7 @@ func TestMediaGenerationV2NativeCatalogProjectionAndMatrix(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
 	isolateNativeMediaFixtureOptions(t)
 	isolateNativeMediaFixtureTables(t, f)
-	source, err := plugins.Source("ycapi")
+	source, err := plugins.CurrentMediaSource()
 	require.NoError(t, err)
 	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 	require.NoError(t, err)
@@ -1631,9 +1664,16 @@ func TestMediaGenerationV2NativeCatalogProjectionAndMatrix(t *testing.T) {
 	names := publishSyntheticNativeMediaContracts(t, contracts)
 	catalog, matrix := nativeMediaFixtureProjection(t, f, contracts)
 	require.Len(t, names, 75)
+	selectable := []string{}
+	for _, contract := range contracts {
+		if contract.Available && len(ycapi.MediaContractIntents(contract)) > 0 {
+			selectable = append(selectable, contract.ID)
+		}
+	}
+	require.NotEmpty(t, selectable)
 	// Normal token restrictions and publication changes must affect the actual
 	// handler, rather than being simulated by editing the exported JSON.
-	chosen := names[0]
+	chosen := selectable[0]
 	require.NoError(t, f.db.Model(&model.Token{}).Where("id = ?", 792).Updates(map[string]any{"model_limits_enabled": true, "model_limits": chosen}).Error)
 	limited := f.request(t, http.MethodGet, "/v1/media-v2/models", "", "h3routermember")
 	require.Equal(t, http.StatusOK, limited.Code, limited.Body.String())
@@ -1666,10 +1706,35 @@ func TestMediaGenerationV2NativeCatalogProjectionAndMatrix(t *testing.T) {
 			case "task_price_missing":
 				definition.Pricing = model.PricingValues{"ModelPrice": 0.2, "billing_setting.billing_mode": "ratio"}
 			}
-			require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, definition))
-			current, err = model.GetModelConfigurationSnapshot(chosen)
-			require.NoError(t, err)
-			require.NoError(t, model.PublishModelConfigurations(current.Revision, []string{chosen}, ""))
+			if gate == "contract_mismatch" {
+				require.Error(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, definition), "normal drafts cannot introduce an unknown contract")
+				// Separately model an invalid pre-existing published option. The
+				// normal handler must still filter it; no invalid draft is saved.
+				common.OptionMapRWMutex.RLock()
+				previousOption, exists := common.OptionMap[model.ModelConfigurationKey]
+				common.OptionMapRWMutex.RUnlock()
+				require.True(t, exists)
+				var document model.ModelConfigurationDocument
+				require.NoError(t, common.UnmarshalJsonStr(previousOption, &document))
+				record := document.Published[chosen]
+				record.Definition = definition
+				document.Published[chosen] = record
+				invalidOption, e := common.Marshal(document)
+				require.NoError(t, e)
+				common.OptionMapRWMutex.Lock()
+				common.OptionMap[model.ModelConfigurationKey] = string(invalidOption)
+				common.OptionMapRWMutex.Unlock()
+				defer func() {
+					common.OptionMapRWMutex.Lock()
+					common.OptionMap[model.ModelConfigurationKey] = previousOption
+					common.OptionMapRWMutex.Unlock()
+				}()
+			} else {
+				require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, definition))
+				current, err = model.GetModelConfigurationSnapshot(chosen)
+				require.NoError(t, err)
+				require.NoError(t, model.PublishModelConfigurations(current.Revision, []string{chosen}, ""))
+			}
 			response := f.request(t, http.MethodGet, "/v1/media-v2/models", "", "h3routermember")
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var result struct {
@@ -1680,12 +1745,15 @@ func TestMediaGenerationV2NativeCatalogProjectionAndMatrix(t *testing.T) {
 				} `json:"data"`
 			}
 			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-			assert.Len(t, result.Data.Models, len(contracts)-1)
+			assert.Len(t, result.Data.Models, len(selectable)-1)
 			assert.False(t, slices.ContainsFunc(result.Data.Models, func(row struct {
 				ID string `json:"id"`
 			}) bool {
 				return row.ID == chosen
 			}))
+			if gate == "contract_mismatch" {
+				return // The exact original option is restored by the defer above.
+			}
 			current, err = model.GetModelConfigurationSnapshot(chosen)
 			require.NoError(t, err)
 			require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, original))
@@ -1829,7 +1897,8 @@ func nativeMediaFixtureProjection(t *testing.T, f *h3RouterFixture, contracts []
 		if contract.Available && record.Definition.Enabled {
 			require.True(t, present, contract.ID)
 			assert.Equal(t, contract.Kind, visible["kind"])
-			properties := visible["parameters_schema"].(map[string]any)["properties"].(map[string]any)
+			projectedSchema := visible["parameters_schema"].(map[string]any)
+			properties := projectedSchema["properties"].(map[string]any)
 			if contract.Kind == "video" {
 				if _, declared := contract.Parameters["count"]; declared {
 					countField, exists := properties["count"].(map[string]any)
@@ -1840,7 +1909,22 @@ func nativeMediaFixtureProjection(t *testing.T, f *h3RouterFixture, contracts []
 				}
 				row["qualified_count_maximum"], row["video_batch_qualified"] = 1, false
 			}
+			unsupported := ycapi.MediaTransportUnsupportedFields(contract)
+			unavailableFields, _ := projectedSchema["x-media-unavailable-fields"].(map[string]any)
+			assert.Len(t, unavailableFields, len(unsupported), contract.ID)
 			for name, parameter := range contract.Parameters {
+				if reason, blocked := unsupported[name]; blocked {
+					assert.NotContains(t, properties, name, "a non-integrated material transport cannot become an executable control")
+					unavailableField, exists := unavailableFields[name].(map[string]any)
+					require.True(t, exists, "%s.%s pending transport is explicit", contract.ID, name)
+					assert.Equal(t, reason, unavailableField["reason"])
+					native, e := common.Marshal(parameter.Native)
+					require.NoError(t, e)
+					projected, e := common.Marshal(unavailableField["native_contract"])
+					require.NoError(t, e)
+					assert.JSONEq(t, string(native), string(projected), "pending native metadata remains lossless")
+					continue
+				}
 				field, exists := properties[name].(map[string]any)
 				require.True(t, exists, "%s.%s", contract.ID, name)
 				native, err := common.Marshal(parameter.Native)
@@ -1871,6 +1955,8 @@ func nativeMediaFixtureProjection(t *testing.T, f *h3RouterFixture, contracts []
 				assert.Contains(t, properties["mode"].(map[string]any)["enum"], "extend")
 				assert.True(t, slices.ContainsFunc(fields, func(field ycapi.MediaAssetField) bool { return field.Name == "videos" && field.MediaKind == "video" }))
 			}
+		} else {
+			assert.False(t, present, "an unavailable source declaration cannot be offered: %s", contract.ID)
 		}
 		rows = append(rows, row)
 	}
@@ -1879,8 +1965,14 @@ func nativeMediaFixtureProjection(t *testing.T, f *h3RouterFixture, contracts []
 	assert.Zero(t, kinds["audio"], "decoder forward compatibility cannot invent an audio contract")
 	assert.Len(t, public, availability["available"])
 	for _, name := range []string{"ycapi-magi-2", "ycapi-magi-2-special"} {
-		require.Contains(t, public, name)
-		assert.Equal(t, "video", public[name]["kind"], "new Magi declarations are video candidates only")
+		contract, exists := ycapi.LookupMediaContract(name)
+		require.True(t, exists)
+		if contract.Available {
+			require.Contains(t, public, name)
+			assert.Equal(t, "video", public[name]["kind"], "Magi declarations are video candidates only")
+		} else {
+			assert.NotContains(t, public, name, "an unavailable Magi declaration is not a qualification")
+		}
 	}
 	return bytes.Clone(response.Body.Bytes()), map[string]any{"schema": 1, "scope": "yc-replica-b016cea5",
 		"status": "ACTUAL_GO_SYNTHETIC_CATALOG_NOT_PAID_QUALIFICATION", "model_count": len(contracts),
@@ -1924,7 +2016,7 @@ func TestMediaGenerationV2SemanticQuoteDriftNeverBillsOrSends(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
 	isolateNativeMediaFixtureOptions(t)
 	isolateNativeMediaFixtureTables(t, f)
-	source, err := plugins.Source("ycapi")
+	source, err := plugins.CurrentMediaSource()
 	require.NoError(t, err)
 	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 	require.NoError(t, err)
@@ -1936,6 +2028,9 @@ func TestMediaGenerationV2SemanticQuoteDriftNeverBillsOrSends(t *testing.T) {
 	require.NoError(t, err)
 	definition := current.Entries[0].Definition
 	definition.MediaExecution.LaneID = "minimax-h3@MTS:default"
+	// This fresh synthetic case reviews the current full contract. It is not
+	// authorized by a Nov28 fixed30s row whose contract hash is now historical.
+	definition.MediaExecution.ParameterPolicy = "reviewed_contract"
 	require.NoError(t, model.SaveModelConfigurationDraft(current.Revision, current.Entries[0].BaseVersion, definition))
 	current, err = model.GetModelConfigurationSnapshot(contract.ID)
 	require.NoError(t, err)
@@ -3309,4 +3404,189 @@ func TestMediaGenerationV2Current06fcReviewedCatalogController(t *testing.T) {
 	require.NoError(t, err)
 	writeEvidence("CONTROLLER-RECORDINGS-R01.json", append(encoded, '\n'))
 	t.Logf("new06fc actual controller catalog75 image31/video44 priced75 legacy%d outbound%d", len(pricingRows), catalogOutbound)
+}
+
+// A new parameter-rollout fixture imports only reviewed model definitions, never
+// customer data or credentials. All writes use normal root-session draft CAS.
+func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
+	input, output := os.Getenv("TEST_PARAMETER_ROLLOUT_INPUT"), os.Getenv("TEST_PARAMETER_ROLLOUT_OUTPUT")
+	if input == "" && output == "" {
+		t.Skip("requires the explicitly bound parameter-rollout input and a new output directory")
+	}
+	require.True(t, filepath.IsAbs(input) && filepath.IsAbs(output))
+	raw, err := os.ReadFile(input)
+	require.NoError(t, err)
+	require.Equal(t, "26f9984e020b06270122ebee6d430b125c2d25c501638c95d499dc06496327bc", fmt.Sprintf("%x", sha256.Sum256(raw)))
+	var original struct {
+		Published map[string]model.PublishedModelConfiguration `json:"published"`
+	}
+	require.NoError(t, common.Unmarshal(raw, &original))
+	require.Len(t, original.Published, 75)
+	require.NoError(t, os.Mkdir(output, 0700), "never overwrite a prior controller recording")
+	write := func(name string, raw []byte) {
+		t.Helper()
+		f, e := os.OpenFile(filepath.Join(output, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		require.NoError(t, e)
+		_, e = f.Write(raw)
+		require.NoError(t, e)
+		require.NoError(t, f.Close())
+	}
+	f := unifiedConfigurationFixture(t)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	require.NoError(t, f.db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+	oldFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() { operation_setting.USDExchangeRate = oldFX })
+	var outbound atomic.Int64
+	deny := imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		outbound.Add(1)
+		return nil, fmt.Errorf("parameter fixture denies all supplier IO")
+	})
+	clients := map[*http.Client]http.RoundTripper{}
+	for _, c := range []*http.Client{service.GetHttpClient(), service.GetSSRFProtectedHTTPClient(), http.DefaultClient} {
+		if _, ok := clients[c]; !ok {
+			clients[c] = c.Transport
+			c.Transport = deny
+		}
+	}
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = deny
+	t.Cleanup(func() {
+		for c, tr := range clients {
+			c.Transport = tr
+		}
+		http.DefaultTransport = oldTransport
+	})
+	source, err := plugins.CurrentMediaSource()
+	require.NoError(t, err)
+	producer, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	require.Equal(t, "1.0.7", producer.Meta.Version)
+	require.Equal(t, model.YCAPIParameterRejectionSourceHash, producer.SourceHash)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	names := make([]string, 0, 75)
+	for name := range original.Published {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	base := "https://ycapi.token6688.com"
+	channel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Key: "synthetic-parameter-only-no-supplier-key", Name: "Parameter rollout synthetic", Models: strings.Join(names, ","), Group: "default,product", Status: common.ChannelStatusEnabled, BaseURL: &base}
+	channel.SetSetting(kitdto.ChannelSettings{TaskPluginKey: "ycapi"})
+	require.NoError(t, channel.Insert())
+	model.InitChannelCache()
+	for _, name := range names {
+		snapshot, e := model.GetModelConfigurationSnapshot(name)
+		require.NoError(t, e)
+		require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, original.Published[name].Definition), name)
+	}
+	snapshot, err := model.GetModelConfigurationSnapshot("")
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, names, ""))
+	require.NoError(t, f.db.Model(&model.User{}).Where("id = ?", 791).Update("role", common.RoleRootUser).Error)
+	login, err := service.CreateLoginSession(791, "password", "127.0.0.1", "parameter-rollout-synthetic")
+	require.NoError(t, err)
+	admin := func(method, path string, body any) []byte {
+		t.Helper()
+		raw, e := common.Marshal(body)
+		require.NoError(t, e)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		f.engine.ServeHTTP(rr, req)
+		require.Equal(t, 200, rr.Code, rr.Body.String())
+		var envelope struct {
+			Success bool `json:"success"`
+		}
+		require.NoError(t, common.Unmarshal(rr.Body.Bytes(), &envelope))
+		require.True(t, envelope.Success, rr.Body.String())
+		return bytes.Clone(rr.Body.Bytes())
+	}
+	planRaw := admin("GET", "/api/option/model_catalog/parameter_review", nil)
+	var envelope struct {
+		Data service.ModelParameterRolloutPlan `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(planRaw, &envelope))
+	plan := envelope.Data
+	require.True(t, plan.Ready, string(planRaw))
+	require.Empty(t, plan.Blocked)
+	require.Len(t, plan.Entries, 74)
+	write("PARAMETER-REVIEW.response.raw.json", planRaw)
+	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	var sessionsBefore int64
+	require.NoError(t, f.db.Model(&model.UserSession{}).Count(&sessionsBefore).Error)
+	revision := plan.Revision
+	for _, entry := range plan.Entries {
+		saved := admin("PUT", "/api/option/model_catalog/draft", map[string]any{"revision": revision, "base_version": entry.BaseVersion, "definition": entry.Definition})
+		var next struct {
+			Data model.ModelConfigurationSnapshot `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(saved, &next))
+		revision = next.Data.Revision
+	}
+	readyRaw := admin("GET", "/api/option/model_catalog/parameter_review", nil)
+	var ready struct {
+		Data service.ModelParameterRolloutPlan `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(readyRaw, &ready))
+	require.True(t, ready.Data.Ready)
+	for _, entry := range ready.Data.Entries {
+		require.Equal(t, "reusable", entry.DraftState)
+	}
+	selected := make([]string, 0, 74)
+	for _, entry := range plan.Entries {
+		selected = append(selected, entry.ModelName)
+	}
+	_ = admin("POST", "/api/option/model_catalog/publish", map[string]any{"revision": revision, "models": selected})
+	afterRaw := admin("GET", "/api/option/model_catalog/parameter_review", nil)
+	var after struct {
+		Data service.ModelParameterRolloutPlan `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(afterRaw, &after))
+	require.True(t, after.Data.Ready)
+	require.Empty(t, after.Data.Entries, "GET after a lost publish response cannot propose another write")
+	published, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	require.Len(t, published, 75)
+	for _, entry := range plan.Entries {
+		require.Equal(t, entry.CandidateSHA256, service.MediaGenerationDigest(published[entry.ModelName].Definition), entry.ModelName)
+	}
+	require.False(t, published["ycapi-magi-2-special"].Definition.Enabled)
+	for _, header := range []string{"1", "2"} {
+		req := httptest.NewRequest("GET", "/v1/media-v2/models", nil)
+		req.Header.Set("Authorization", "Bearer sk-h3routermember")
+		req.Header.Set("X-Yunshu-Media-Pricing-Version", header)
+		req.Header.Set(service.MediaGenerationBatchClientVersionHeader, header)
+		rr := httptest.NewRecorder()
+		f.engine.ServeHTTP(rr, req)
+		require.Equal(t, 200, rr.Code, rr.Body.String())
+		var catalog struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Models []map[string]any `json:"models"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rr.Body.Bytes(), &catalog))
+		require.True(t, catalog.Success)
+		require.Len(t, catalog.Data.Models, 74)
+		for _, row := range catalog.Data.Models {
+			require.NotEqual(t, "ycapi-magi-2-special", row["id"])
+		}
+		write("MEDIA-V2-MODELS-P"+header+"-B"+header+".response.raw.json", rr.Body.Bytes())
+	}
+	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
+	require.Equal(t, walletBefore, walletAfter)
+	require.Equal(t, tokenBefore, tokenAfter)
+	var sessionsAfter, tasks, quotes int64
+	require.NoError(t, f.db.Model(&model.UserSession{}).Count(&sessionsAfter).Error)
+	require.Equal(t, sessionsBefore, sessionsAfter)
+	require.NoError(t, f.db.Model(&model.Task{}).Count(&tasks).Error)
+	require.Zero(t, tasks)
+	require.NoError(t, f.db.Model(&model.MediaGenerationQuote{}).Count(&quotes).Error)
+	require.Zero(t, quotes)
+	require.Zero(t, outbound.Load())
+	report, e := common.Marshal(map[string]any{"classification": "ACTUAL_GO_ROUTER_SYNTHETIC_ONLY", "input_sha256": fmt.Sprintf("%x", sha256.Sum256(raw)), "saved_drafts": 74, "published_once": true, "published_identities": 75, "visible_native": 74, "producer_source_sha256": producer.SourceHash, "supplier_requests": outbound.Load(), "new_quotes": quotes, "new_tasks": tasks, "wallet_token_unchanged": true, "session_count_unchanged_after_fixture_login": true})
+	require.NoError(t, e)
+	write("RESULT.json", report)
 }

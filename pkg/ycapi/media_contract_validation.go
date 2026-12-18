@@ -36,6 +36,16 @@ func ValidateMediaContractParams(id string, params map[string]any, assets map[st
 	return validateMediaContractParams(id, params, assets, true)
 }
 
+// ValidateMediaContractParamsFor retains the exact registered interpretation
+// already selected by the published configuration, including its defaults.
+func ValidateMediaContractParamsFor(contract MediaContract, params map[string]any, assets map[string]MediaAssetMetadata) (map[string]any, error) {
+	resolved, ok := ResolveMediaContract(contract.ID, MediaContractSHA256(contract))
+	if !ok || !resolved.Available {
+		return nil, mediaInvalid("model", "model is not in the available supplier contract")
+	}
+	return validateMediaContract(resolved, params, assets, true)
+}
+
 func validateMediaContractParams(id string, params map[string]any, assets map[string]MediaAssetMetadata, verifyAssets bool) (map[string]any, error) {
 	contract, ok := LookupMediaContract(id)
 	if !ok || !contract.Available {

@@ -30,6 +30,7 @@ type MediaContract struct {
 	MaxPromptBytes          int                       `json:"max_prompt_bytes"`
 	MaskedEdit              bool                      `json:"masked_edit"`
 	PromptSyntax            string                    `json:"prompt_syntax"`
+	previousRules           bool
 }
 
 // MediaParameter retains every native field constraint while providing typed
@@ -210,6 +211,16 @@ func LookupMediaContract(id string) (MediaContract, bool) {
 // lane, credential, or execution-qualification claim is included.
 func MediaContractSchema(id string) (map[string]any, bool) {
 	contract, ok := LookupMediaContract(id)
+	if !ok {
+		return nil, false
+	}
+	return MediaContractSchemaFor(contract)
+}
+
+// MediaContractSchemaFor projects the exact registered contract selected by a
+// published binding. It never upgrades an old binding by looking up its ID.
+func MediaContractSchemaFor(contract MediaContract) (map[string]any, bool) {
+	contract, ok := ResolveMediaContract(contract.ID, MediaContractSHA256(contract))
 	if !ok {
 		return nil, false
 	}

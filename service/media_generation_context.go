@@ -17,8 +17,9 @@ import (
 const mediaGenerationPrivateContextKey = "host_media_generation_v2_quote"
 
 type mediaGenerationContext struct {
-	Quote  model.MediaGenerationQuote
-	Frozen MediaGenerationFrozen
+	Quote    model.MediaGenerationQuote
+	Frozen   MediaGenerationFrozen
+	Contract ycapi.MediaContract
 }
 
 func AttachMediaGenerationQuote(c *gin.Context, q *model.MediaGenerationQuote) error {
@@ -83,7 +84,7 @@ func AttachMediaGenerationQuote(c *gin.Context, q *model.MediaGenerationQuote) e
 	if !ok || plugin.Meta.Version != q.PluginVersion || plugin.SourceHash != q.PluginSourceHash {
 		return errors.New("quote_changed")
 	}
-	c.Set(mediaGenerationPrivateContextKey, mediaGenerationContext{*q, frozen})
+	c.Set(mediaGenerationPrivateContextKey, mediaGenerationContext{Quote: *q, Frozen: frozen, Contract: contract})
 	c.Request = c.Request.WithContext(model.WithMediaGenerationQuoteBinding(c.Request.Context(), MediaGenerationBinding(q)))
 	return nil
 }
@@ -114,7 +115,7 @@ func MediaGenerationPluginContext(c *gin.Context, info *relaycommon.RelayInfo) (
 		}
 		maximum = private.Frozen.Batch.RequestedOutputCount
 	}
-	native, err := ycapi.BuildMediaRuntimeRequest(private.Quote.Model, params, private.Quote.SupplierLane, info.PublicTaskID, private.Frozen.Request.Intent, maximum)
+	native, err := ycapi.BuildMediaRuntimeRequestFor(private.Contract, params, private.Quote.SupplierLane, info.PublicTaskID, private.Frozen.Request.Intent, maximum)
 	if err != nil {
 		return nil, err
 	}

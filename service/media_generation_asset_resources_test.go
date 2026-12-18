@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,7 +14,9 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/ycapi"
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
 	"github.com/shirou/gopsutil/disk"
@@ -661,6 +665,147 @@ func TestMediaGenerationUploadCapAndStreamingOriginalAsset(t *testing.T) {
 	original, err = FindMediaGenerationAsset(t.Context(), db, actor, modelID, clientID)
 	require.NoError(t, err, "lowering the upload cap does not erase an original upload receipt")
 	assert.Equal(t, asset.ID, original.ID)
+}
+
+func TestMediaGenerationUploadKeepsCapturedContractAcrossPublication(t *testing.T) {
+	const name = "ycapi-wan-3-0-special"
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(50<<20))
+	previous, err := ycapi.PreviousMediaContracts()
+	require.NoError(t, err)
+	var old ycapi.MediaContract
+	for _, contract := range previous {
+		if contract.ID == name {
+			old = contract
+		}
+	}
+	require.NotEmpty(t, old.ID)
+	current, ok := ycapi.LookupMediaContract(name)
+	require.True(t, ok)
+	require.NotContains(t, old.Parameters, "audios")
+	require.Contains(t, current.Parameters, "audios")
+	record := func(contract ycapi.MediaContract, version string) model.PublishedModelConfiguration {
+		return model.PublishedModelConfiguration{Version: version, Definition: model.ModelConfiguration{ModelName: name, Kind: contract.Kind, Enabled: true,
+			MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, LaneID: contract.NativeID + "@synthetic:only", ParameterPolicy: "reviewed_contract",
+				Intents: ycapi.MediaContractIntents(contract), ContractSHA256: ycapi.MediaContractSHA256(contract), QualificationSHA256: strings.Repeat("a", 64), CheckedAt: "2026-12-18"}}}
+	}
+	a, b := record(old, "synthetic-publication-A"), record(current, "synthetic-publication-B")
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(a.Definition))
+	require.NoError(t, model.ValidateModelMediaExecutionConfiguration(b.Definition))
+	common.OptionMapRWMutex.Lock()
+	oldOption, existed := common.OptionMap[model.ModelConfigurationKey]
+	wasNil := common.OptionMap == nil
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if existed {
+			common.OptionMap[model.ModelConfigurationKey] = oldOption
+		} else {
+			delete(common.OptionMap, model.ModelConfigurationKey)
+		}
+		if wasNil && len(common.OptionMap) == 0 {
+			common.OptionMap = nil
+		}
+	})
+	publish := func(record model.PublishedModelConfiguration, sequence int64) {
+		encoded, err := common.Marshal(model.ModelConfigurationDocument{SchemaVersion: 1, Sequence: sequence,
+			Published: map[string]model.PublishedModelConfiguration{name: record}, Drafts: map[string]model.ModelConfigurationDraft{}})
+		require.NoError(t, err)
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap[model.ModelConfigurationKey] = string(encoded)
+		common.OptionMapRWMutex.Unlock()
+	}
+	publish(a, 1)
+
+	// Missing/forged/mismatched captures are refused before source bytes are
+	// read or any incoming file/database row is created.
+	for _, marker := range []any{nil, map[string]any{"Name": name}, modelConfigurationCapture{Name: "different-model", Version: "A", Record: &a},
+		modelConfigurationCapture{Name: name, Record: &a}, modelConfigurationCapture{Name: name, Version: "A"}} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", nil)
+		if marker != nil {
+			c.Set(modelConfigurationCaptureKey, marker)
+		}
+		source := &countedMediaAssetReader{}
+		_, err := StorePublishedMediaGenerationAsset(c, nil, MediaGenerationActor{}, name, uuid.NewString(), source)
+		require.ErrorContains(t, err, "model_version_changed")
+		assert.Zero(t, source.reads.Load())
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe unavailable for real captured-A/current-B media storage check")
+	}
+	db, actor, _, root := mediaAssetResourceFixture(t)
+	// One second of PCM WAV: measured by the normal probe from exact bytes,
+	// not client-supplied MIME or duration fields.
+	wav := make([]byte, 44+16000)
+	copy(wav[:4], "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:8], uint32(len(wav)-8))
+	copy(wav[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[16:20], 16)
+	binary.LittleEndian.PutUint16(wav[20:22], 1)
+	binary.LittleEndian.PutUint16(wav[22:24], 1)
+	binary.LittleEndian.PutUint32(wav[24:28], 8000)
+	binary.LittleEndian.PutUint32(wav[28:32], 16000)
+	binary.LittleEndian.PutUint16(wav[32:34], 2)
+	binary.LittleEndian.PutUint16(wav[34:36], 16)
+	copy(wav[36:40], "data")
+	binary.LittleEndian.PutUint32(wav[40:44], 16000)
+	_, err = mediaGenerationAssetLimit(name, "audio", "audio/wav", old)
+	require.Error(t, err)
+	_, err = mediaGenerationAssetLimit(name, "audio", "audio/wav", current)
+	require.NoError(t, err, "B can store this role, so accepting under A would expose the regression")
+
+	engine := gin.New()
+	attempt := 0
+	engine.POST("/v1/media-v2/assets", func(c *gin.Context) {
+		selected := a
+		if attempt == 1 {
+			selected = b
+		}
+		attempt++
+		// This component boundary begins after normal channel selection has
+		// captured the request's exact record and checked its version header.
+		capture := modelConfigurationCapture{Name: name, Version: selected.Version, Record: &selected}
+		c.Set(modelConfigurationCaptureKey, capture)
+		c.Header(ModelConfigurationHeader, capture.Version)
+		require.Nil(t, CaptureMediaGenerationConfiguration(c, name))
+		if selected.Version == a.Version {
+			publish(b, 2)
+			_, refreshed, err := mediaGenerationRecord(name)
+			require.NoError(t, err)
+			assert.Equal(t, ycapi.MediaContractSHA256(current), ycapi.MediaContractSHA256(refreshed))
+			asset, err := StorePublishedMediaGenerationAsset(c, db, actor, name, uuid.NewString(), bytes.NewReader(wav))
+			require.Error(t, err, "the A upload must not silently use refreshed B's audio role")
+			assert.Nil(t, asset)
+			assert.Equal(t, capture.Version, c.Writer.Header().Get(ModelConfigurationHeader))
+			var count int64
+			require.NoError(t, db.Model(&model.MediaGenerationAsset{}).Count(&count).Error)
+			assert.Zero(t, count)
+			entries, err := os.ReadDir(root)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "neither incoming nor B-owned stored files survive A's refusal")
+		} else {
+			// A separate request explicitly captured B. This new local test
+			// operation can use B, without rewriting the failed A operation.
+			asset, err := StorePublishedMediaGenerationAsset(c, db, actor, name, uuid.NewString(), bytes.NewReader(wav))
+			require.NoError(t, err)
+			require.NotNil(t, asset)
+			assert.Equal(t, "audio", asset.Kind)
+			assert.Equal(t, int64(len(wav)), asset.Bytes)
+		}
+		c.Status(http.StatusNoContent)
+	})
+	for _, version := range []string{a.Version, b.Version} {
+		request := httptest.NewRequest(http.MethodPost, "/v1/media-v2/assets", nil)
+		request.Header.Set(ModelConfigurationHeader, version)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		assert.Equal(t, http.StatusNoContent, response.Code)
+	}
+	assert.Equal(t, 2, attempt)
 }
 
 func TestMediaGenerationUploadCapRejectsInvalidConfigAndNativeMIMELimits(t *testing.T) {

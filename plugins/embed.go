@@ -4,6 +4,9 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/MoeForge/moego/base64"
 	"github.com/QuantumNous/new-api/common"
@@ -54,7 +57,9 @@ func Source(key string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		contracts, err := ycapi.MediaContracts()
+		// Keep the released factory producer unchanged during a staged
+		// contract migration. Current metadata is an explicit reviewed upload.
+		contracts, err := ycapi.PreviousMediaContracts()
 		if err != nil {
 			return "", err
 		}
@@ -73,6 +78,85 @@ func Source(key string) (string, error) {
 		return "globalThis.codebloomImageEditModels = " + string(models) + ";\n" + imageInputSource + "\n" + string(source), nil
 	}
 	return string(source), nil
+}
+
+// CurrentMediaSource generates a separately reviewed producer artifact. Its
+// billing menus include released and current enum values during the catalog
+// migration. This is server-only usage vocabulary, never a public execution
+// contract: exact parameter admission remains in the resolved Go contract.
+// It does not register, replace or activate a plugin.
+func CurrentMediaSource() (string, error) {
+	source, err := taskPlugins.ReadFile("tasks/ycapi/plugin.js")
+	if err != nil {
+		return "", err
+	}
+	const previousManifestVersion = `version: "1.0.6"`
+	if strings.Count(string(source), previousManifestVersion) != 1 {
+		return "", fmt.Errorf("current YCAPI artifact manifest baseline changed")
+	}
+	// A distinct immutable producer version preserves any historical task that
+	// used the released factory1.0.6, even if no database override stored it.
+	currentSource := strings.Replace(string(source), previousManifestVersion, `version: "1.0.7"`, 1)
+	catalog, err := ycapi.PluginCatalog()
+	if err != nil {
+		return "", err
+	}
+	contracts, err := currentMediaProducerContracts()
+	if err != nil {
+		return "", err
+	}
+	media, err := common.Marshal(contracts)
+	if err != nil {
+		return "", err
+	}
+	return "globalThis.ycapiApprovedCatalog = " + string(catalog) + ";\n" +
+		"globalThis.ycapiMediaContracts = " + string(media) + ";\n" + imageInputSource + "\n" + currentSource, nil
+}
+
+func currentMediaProducerContracts() ([]ycapi.MediaContract, error) {
+	current, err := ycapi.MediaContracts()
+	if err != nil {
+		return nil, err
+	}
+	previous, err := ycapi.PreviousMediaContracts()
+	if err != nil {
+		return nil, err
+	}
+	old := map[string]ycapi.MediaContract{}
+	for _, contract := range previous {
+		old[contract.ID] = contract
+	}
+	for i, contract := range current {
+		for _, name := range []string{"resolution", "quality", "mode", "aspect_ratio", "size"} {
+			before, present := old[contract.ID].Parameters[name]
+			if !present {
+				continue
+			}
+			after, present := contract.Parameters[name]
+			if !present {
+				after = before
+			}
+			values := slices.Clone(after.Enum)
+			candidates := slices.Clone(before.Enum)
+			for _, option := range before.Options {
+				candidates = append(candidates, option.Value)
+			}
+			for _, quality := range slices.Sorted(maps.Keys(before.EnumValuesByQuality)) {
+				candidates = append(candidates, before.EnumValuesByQuality[quality]...)
+			}
+			for _, raw := range candidates {
+				text, valid := raw.(string)
+				if valid && text != "" && !slices.Contains(values, any(text)) {
+					values = append(values, text)
+				}
+			}
+			if len(values) > 0 {
+				after.Enum, after.Native["enum"] = values, values
+				current[i].Parameters[name] = after
+			}
+		}
+	}
+	return current, nil
 }
 
 // Icon returns the embedded sidecar logo for a factory plugin, if the plugin

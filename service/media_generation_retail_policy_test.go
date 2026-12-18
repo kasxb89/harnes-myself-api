@@ -521,7 +521,7 @@ func TestMediaGenerationStrictMarginFrozenWholeOrderPolicy(t *testing.T) {
 			q := model.MediaGenerationQuote{QuoteID: "mgq_06fc-zero-preserving", ClientOpID: "3d5651b4-509a-43bb-8f52-41bc5fc55632", CostCNY: frozen.CostCNY, Model: "ycapi-muse-video", ChannelID: 42, CredentialDigest: common.GenerateHMAC("media-v2-key:synthetic-key"), ReserveQuota: int64(quota), RetailCNY: retail.String(), PricingVersion: mediaGenerationStrictPricingVersion(policy)}
 			require.NoError(t, validateMediaGenerationStrictQuote(&q, frozen, tc.expr))
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Set(mediaGenerationPrivateContextKey, mediaGenerationContext{q, frozen})
+			c.Set(mediaGenerationPrivateContextKey, mediaGenerationContext{Quote: q, Frozen: frozen})
 			info := &relaycommon.RelayInfo{OriginModelName: q.Model, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: q.ChannelID, ApiKey: "synthetic-key"}, TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tc.expr, ExprHash: billingexpr.ExprHashString(tc.expr), GroupRatio: tc.ratio, QuotaPerUnit: common.QuotaPerUnit, TaskUsageBilling: true, UsageFacts: facts}}
 			require.NoError(t, ValidateMediaGenerationQuotedPrice(c, info))
 			assert.Equal(t, quota, info.PriceData.Quota)

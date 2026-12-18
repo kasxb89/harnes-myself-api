@@ -135,8 +135,8 @@ func mediaGenerationRecord(name string) (model.PublishedModelConfiguration, ycap
 }
 
 func validateMediaGenerationRecord(name string, record model.PublishedModelConfiguration, exists bool) (ycapi.MediaContract, error) {
-	contract, known := ycapi.LookupMediaContract(name)
-	if !exists || !known || !record.Definition.Enabled || record.Definition.MediaExecution == nil || !contract.Available || model.ValidateModelMediaExecutionConfiguration(record.Definition) != nil || record.Definition.MediaExecution.ContractSHA256 != mediaGenerationContractSHA(contract) {
+	contract, known := model.ModelMediaExecutionContract(record.Definition)
+	if !exists || !known || contract.ID != name || !record.Definition.Enabled || record.Definition.MediaExecution == nil || !contract.Available || model.ValidateModelMediaExecutionConfiguration(record.Definition) != nil || record.Definition.MediaExecution.ContractSHA256 != mediaGenerationContractSHA(contract) {
 		return contract, errors.New("model_not_available")
 	}
 	return contract, nil
@@ -184,7 +184,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		return []map[string]any{}, nil
 	}
 	plugin, pluginReady := jsplugin.DefaultRegistry.Get("ycapi")
-	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6"}, plugin.Meta.Version) {
+	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7"}, plugin.Meta.Version) {
 		return []map[string]any{}, nil
 	}
 	// A single request-local read replaces one Count per candidate route when
@@ -433,7 +433,7 @@ func validateMediaGenerationControls(contract ycapi.MediaContract, controls, par
 }
 
 func mediaGenerationConfiguredSchema(contract ycapi.MediaContract, controls map[string]any, qualifiedMaximum ...int) (map[string]any, error) {
-	schema, ok := ycapi.MediaContractSchema(contract.ID)
+	schema, ok := ycapi.MediaContractSchemaFor(contract)
 	if !ok {
 		return nil, errors.New("model_not_available")
 	}
@@ -704,7 +704,7 @@ func MediaGenerationQuoteProjection(q *model.MediaGenerationQuote) (MediaGenerat
 	for field := range frozen.Request.Assets {
 		delete(publicParams, field)
 	}
-	if contract, exists := ycapi.LookupMediaContract(q.Model); exists {
+	for _, contract := range ycapi.RegisteredMediaContracts(q.Model) {
 		if fields, fieldErr := ycapi.AssetFields(contract); fieldErr == nil {
 			for _, field := range fields {
 				delete(publicParams, field.Name)
@@ -823,7 +823,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 		}
 		return old, nil
 	}
-	bindings, err := ReadMediaGenerationAssets(c.Request.Context(), model.DB, a, request.Model, request.Assets)
+	bindings, err := ReadMediaGenerationAssets(c.Request.Context(), model.DB, a, request.Model, request.Assets, contract)
 	if err != nil {
 		return nil, err
 	}
@@ -838,7 +838,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if scheduler {
 		shapeLane = "local-validation-only" // Pure shape projection; never sent as a supplier lane.
 	}
-	native, err := ycapi.BuildMediaRuntimeRequest(request.Model, normalized, shapeLane, "quote-not-a-generation", request.Intent, maximum)
+	native, err := ycapi.BuildMediaRuntimeRequestFor(contract, normalized, shapeLane, "quote-not-a-generation", request.Intent, maximum)
 	if err != nil {
 		return nil, err
 	}
@@ -897,7 +897,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 		return nil, ErrMediaPricePolicyUnavailable
 	}
 	native.ClientRequestID = "free-validate-" + request.ClientOperationID
-	dryRunSHA, err := VerifyMediaNativeDryRun(c.Request.Context(), route, native, metadata)
+	dryRunSHA, err := VerifyMediaNativeDryRun(c.Request.Context(), route, native, metadata, contract)
 	if err != nil {
 		return nil, err
 	}
@@ -918,7 +918,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	maximumCredits, _ := decimal.NewFromString(vendorCost.MaximumCredits)
 	facts["vendor_credits"] = maximumCredits.InexactFloat64()
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6"}, plugin.Meta.Version) || vendorCost != nil && !slices.Contains([]string{"1.0.5", "1.0.6"}, plugin.Meta.Version) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7"}, plugin.Meta.Version) || vendorCost != nil && !slices.Contains([]string{"1.0.5", "1.0.6", "1.0.7"}, plugin.Meta.Version) {
 		return nil, errors.New("media runtime unavailable")
 	}
 	schema, _ := plugin.Meta.UsageForModels(request.Model)
@@ -1047,7 +1047,7 @@ func mediaGenerationSemanticField(contract ycapi.MediaContract, name string) (yc
 	// Generic prompt is declared by the shared projection for generative cards,
 	// although it is not repeated in every supplier param_schema object.
 	if name == "prompt" {
-		if schema, ok := ycapi.MediaContractSchema(contract.ID); ok {
+		if schema, ok := ycapi.MediaContractSchemaFor(contract); ok {
 			if field, ok := schema["properties"].(map[string]any)[name].(map[string]any); ok && field["type"] == "string" {
 				return ycapi.MediaParameter{Type: "string"}, true
 			}
@@ -1161,7 +1161,7 @@ func validateMediaGenerationFrozenSemantics(quote *model.MediaGenerationQuote, c
 	}
 	// The native builder owns scalar-versus-array material shapes. Compare its
 	// pure projection, not the internal opaque-asset representation directly.
-	native, err := ycapi.BuildMediaRuntimeRequest(quote.Model, frozen.Parameters, quote.SupplierLane, "frozen-quote-verification", frozen.Request.Intent, maximum)
+	native, err := ycapi.BuildMediaRuntimeRequestFor(contract, frozen.Parameters, quote.SupplierLane, "frozen-quote-verification", frozen.Request.Intent, maximum)
 	if err != nil {
 		return err
 	}
@@ -1169,7 +1169,7 @@ func validateMediaGenerationFrozenSemantics(quote *model.MediaGenerationQuote, c
 	if common.UnmarshalJsonStr(string(quote.NativeParamsJSON), &retainedParams) != nil {
 		return errors.New("native parameters changed")
 	}
-	retainedNative, err := ycapi.BuildMediaRuntimeRequest(quote.Model, retainedParams, quote.SupplierLane, "frozen-quote-verification", frozen.Request.Intent, maximum)
+	retainedNative, err := ycapi.BuildMediaRuntimeRequestFor(contract, retainedParams, quote.SupplierLane, "frozen-quote-verification", frozen.Request.Intent, maximum)
 	if err != nil || MediaGenerationDigest(retainedNative.Params) != MediaGenerationDigest(native.Params) {
 		return errors.New("native parameters changed")
 	}

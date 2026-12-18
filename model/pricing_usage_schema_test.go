@@ -104,7 +104,7 @@ func TestBillingOptionUpdateReleasesConfigLockBeforePricingInvalidation(t *testi
 }
 
 func TestYcapiRecoveryDeclarationFollowsExecutingPluginVersion(t *testing.T) {
-	for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
+	for _, version := range []string{"1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
 		t.Run(version, func(t *testing.T) {
 			parameters := taskPluginParameterSchema("ycapi", version, "ycapi-flux-kontext")
 			require.NotNil(t, parameters)
@@ -118,23 +118,23 @@ func TestYcapiRecoveryDeclarationFollowsExecutingPluginVersion(t *testing.T) {
 			assert.Equal(t, version != "1.0.0", recovery, "old installed overrides cannot certify the fixed parser")
 			branches := parameters["oneOf"].([]any)
 			size := branches[0].(map[string]any)["properties"].(map[string]any)["size"].(map[string]any)["enum"].([]string)
-			if version == "1.0.2" || version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6" {
+			if version == "1.0.2" || version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6" || version == "1.0.7" {
 				assert.Contains(t, size, "16:9")
 			} else {
 				assert.Equal(t, []string{"1:1"}, size, "new host code cannot advertise shapes an old override still rejects")
 			}
 			_, editing := parameters["x-image-edit"]
 			_, asynchronous := parameters["x-image-task-submit"]
-			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6", editing)
-			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6", asynchronous)
+			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6" || version == "1.0.7", editing)
+			assert.Equal(t, version == "1.0.3" || version == "1.0.4" || version == "1.0.5" || version == "1.0.6" || version == "1.0.7", asynchronous)
 		})
 	}
 	models, err := ycapi.Models()
 	require.NoError(t, err)
 	require.NotEmpty(t, models)
 	for _, legacy := range models {
-		for _, version := range []string{"1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
-			previous := taskPluginParameterSchema("ycapi", "1.0.5", legacy.ID)
+		for _, version := range []string{"1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
+			previous := taskPluginParameterSchema("ycapi", "1.0.6", legacy.ID)
 			current := taskPluginParameterSchema("ycapi", version, legacy.ID)
 			for _, parameters := range []map[string]any{previous, current} {
 				if runtime, exists := parameters["x-task-plugin-runtime"].(map[string]any); exists {
@@ -144,7 +144,7 @@ func TestYcapiRecoveryDeclarationFollowsExecutingPluginVersion(t *testing.T) {
 			assert.Equal(t, previous, current, "only runtime.version may differ; full legacy schema/reference/recovery preserved for %s/%s", legacy.ID, version)
 		}
 	}
-	assert.Nil(t, taskPluginParameterSchema("ycapi", "1.0.7", "ycapi-flux-kontext"))
+	assert.Nil(t, taskPluginParameterSchema("ycapi", "1.0.8", "ycapi-flux-kontext"))
 	assert.Nil(t, taskPluginParameterSchema("ycapi", "2.0.0", "ycapi-flux-kontext"))
 }
 
@@ -162,7 +162,7 @@ func TestPricingYcapiImagePricesFollowExecutingOverride(t *testing.T) {
 	idsJSON, err := common.Marshal(ids)
 	require.NoError(t, err)
 	var previousPrices map[string][]map[string]any
-	for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6"} {
+	for _, version := range []string{"1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5", "1.0.6", "1.0.7"} {
 		source := fmt.Sprintf(`
 export const meta = {apiVersion: 1, key: "ycapi", name: "YCAPI", version: %q, author: {name: "Test"},
   models: %s, fetchMode: "per_task", usageSchema: {}};
@@ -193,8 +193,8 @@ export function parseTaskResult() {return {};}
 		}
 		if version == "1.0.5" {
 			previousPrices = currentPrices
-		} else if version == "1.0.6" {
-			assert.Equal(t, previousPrices, currentPrices, "1.0.6 preserves every legacy retail amount and row from1.0.5")
+		} else if version == "1.0.6" || version == "1.0.7" {
+			assert.Equal(t, previousPrices, currentPrices, "1.0.6/1.0.7 preserve every legacy retail amount and row from1.0.5")
 		}
 	}
 }

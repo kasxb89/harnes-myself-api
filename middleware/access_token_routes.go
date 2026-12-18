@@ -66,6 +66,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/forum-management/posts":                                                    accessTokenSessionRule,
 	"GET /api/forum-management/posts/:post_id":                                           accessTokenSessionRule,
 	"GET /api/option/model_catalog":                                                      accessTokenSessionRule,
+	"GET /api/option/model_catalog/parameter_review":                                     accessTokenSessionRule,
 	"GET /api/option/phone_login_grants":                                                 accessTokenSessionRule,
 	"GET /api/product/community-demands/config":                                          accessTokenSessionRule,
 	"GET /api/product/community-demands/listings":                                        accessTokenSessionRule,

@@ -245,8 +245,12 @@ func GetConfiguredModelPricebook(c *gin.Context) {
 		if row.ChannelID > 0 || (row.Origin == "metadata" && len(entry.Configured) > 0) {
 			row.Pricing = pricebookConfiguredPricing(entry, row.ConfiguredGroups)
 		}
-		if contract, native := ycapi.LookupMediaContract(row.ModelName); native && contract.Available {
-			record, managed := published[row.ModelName]
+		record, managed := published[row.ModelName]
+		contract, native := ycapi.LookupMediaContract(row.ModelName)
+		if managed && record.Definition.MediaExecution != nil {
+			contract, native = model.ModelMediaExecutionContract(record.Definition)
+		}
+		if native && contract.Available {
 			if managed && record.Definition.MediaExecution != nil {
 				// The native baseline uses exact reviewed quote facts. A default
 				// zero-usage preview or a legacy fixed cost describes another spec.
@@ -284,7 +288,7 @@ func pricebookKnownYCAPI(name string) bool {
 		return true
 	}
 	contract, known := ycapi.LookupMediaContract(name)
-	return known && contract.Available
+	return known && contract.ID == name
 }
 
 // Adapt the existing effective pricing snapshot for display even when every

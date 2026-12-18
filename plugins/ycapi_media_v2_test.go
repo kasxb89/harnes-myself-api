@@ -2,6 +2,8 @@ package plugins_test
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -743,4 +745,148 @@ func TestYCAPIMediaV2KeepsLegacyQueryArtifactKeyAndOriginalOffer(t *testing.T) {
 	facts["spec"], facts["resolution"], facts["quality"], facts["aspect_ratio"] = model.Offers[0].ID, "", "pro", "1:1"
 	result := codebloomHook(t, plugin, "extractUsage", v2)
 	assert.Equal(t, model.Offers[0].ID, result["spec"], "Host-selected old offer identity must not be overwritten by the sentinel")
+}
+
+func TestYCAPIRollingParameterSourcesSeparateFactoryAndExplicitArtifact(t *testing.T) {
+	factory, err := builtinplugins.Source("ycapi")
+	require.NoError(t, err)
+	current, err := builtinplugins.CurrentMediaSource()
+	require.NoError(t, err)
+	again, err := builtinplugins.CurrentMediaSource()
+	require.NoError(t, err)
+	assert.Equal(t, current, again, "the review/upload source digest is deterministic")
+	require.NotEqual(t, factory, current)
+	readContracts := func(source string) []ycapi.MediaContract {
+		start := "globalThis.ycapiMediaContracts = "
+		i := strings.Index(source, start)
+		require.GreaterOrEqual(t, i, 0)
+		value := source[i+len(start):]
+		end := strings.Index(value, ";\n")
+		require.Greater(t, end, 0)
+		var contracts []ycapi.MediaContract
+		require.NoError(t, common.Unmarshal([]byte(value[:end]), &contracts))
+		return contracts
+	}
+	previous, err := ycapi.PreviousMediaContracts()
+	require.NoError(t, err)
+	latest, err := ycapi.MediaContracts()
+	require.NoError(t, err)
+	factoryContracts := readContracts(factory)
+	require.Len(t, factoryContracts, len(previous))
+	for i, contract := range previous {
+		assert.Equal(t, ycapi.MediaContractSHA256(contract), ycapi.MediaContractSHA256(factoryContracts[i]), "factory remains the released protocol baseline")
+	}
+	producerContracts := readContracts(current)
+	require.Len(t, producerContracts, len(latest))
+	for i, contract := range latest {
+		// Only the private billing-menu fields may differ; public execution
+		// contracts, assets, count and maxima remain the original Go snapshot.
+		for _, name := range []string{"resolution", "quality", "mode", "aspect_ratio", "size"} {
+			if field, ok := contract.Parameters[name]; ok {
+				producerContracts[i].Parameters[name] = field
+			} else {
+				delete(producerContracts[i].Parameters, name)
+			}
+		}
+		assert.Equal(t, ycapi.MediaContractSHA256(contract), ycapi.MediaContractSHA256(producerContracts[i]))
+	}
+	latestAgain, err := ycapi.MediaContracts()
+	require.NoError(t, err)
+	assert.Equal(t, latest, latestAgain, "producer menu union never mutates the execution registry")
+	factoryRegistry, artifactRegistry := jsplugin.NewRegistry(), jsplugin.NewRegistry()
+	factoryPlugin, err := factoryRegistry.RegisterFactory(factory, jsplugin.Options{Key: "ycapi"})
+	require.NoError(t, err)
+	artifactPlugin, err := artifactRegistry.RegisterFactory(current, jsplugin.Options{Key: "ycapi"})
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.6", factoryPlugin.Meta.Version)
+	assert.Equal(t, "1.0.7", artifactPlugin.Meta.Version)
+	assert.Equal(t, factoryPlugin.Meta.Models, artifactPlugin.Meta.Models)
+	assert.NotEqual(t, factoryPlugin.SourceHash, artifactPlugin.SourceHash)
+	// These are isolated registries only. Neither generation replaces the live
+	// host registry or activates/upload a database plugin version.
+	for _, plugin := range []*jsplugin.LoadedPlugin{factoryPlugin, artifactPlugin} {
+		schema, _ := plugin.Meta.UsageForModels("ycapi-seedance-2-5")
+		assert.NotEmpty(t, schema)
+	}
+	// New billing metadata accepts both an old legitimate tier and a new
+	// legitimate value while Go's exact contracts still enforce their own sets.
+	oldByID := map[string]ycapi.MediaContract{}
+	for _, contract := range previous {
+		oldByID[contract.ID] = contract
+	}
+	for _, tc := range []struct {
+		id, field, value string
+		newAllowed       bool
+	}{
+		{"ycapi-veo-3.1", "quality", "快速", false},
+		{"ycapi-seedance-2-5", "resolution", "4k", true},
+	} {
+		contract, ok := ycapi.LookupMediaContract(tc.id)
+		require.True(t, ok)
+		params := map[string]any{"prompt": "Synthetic billing vocabulary only", "mode": "text-to-video", "duration": "5", "resolution": "720p", "quality": "标准", "aspect_ratio": "16:9", "count": float64(1)}
+		if tc.id == "ycapi-veo-3.1" {
+			params["duration"] = "8"
+		}
+		params[tc.field] = tc.value
+		_, oldErr := ycapi.ValidateMediaContractParamsFor(oldByID[tc.id], params, nil)
+		_, newErr := ycapi.ValidateMediaContractParamsFor(contract, params, nil)
+		if tc.newAllowed {
+			assert.Error(t, oldErr)
+			assert.NoError(t, newErr)
+		} else {
+			assert.NoError(t, oldErr)
+			assert.Error(t, newErr)
+		}
+		schema, _ := artifactPlugin.Meta.UsageForModels(tc.id)
+		facts := map[string]any{}
+		for name, field := range schema {
+			if len(field.Enum) > 0 {
+				facts[name] = field.Enum[0]
+			} else if field.Type == "boolean" {
+				facts[name] = false
+			} else {
+				facts[name] = float64(0)
+			}
+		}
+		for _, name := range []string{"resolution", "quality", "mode", "aspect_ratio"} {
+			facts[name] = params[name]
+		}
+		seconds := float64(5)
+		if tc.id == "ycapi-veo-3.1" {
+			seconds = 8
+		}
+		facts["seconds"], facts["output_count"], facts["total_output_seconds"], facts["spec"], facts["intent"] = seconds, float64(1), seconds, "media-v2", "text"
+		ctx := map[string]any{"model": tc.id, "mediaGenerationV2": map[string]any{"kind": "video", "retailCny": "0.1", "usageFacts": facts,
+			"nativeRequest": map[string]any{"model_id": contract.NativeID, "modality": "video", "params": params, "lane_id": "synthetic-lane", "client_request_id": "synthetic-original-work"}}}
+		result := codebloomHook(t, artifactPlugin, "extractUsage", ctx)
+		assert.Equal(t, tc.value, result[tc.field])
+	}
+	// All shared legacy source entries (including the live16) keep exactly
+	// their old approved offer normalization. Private menu union grants no
+	// extra legacy quantity or specification.
+	legacy, err := ycapi.Models()
+	require.NoError(t, err)
+	shared := 0
+	for _, model := range legacy {
+		if _, known := oldByID[model.ID]; !known || len(model.Offers) == 0 {
+			continue
+		}
+		shared++
+		body := maps.Clone(model.Offers[0].Params)
+		delete(body, "mode")
+		delete(body, "thinking_level")
+		body["model"], body["prompt"] = model.ID, "Synthetic legacy compatibility"
+		ctx := map[string]any{"model": model.ID, "requestBody": body}
+		before, err := factoryPlugin.Engine.Call(t.Context(), "extractUsage", ctx)
+		require.NoError(t, err, model.ID)
+		after, err := artifactPlugin.Engine.Call(t.Context(), "extractUsage", ctx)
+		require.NoError(t, err, model.ID)
+		assert.Equal(t, before, after, model.ID)
+		invalid := maps.Clone(body)
+		invalid["count"] = float64(2)
+		_, err = artifactPlugin.Engine.Call(t.Context(), "extractUsage", map[string]any{"model": model.ID, "requestBody": invalid})
+		assert.Error(t, err, model.ID)
+	}
+	assert.GreaterOrEqual(t, shared, 16)
+	assert.True(t, slices.Contains(artifactPlugin.Meta.Models, "ycapi-seedance-2-5"))
 }

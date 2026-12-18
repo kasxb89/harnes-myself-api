@@ -1095,3 +1095,153 @@ func TestMediaContractCurrentPromptLimitsOnDetachedDeclarations(t *testing.T) {
 		})
 	}
 }
+
+func TestMediaContractRegistryExactPreviousAndCurrentBindings(t *testing.T) {
+	old, err := PreviousMediaContracts()
+	require.NoError(t, err)
+	require.Len(t, old, 75)
+	changed := 0
+	for _, previous := range old {
+		current, found := LookupMediaContract(previous.ID)
+		require.True(t, found)
+		oldSHA, currentSHA := MediaContractSHA256(previous), MediaContractSHA256(current)
+		if oldSHA != currentSHA {
+			changed++
+		}
+		for _, candidate := range []MediaContract{previous, current} {
+			resolved, found := ResolveMediaContract(previous.ID, MediaContractSHA256(candidate))
+			require.True(t, found, previous.ID)
+			assert.Equal(t, MediaContractSHA256(candidate), MediaContractSHA256(resolved))
+			assert.Equal(t, previous.NativeID, resolved.NativeID)
+			assert.Equal(t, previous.Kind, resolved.Kind)
+		}
+		for _, invalid := range []string{"", strings.Repeat("0", 64), oldSHA[:63], strings.ToUpper(oldSHA)} {
+			_, found = ResolveMediaContract(previous.ID, invalid)
+			assert.False(t, found)
+		}
+		_, found = ResolveMediaContract(previous.NativeID, oldSHA)
+		assert.False(t, found, "execution bindings never accept native aliases")
+		if previous.UpstreamPublicID != previous.ID {
+			_, found = ResolveMediaContract(previous.UpstreamPublicID, oldSHA)
+			assert.False(t, found)
+		}
+		// Exported nested maps and arrays never mutate either registered variant.
+		resolved, _ := ResolveMediaContract(previous.ID, oldSHA)
+		for name, field := range resolved.Parameters {
+			field.Native["synthetic_mutation"] = true
+			resolved.Parameters[name] = field
+			break
+		}
+		again, found := ResolveMediaContract(previous.ID, oldSHA)
+		require.True(t, found)
+		assert.Equal(t, oldSHA, MediaContractSHA256(again))
+		latestAgain, _ := LookupMediaContract(previous.ID)
+		assert.Equal(t, currentSHA, MediaContractSHA256(latestAgain), "source lookup remains explicitly latest")
+	}
+	assert.Equal(t, 74, changed)
+	_, found := ResolveMediaContract(old[0].ID, MediaContractSHA256(old[1]))
+	assert.False(t, found, "a different model's digest grants no execution")
+}
+
+func TestMediaContractRegistryKeepsOldAndNewDefaultsAndRulesSeparate(t *testing.T) {
+	previous, err := PreviousMediaContracts()
+	require.NoError(t, err)
+	byID := map[string]MediaContract{}
+	for _, contract := range previous {
+		byID[contract.ID] = contract
+	}
+	old := byID["ycapi-gemini-3.1-flash-image"]
+	current, found := LookupMediaContract(old.ID)
+	require.True(t, found)
+	oldSchema, ok := MediaContractSchemaFor(old)
+	require.True(t, ok)
+	newSchema, ok := MediaContractSchemaFor(current)
+	require.True(t, ok)
+	assert.Equal(t, "1K", oldSchema["properties"].(map[string]any)["size"].(map[string]any)["default"])
+	assert.Equal(t, "2K", newSchema["properties"].(map[string]any)["size"].(map[string]any)["default"])
+	input := map[string]any{"prompt": "Synthetic parameter compatibility", "mode": "text-to-image"}
+	oldParams, err := ValidateMediaContractParamsFor(old, input, nil)
+	require.NoError(t, err)
+	newParams, err := ValidateMediaContractParamsFor(current, input, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "1K", oldParams["size"])
+	assert.Equal(t, "2K", newParams["size"])
+	oldNative, err := BuildMediaRuntimeRequestFor(old, oldParams, "synthetic-lane", "synthetic-original-work", MediaIntentText)
+	require.NoError(t, err)
+	assert.Equal(t, "1K", oldNative.Params["size"], "builder must not look up the same ID's new default")
+	assert.NotContains(t, input, "size", "neither path edits the caller's original selection")
+
+	old = byID["ycapi-seedance-2-5"]
+	current, found = LookupMediaContract(old.ID)
+	require.True(t, found)
+	flashDraft := map[string]any{"quality": "flash", "draft": true}
+	assert.NoError(t, ValidateMediaParameterConditions(old, flashDraft))
+	assert.Error(t, ValidateMediaParameterConditions(current, flashDraft), "new draft restriction is applied only to its exact refreshed contract")
+
+	old = byID["ycapi-magi-2-special"]
+	current, found = LookupMediaContract(old.ID)
+	require.True(t, found)
+	assert.True(t, old.Available)
+	assert.False(t, current.Available)
+	assert.NotEmpty(t, MediaContractIntents(old))
+	assert.Empty(t, MediaContractIntents(current))
+	mutated := old
+	mutated.Name = "unregistered protocol"
+	_, ok = MediaContractSchemaFor(mutated)
+	assert.False(t, ok, "unregistered structures cannot request a compatible hash fallback")
+}
+
+func TestMediaReferenceAudioThirtySecondsAndOriginalSelection(t *testing.T) {
+	assets := map[string]MediaAssetMetadata{
+		"asset:original-portrait": {Kind: "image", Bytes: 2048, Width: 1024, Height: 1024, MIMEType: "image/png", Format: "png"},
+		"asset:original-video":    {Kind: "video", Bytes: 4096, Width: 1024, Height: 1024, DurationSeconds: 30, FPS: 24, MIMEType: "video/mp4", Format: "mp4"},
+		"asset:original-audio":    {Kind: "audio", Bytes: 4096, DurationSeconds: 30, MIMEType: "audio/wav", Format: "wav"},
+	}
+	for _, tc := range []struct {
+		id, mode string
+		visual   string
+		seconds  float64
+		good     bool
+	}{
+		{"ycapi-seedance-2-5", "reference", "images", 30, true},
+		{"ycapi-seedance-2-5", "reference", "images", 30.001, false},
+		{"ycapi-kling-avatar", "avatar", "images", 30, true},
+		{"ycapi-kling-avatar", "avatar", "images", 300.001, false},
+		{"ycapi-kling-lip-sync", "lip-sync", "videos", 30, true},
+		{"ycapi-kling-lip-sync", "lip-sync", "videos", 60.001, false},
+		{"ycapi-minimax-h3", "reference", "images", 30, false},
+		{"ycapi-seedance-2-5-special", "reference", "images", 30, false},
+	} {
+		t.Run(fmt.Sprintf("%s-%g", tc.id, tc.seconds), func(t *testing.T) {
+			audio := assets["asset:original-audio"]
+			audio.DurationSeconds = tc.seconds
+			assets["asset:original-audio"] = audio
+			params := map[string]any{"prompt": "Use the original recording without trimming", "mode": tc.mode, "audios": []string{"asset:original-audio"}}
+			if tc.visual == "images" {
+				params["images"] = []string{"asset:original-portrait"}
+			} else {
+				params["videos"] = []string{"asset:original-video"}
+			}
+			if tc.id == "ycapi-seedance-2-5" {
+				params["quality"] = "标准"
+				params["duration"] = "30"
+			}
+			before, marshalErr := common.Marshal(params)
+			require.NoError(t, marshalErr)
+			normalized, err := ValidateMediaContractParams(tc.id, params, assets)
+			after, marshalErr := common.Marshal(params)
+			require.NoError(t, marshalErr)
+			require.Equal(t, string(before), string(after), "limits must not rewrite selected specs or trim materials")
+			if !tc.good {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, params["audios"], normalized["audios"])
+			if tc.id == "ycapi-seedance-2-5" {
+				require.Equal(t, "30", normalized["duration"])
+				require.Equal(t, "标准", normalized["quality"])
+			}
+		})
+	}
+}

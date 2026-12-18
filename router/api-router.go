@@ -288,6 +288,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/phone_login_grants", middleware.DisableCache(), controller.ListPhoneLoginGrants)
 			optionRoute.POST("/phone_login_grants", middleware.SessionCookieOriginGuard(), middleware.UserCriticalRateLimit("phone-grants"), controller.ManagePhoneLoginGrant)
 			optionRoute.GET("/model_catalog", controller.GetModelConfiguration)
+			optionRoute.GET("/model_catalog/parameter_review", controller.GetModelParameterReview)
 			optionRoute.PUT("/model_catalog/draft", middleware.SessionCookieOriginGuard(), controller.SaveModelConfigurationDraft)
 			optionRoute.POST("/model_catalog/publish", middleware.SessionCookieOriginGuard(), controller.PublishModelConfiguration)
 			optionRoute.GET("/model_capacity", controller.GetModelCapacity)

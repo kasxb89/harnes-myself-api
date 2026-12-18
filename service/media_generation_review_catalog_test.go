@@ -1752,3 +1752,55 @@ func TestNativeOnlyCaptureRequiresVerifiedQuoteEvenAfterPreparation(t *testing.T
 	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/media-v2/quotes", nil))
 	assert.NotNil(t, CaptureMediaGenerationConfiguration(c, name), "a legacy handler cannot call the native preparation escape hatch")
 }
+
+func TestMediaGenerationExactPublishedContractFlowsThroughParameterPreparation(t *testing.T) {
+	previous, err := ycapi.PreviousMediaContracts()
+	require.NoError(t, err)
+	var old ycapi.MediaContract
+	for _, contract := range previous {
+		if contract.ID == "ycapi-gemini-3.1-flash-image" {
+			old = contract
+		}
+	}
+	require.NotEmpty(t, old.ID)
+	current, ok := ycapi.LookupMediaContract(old.ID)
+	require.True(t, ok)
+	makeDefinition := func(contract ycapi.MediaContract) model.ModelConfiguration {
+		return model.ModelConfiguration{ModelName: contract.ID, Kind: contract.Kind, Enabled: true,
+			MediaExecution: &model.ModelMediaExecutionConfiguration{SchemaVersion: 1, ParameterPolicy: "reviewed_contract", LaneID: contract.NativeID + "@synthetic:only",
+				QualificationSHA256: strings.Repeat("a", 64), ContractSHA256: mediaGenerationContractSHA(contract), CheckedAt: "2026-12-18", Intents: ycapi.MediaContractIntents(contract)}}
+	}
+	for _, tc := range []struct {
+		contract ycapi.MediaContract
+		size     string
+	}{{old, "1K"}, {current, "2K"}} {
+		def := makeDefinition(tc.contract)
+		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(def))
+		record := model.PublishedModelConfiguration{Definition: def}
+		resolved, err := validateMediaGenerationRecord(def.ModelName, record, true)
+		require.NoError(t, err)
+		assert.Equal(t, def.MediaExecution.ContractSHA256, mediaGenerationContractSHA(resolved))
+		schema, err := mediaGenerationConfiguredSchema(resolved, nil)
+		require.NoError(t, err)
+		assert.Equal(t, tc.size, schema["properties"].(map[string]any)["size"].(map[string]any)["default"])
+		input := map[string]any{"mode": "text-to-image", "prompt": "Synthetic rolling-parameter check"}
+		before := MediaGenerationDigest(input)
+		params, _, err := prepareMediaNativeParameters(context.Background(), nil, MediaNativeRoute{}, old.ID, input, def, nil, ycapi.MediaIntentText, "", false)
+		require.NoError(t, err)
+		assert.Equal(t, tc.size, params["size"])
+		assert.Equal(t, before, MediaGenerationDigest(input))
+		// Material byte admission uses the captured object, not the current ID
+		// lookup; explicit mismatched/unknown contracts have no fallback.
+		_, ok := mediaGenerationAssetContract(old.ID, []ycapi.MediaContract{tc.contract})
+		assert.True(t, ok)
+		modified := tc.contract
+		modified.Name += " unregistered"
+		_, ok = mediaGenerationAssetContract(old.ID, []ycapi.MediaContract{modified})
+		assert.False(t, ok)
+	}
+	def := makeDefinition(old)
+	def.MediaExecution.ContractSHA256 = strings.Repeat("0", 64)
+	assert.Error(t, model.ValidateModelMediaExecutionConfiguration(def))
+	_, err = validateMediaGenerationRecord(old.ID, model.PublishedModelConfiguration{Definition: def}, true)
+	assert.Error(t, err)
+}

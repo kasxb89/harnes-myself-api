@@ -39,6 +39,7 @@ import {
   saveUnifiedModelDraft,
   type UnifiedModelDefinition,
 } from '../unified-api'
+import { ParameterSyncDialog } from './parameter-sync-dialog'
 import { UnifiedModelForm } from './unified-model-form'
 
 export function UnifiedModelSection(props: {
@@ -129,6 +130,9 @@ export function UnifiedModelSection(props: {
           'Manage model availability, user prices, procurement costs and generation limits together. Publish only after reviewing the saved draft.'
         )}
       </p>
+      <ParameterSyncDialog
+        disabled={dirty || save.isPending || publication.isPending}
+      />
       <div className='space-y-2'>
         <Label htmlFor='unified-model-picker'>
           {t('All configured models')}

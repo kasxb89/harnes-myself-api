@@ -56,7 +56,7 @@ func MediaContractMaterialConditions(contract MediaContract) *MediaMaterialCondi
 	if rule.ID != "" {
 		rules = append([]MediaMaterialRule{rule}, rules...)
 	}
-	if contract.NativeID == "wan-3-0-special" {
+	if !contract.previousRules && contract.NativeID == "wan-3-0-special" {
 		// The new economy option explicitly excludes video and audio sources.
 		// Keep the selected resolution and originals; do not auto-upgrade it.
 		for _, name := range []string{"videos", "audios"} {

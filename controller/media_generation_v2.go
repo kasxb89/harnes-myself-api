@@ -171,7 +171,7 @@ func UploadMediaGenerationAsset(c *gin.Context) {
 		return
 	}
 	defer file.Close()
-	asset, err := service.StoreMediaGenerationAsset(c.Request.Context(), model.DB, a, name, clientID, file)
+	asset, err := service.StorePublishedMediaGenerationAsset(c, model.DB, a, name, clientID, file)
 	if err != nil {
 		mediaV2Error(c, err)
 		return
@@ -310,7 +310,7 @@ func selectMediaV2Channel(c *gin.Context, name string, quote *model.MediaGenerat
 		common.SetContextKey(c, constant.ContextKeyChannelKey, matched)
 	}
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, name) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, name) {
 		return errors.New("model_not_available")
 	}
 	c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Plugin: plugin, Generation: jsplugin.DefaultRegistry.Generation()})

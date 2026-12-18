@@ -81,7 +81,7 @@ func mediaNativeJSON(ctx context.Context, route MediaNativeRoute, path string, b
 	return out, nil
 }
 
-func resolveMediaNativeAsset(ctx context.Context, db *gorm.DB, route MediaNativeRoute, a model.MediaGenerationAsset) (string, error) {
+func resolveMediaNativeAsset(ctx context.Context, db *gorm.DB, route MediaNativeRoute, a model.MediaGenerationAsset, contracts ...ycapi.MediaContract) (string, error) {
 	digest := common.GenerateHMAC("media-v2-upload:" + a.ID + ":" + route.CredentialDigest + ":" + route.ConfigHash)
 	var old model.MediaGenerationUpload
 	if err := db.WithContext(ctx).Where("id = ?", digest).Take(&old).Error; err == nil {
@@ -112,7 +112,7 @@ func resolveMediaNativeAsset(ctx context.Context, db *gorm.DB, route MediaNative
 	if err != nil {
 		return "", err
 	}
-	file, err := openMediaNativeAsset(ctx, path, a)
+	file, err := openMediaNativeAsset(ctx, path, a, contracts...)
 	if err != nil {
 		return "", err
 	}
@@ -203,8 +203,8 @@ func resolveMediaNativeAsset(ctx context.Context, db *gorm.DB, route MediaNative
 	state = "ready"
 	return native.URL, nil
 }
-func openMediaNativeAsset(ctx context.Context, path string, a model.MediaGenerationAsset) (*os.File, error) {
-	limit, err := mediaGenerationAssetLimit(a.Model, a.Kind, a.MIMEType)
+func openMediaNativeAsset(ctx context.Context, path string, a model.MediaGenerationAsset, contracts ...ycapi.MediaContract) (*os.File, error) {
+	limit, err := mediaGenerationAssetLimit(a.Model, a.Kind, a.MIMEType, contracts...)
 	if err != nil {
 		return nil, err
 	}
@@ -286,6 +286,9 @@ func mediaNativeAssetIdentity(raw, mimeType string) (filename, digest string, va
 
 func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaNativeRoute, modelID string, parameters map[string]any, definition model.ModelConfiguration, bindings map[string][]model.MediaGenerationAsset, intent ycapi.MediaRuntimeIntent, expression string, batchClient bool) (map[string]any, map[string]ycapi.MediaAssetMetadata, error) {
 	contract, ok := ycapi.LookupMediaContract(modelID)
+	if definition.MediaExecution != nil {
+		contract, ok = model.ModelMediaExecutionContract(definition)
+	}
 	if !ok {
 		return nil, nil, errors.New("model_not_available")
 	}
@@ -347,7 +350,7 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 		}
 		normalized[field] = refs
 	}
-	validated, err := ycapi.ValidateMediaContractParams(modelID, normalized, metadata)
+	validated, err := ycapi.ValidateMediaContractParamsFor(contract, normalized, metadata)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -360,14 +363,14 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 	if count, _ := validated["count"].(float64); (contract.Kind == "video" || mediaGenerationWholeOrderBatch(definition)) && count > 1 && !batchClient {
 		return nil, nil, ErrMediaBatchClientUnsupported
 	}
-	if _, err = ycapi.BuildMediaRuntimeRequest(modelID, validated, "local-validation-only", "local-validation-only", intent, maximum); err != nil {
+	if _, err = ycapi.BuildMediaRuntimeRequestFor(contract, validated, "local-validation-only", "local-validation-only", intent, maximum); err != nil {
 		return nil, nil, err
 	}
 	actualMetadata := map[string]ycapi.MediaAssetMetadata{}
 	for field, assets := range bindings {
 		refs := []string{}
 		for _, asset := range assets {
-			ref, err := resolveMediaNativeAsset(ctx, db, route, asset)
+			ref, err := resolveMediaNativeAsset(ctx, db, route, asset, contract)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -388,15 +391,15 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 // VerifyMediaNativeDryRun checks the supplier's free compiled request for the
 // exact pinned route. Reference preprocessing is explicitly NOT qualified by
 // dry-run; actual paid qualification remains a separate bounded step.
-func VerifyMediaNativeDryRun(ctx context.Context, route MediaNativeRoute, native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata) (string, error) {
+func VerifyMediaNativeDryRun(ctx context.Context, route MediaNativeRoute, native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, contracts ...ycapi.MediaContract) (string, error) {
 	result, err := mediaNativeJSON(ctx, route, "/api/v1/model-runtime/dry-run", native)
 	if err != nil {
 		return "", err
 	}
-	return verifyMediaNativeDryRunResult(native, metadata, result)
+	return verifyMediaNativeDryRunResult(native, metadata, result, contracts...)
 }
 
-func verifyMediaNativeDryRunResult(native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, result map[string]any) (string, error) {
+func verifyMediaNativeDryRunResult(native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, result map[string]any, contracts ...ycapi.MediaContract) (string, error) {
 	called, known := result["would_call_vendor"].(bool)
 	if !known || called || result["object"] != "model_runtime.dry_run" || result["pinned_lane"] != native.LaneID || result["modality"] != native.Modality {
 		return "", errors.New("native dry-run unavailable")
@@ -415,7 +418,7 @@ func verifyMediaNativeDryRunResult(native ycapi.MediaRuntimeRequest, metadata ma
 			return "", errors.New("native request invalid")
 		}
 		if mediaType == "multipart/form-data" {
-			return verifyMediaNativeImageMultipart(native, metadata, result, wire, params)
+			return verifyMediaNativeImageMultipart(native, metadata, result, wire, params, contracts...)
 		}
 		if mediaType != "application/json" {
 			return "", errors.New("native request format unavailable")
@@ -436,7 +439,7 @@ func verifyMediaNativeDryRunResult(native ycapi.MediaRuntimeRequest, metadata ma
 		return "", err
 	}
 	counts := map[string]int{}
-	fields, ok := ycapi.LookupMediaContract("ycapi-" + native.ModelID)
+	fields, ok := mediaGenerationAssetContract("ycapi-"+native.ModelID, contracts)
 	if !ok {
 		return "", errors.New("native contract unavailable")
 	}
@@ -473,7 +476,7 @@ func verifyMediaNativeDryRunResult(native ycapi.MediaRuntimeRequest, metadata ma
 // The free runtime returns a UTF-8 multipart preview, not the original file
 // bytes. Verify its complete source-part structure without claiming a file
 // digest or proving the reference preparation skipped by this free endpoint.
-func verifyMediaNativeImageMultipart(native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, result, wire map[string]any, contentParams map[string]string) (string, error) {
+func verifyMediaNativeImageMultipart(native ycapi.MediaRuntimeRequest, metadata map[string]ycapi.MediaAssetMetadata, result, wire map[string]any, contentParams map[string]string, contracts ...ycapi.MediaContract) (string, error) {
 	invalid := errors.New("native reference mapping changed")
 	body, ok := wire["body"].(string)
 	boundary := contentParams["boundary"]
@@ -487,7 +490,7 @@ func verifyMediaNativeImageMultipart(native ycapi.MediaRuntimeRequest, metadata 
 	if !ok || reference["sent_by_caller"] != true || reference["present_in_vendor_body"] != true || result["reference_prep_skipped"] != true {
 		return "", invalid
 	}
-	contract, ok := ycapi.LookupMediaContract("ycapi-" + native.ModelID)
+	contract, ok := mediaGenerationAssetContract("ycapi-"+native.ModelID, contracts)
 	if !ok || contract.Kind != "image" {
 		return "", invalid
 	}

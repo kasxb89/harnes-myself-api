@@ -24,7 +24,7 @@ const (
 func MediaContractIntents(contract MediaContract) []string {
 	allowed := map[string]bool{}
 	for _, raw := range contract.Parameters["mode"].Enum {
-		if !mediaOptionAvailable(contract.Parameters["mode"], raw) {
+		if !contract.previousRules && !mediaOptionAvailable(contract.Parameters["mode"], raw) {
 			continue
 		}
 		mode := mediaString(raw)
@@ -212,10 +212,20 @@ func ValidateMediaRuntimeQuantity(contract MediaContract, params map[string]any,
 // native shapes; it cannot replace source-byte/duration verification. It keeps
 // every reference in submitted order and never invents or rewrites mode/frames.
 func BuildMediaRuntimeRequest(modelID string, normalizedParams map[string]any, laneID, publicTaskID string, intent MediaRuntimeIntent, qualifiedMaximum ...int) (MediaRuntimeRequest, error) {
-	invalid := MediaRuntimeRequest{}
 	contract, ok := LookupMediaContract(modelID)
 	if !ok {
-		return invalid, mediaInvalid("model", "model is not in the supplier contract")
+		return MediaRuntimeRequest{}, mediaInvalid("model", "model is not in the supplier contract")
+	}
+	return BuildMediaRuntimeRequestFor(contract, normalizedParams, laneID, publicTaskID, intent, qualifiedMaximum...)
+}
+
+// BuildMediaRuntimeRequestFor never resolves a captured contract by ID alone.
+// Its public supplier envelope remains byte-compatible with the original ABI.
+func BuildMediaRuntimeRequestFor(contract MediaContract, normalizedParams map[string]any, laneID, publicTaskID string, intent MediaRuntimeIntent, qualifiedMaximum ...int) (MediaRuntimeRequest, error) {
+	invalid := MediaRuntimeRequest{}
+	contract, ok := ResolveMediaContract(contract.ID, MediaContractSHA256(contract))
+	if !ok || !contract.Available {
+		return invalid, mediaInvalid("model", "model is not in the available supplier contract")
 	}
 	if strings.TrimSpace(laneID) == "" || laneID != strings.TrimSpace(laneID) || strings.ContainsFunc(laneID, unicode.IsControl) {
 		return invalid, mediaInvalid("lane_id", "an exact server-selected lane is required")
@@ -227,7 +237,7 @@ func BuildMediaRuntimeRequest(modelID string, normalizedParams map[string]any, l
 	if !slices.Contains([]MediaRuntimeIntent{MediaIntentText, MediaIntentReference, MediaIntentFrames, MediaIntentTransform}, intent) {
 		return invalid, mediaInvalid("intent", "intent must be text, reference, frames, or transform")
 	}
-	params, err := validateMediaContractParams(modelID, normalizedParams, nil, false)
+	params, err := validateMediaContract(contract, normalizedParams, nil, false)
 	if err != nil {
 		return invalid, err
 	}

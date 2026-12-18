@@ -276,12 +276,21 @@ type ModelMediaRetailPolicyRule struct {
 	SourceURL           string `json:"source_url"`
 }
 
+// ModelMediaExecutionContract resolves only an exact published/configured
+// protocol binding. Unknown or empty hashes never acquire the latest contract.
+func ModelMediaExecutionContract(def ModelConfiguration) (ycapi.MediaContract, bool) {
+	if def.MediaExecution == nil {
+		return ycapi.MediaContract{}, false
+	}
+	return ycapi.ResolveMediaContract(def.ModelName, def.MediaExecution.ContractSHA256)
+}
+
 func ValidateModelMediaExecutionConfiguration(def ModelConfiguration) error {
 	v := def.MediaExecution
 	if v == nil {
 		return nil
 	}
-	contract, ok := ycapi.LookupMediaContract(def.ModelName)
+	contract, ok := ModelMediaExecutionContract(def)
 	if !ok || contract.Kind != def.Kind || v.SchemaVersion != 1 || v.LaneID == "" && v.LanePolicy != "reviewed_model_scheduler" || len(v.LaneID) > 512 || strings.TrimSpace(v.LaneID) != v.LaneID || strings.ContainsFunc(v.LaneID, unicode.IsControl) || !mediaGenerationQuoteDigest.MatchString(v.QualificationSHA256) || !mediaGenerationQuoteDigest.MatchString(v.ContractSHA256) || len(v.Intents) == 0 || len(v.Intents) > 4 || len(v.CheckedAt) < 10 || len(v.CheckedAt) > 40 {
 		return errors.New("完整填写已核实的多模态执行渠道和能力证据")
 	}
