@@ -376,6 +376,12 @@ func prepareMediaNativeParameters(ctx context.Context, db *gorm.DB, route MediaN
 		}
 		validated[field] = refs
 	}
+	// Asset identifiers are checked before upload and native URL syntax only
+	// after replacement by the verified upload receipt. Never reinterpret a
+	// client-supplied URL as an owned source asset to satisfy a format flag.
+	if err := ycapi.ValidateMediaContractNativeURLs(contract, validated); err != nil {
+		return nil, nil, err
+	}
 	return validated, actualMetadata, nil
 }
 

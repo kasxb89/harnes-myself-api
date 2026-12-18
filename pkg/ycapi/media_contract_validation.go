@@ -2,9 +2,11 @@ package ycapi
 
 import (
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -39,6 +41,10 @@ func validateMediaContractParams(id string, params map[string]any, assets map[st
 	if !ok || !contract.Available {
 		return nil, mediaInvalid("model", "model is not in the available supplier contract")
 	}
+	return validateMediaContract(contract, params, assets, verifyAssets)
+}
+
+func validateMediaContract(contract MediaContract, params map[string]any, assets map[string]MediaAssetMetadata, verifyAssets bool) (map[string]any, error) {
 	encoded, err := common.Marshal(params)
 	if err != nil {
 		return nil, mediaInvalid("params", "parameters must be finite JSON values")
@@ -46,6 +52,11 @@ func validateMediaContractParams(id string, params map[string]any, assets map[st
 	var out map[string]any
 	if common.Unmarshal(encoded, &out) != nil || out == nil {
 		return nil, mediaInvalid("params", "an object is required")
+	}
+	for name, reason := range MediaTransportUnsupportedFields(contract) {
+		if _, present := out[name]; present {
+			return nil, mediaInvalid(name, reason)
+		}
 	}
 	for name := range out {
 		if _, known := contract.Parameters[name]; !known && !(name == "prompt" && mediaAllowsGenericPrompt(contract)) {
@@ -224,6 +235,64 @@ func validateMediaValue(name string, field MediaParameter, value any, quality st
 		duration, err := strconv.ParseFloat(mediaString(value), 64)
 		if err != nil || !mediaFinite(duration) || duration <= 0 || duration > common.MaxTaskDurationSeconds {
 			return mediaInvalid(name, "duration exceeds the gateway limit")
+		}
+	}
+	if field.ValueFormat != "" {
+		if field.ValueFormat != "http_url" {
+			return mediaInvalid(name, "value format is unavailable")
+		}
+		if err := validateMediaHTTPURL(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateMediaContractNativeURLs checks declared URL formats only after owned
+// source asset IDs have been resolved to native URLs. It performs no network
+// reads and does not establish public reachability or permission to fetch.
+func ValidateMediaContractNativeURLs(contract MediaContract, params map[string]any) error {
+	for name, field := range contract.Parameters {
+		value, present := params[name]
+		if !present || field.ValueFormat == "" {
+			continue
+		}
+		if field.ValueFormat != "http_url" {
+			return mediaInvalid(name, "value format is unavailable")
+		}
+		if mediaParameterIsAsset(contract, name, field) {
+			refs, err := mediaReferences(name, value)
+			if err != nil {
+				return err
+			}
+			for _, ref := range refs {
+				if err := validateMediaHTTPURL(name, ref); err != nil {
+					return err
+				}
+			}
+		} else if err := validateMediaHTTPURL(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMediaHTTPURL(name string, value any) error {
+	text, ok := value.(string)
+	if !ok || text == "" || !utf8.ValidString(text) || strings.ContainsFunc(text, func(ch rune) bool {
+		return unicode.IsSpace(ch) || unicode.IsControl(ch)
+	}) {
+		return mediaInvalid(name, "an absolute HTTP or HTTPS URL without credentials is required")
+	}
+	parsed, err := url.Parse(text)
+	if err != nil || parsed.Opaque != "" || parsed.User != nil || parsed.Hostname() == "" || strings.HasSuffix(parsed.Host, ":") ||
+		!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return mediaInvalid(name, "an absolute HTTP or HTTPS URL without credentials is required")
+	}
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return mediaInvalid(name, "an absolute HTTP or HTTPS URL without credentials is required")
 		}
 	}
 	return nil

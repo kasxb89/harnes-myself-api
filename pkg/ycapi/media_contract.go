@@ -54,18 +54,20 @@ type MediaParameter struct {
 	RequiresMedia       []string
 	RequiresVisual      bool
 	CombinedDuration    bool
+	ValueFormat         string
 	Native              map[string]any
 }
 
 // MediaParameterOption binds one literal enum option to its declared inputs.
 type MediaParameterOption struct {
-	Value          any              `json:"value"`
-	Available      *bool            `json:"available"`
-	AvailableWhen  map[string][]any `json:"available_when"`
-	RefMin         *int             `json:"ref_min"`
-	RefMax         *int             `json:"ref_max"`
-	RefMinVideos   *int             `json:"ref_min_videos"`
-	PromptOptional bool             `json:"prompt_optional"`
+	Value          any                       `json:"value"`
+	Available      *bool                     `json:"available"`
+	AvailableWhen  map[string][]any          `json:"available_when"`
+	RefMin         *int                      `json:"ref_min"`
+	RefMax         *int                      `json:"ref_max"`
+	RefMinVideos   *int                      `json:"ref_min_videos"`
+	PromptOptional bool                      `json:"prompt_optional"`
+	ImagesWhen     map[string]map[string]any `json:"images_when,omitempty"`
 }
 
 // UnmarshalJSON keeps the source schema losslessly alongside typed constraints.
@@ -93,6 +95,7 @@ func (p *MediaParameter) UnmarshalJSON(data []byte) error {
 		RequiresMedia       []string               `json:"requires_media"`
 		RequiresVisual      bool                   `json:"requires_visual_reference"`
 		CombinedDuration    bool                   `json:"combined_duration_budget"`
+		ValueFormat         string                 `json:"value_format"`
 	}
 	if err := common.Unmarshal(data, &fields); err != nil {
 		return err
@@ -104,7 +107,7 @@ func (p *MediaParameter) UnmarshalJSON(data []byte) error {
 		MaxItemsByMode: fields.MaxItemsByMode, MaxItemsByQuality: fields.MaxItemsByQuality,
 		EnumValuesByQuality: fields.EnumValuesByQuality, ExclusiveOptions: fields.ExclusiveOptions,
 		ExclusiveWithByMode: fields.ExclusiveWithByMode, RequiresMedia: fields.RequiresMedia,
-		RequiresVisual: fields.RequiresVisual, CombinedDuration: fields.CombinedDuration, Native: native}
+		RequiresVisual: fields.RequiresVisual, CombinedDuration: fields.CombinedDuration, ValueFormat: fields.ValueFormat, Native: native}
 	return nil
 }
 
@@ -126,11 +129,11 @@ type mediaContractSource struct {
 	CheckedAt string `json:"checked_at"`
 }
 
-// Binds this four-model refresh to SHA256(previous snapshot || fresh image
+// Binds this parameter refresh to SHA256(previous snapshot || fresh image
 // response || fresh video response), preserving original bytes in that order.
-// The other 71 declarations and the original six source records are unchanged.
+// Original source records and model identities remain independently retained.
 // This is source evidence, not account availability or paid qualification.
-const reviewedMediaContractSourceSHA256 = "2fd32201ab072ec6f9dd6b5d599a1b82bce03bdb354243f6e4681c1de2a0421a"
+const reviewedMediaContractSourceSHA256 = "af0ca534302a9a12ad541562f3080407382ac7bdaa374af437c2263f38f852c2"
 
 var mediaContracts, mediaContractError = loadMediaContracts()
 
@@ -139,7 +142,7 @@ func loadMediaContracts() (mediaContractSnapshot, error) {
 	if err := common.Unmarshal(mediaContractData, &snapshot); err != nil {
 		return snapshot, err
 	}
-	if snapshot.SchemaVersion != 1 || snapshot.CheckedAt == "" || snapshot.SourceSHA256 != reviewedMediaContractSourceSHA256 || len(snapshot.Sources) != 8 || len(snapshot.Models) != 75 {
+	if snapshot.SchemaVersion != 1 || snapshot.CheckedAt == "" || snapshot.SourceSHA256 != reviewedMediaContractSourceSHA256 || len(snapshot.Sources) != 10 || len(snapshot.Models) != 75 {
 		return snapshot, errors.New("invalid YCAPI media contract snapshot")
 	}
 	for _, source := range snapshot.Sources {
@@ -155,7 +158,7 @@ func loadMediaContracts() (mediaContractSnapshot, error) {
 		}
 		seen[contract.ID], kinds[contract.Kind] = true, kinds[contract.Kind]+1
 		for _, field := range contract.Parameters {
-			if !slices.Contains([]string{"enum", "multi_enum", "int", "bool", "string", "upload"}, field.Type) {
+			if !slices.Contains([]string{"enum", "multi_enum", "int", "bool", "string", "upload", "element_list"}, field.Type) {
 				return snapshot, errors.New("unsupported YCAPI media contract field type")
 			}
 		}
@@ -211,12 +214,18 @@ func MediaContractSchema(id string) (map[string]any, bool) {
 		return nil, false
 	}
 	properties := map[string]any{}
+	unavailable := map[string]any{}
+	unsupported := MediaTransportUnsupportedFields(contract)
 	assets, err := AssetFields(contract)
 	if err != nil {
 		return nil, false
 	}
 	var required []string
 	for name, field := range contract.Parameters {
+		if reason, blocked := unsupported[name]; blocked {
+			unavailable[name] = map[string]any{"reason": reason, "native_contract": field.Native}
+			continue
+		}
 		projected := map[string]any{"x-ycapi-contract": field.Native}
 		switch field.Type {
 		case "int":
@@ -274,8 +283,25 @@ func MediaContractSchema(id string) (map[string]any, bool) {
 		}
 	}
 	slices.Sort(required)
-	return map[string]any{"type": "object", "additionalProperties": false, "properties": properties,
-		"required": required, "x-model-kind": contract.Kind, "x-media-assets": assets}, true
+	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": properties,
+		"required": required, "x-model-kind": contract.Kind, "x-media-assets": assets}
+	if len(unavailable) > 0 {
+		schema["x-media-unavailable-fields"] = unavailable
+	}
+	if contract.MaxPromptChars > 0 || contract.MaxPromptBytes > 0 {
+		// JSON Schema's character limit and an older HTML/JS UTF-16 counter
+		// are not interchangeable. Publish both exact native units without
+		// changing or truncating the caller's Unicode prompt.
+		limits := map[string]any{}
+		if contract.MaxPromptChars > 0 {
+			limits["max_unicode_characters"] = contract.MaxPromptChars
+		}
+		if contract.MaxPromptBytes > 0 {
+			limits["max_utf8_bytes"] = contract.MaxPromptBytes
+		}
+		schema["x-ycapi-prompt-limits"] = limits
+	}
+	return schema, true
 }
 
 func mediaAllowsGenericPrompt(contract MediaContract) bool {

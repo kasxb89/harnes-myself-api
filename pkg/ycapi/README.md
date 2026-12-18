@@ -30,7 +30,7 @@ go test ./model -run 'Ycapi' -count=1
 
 ## 当前媒体合同与 V2 请求构造
 
-`media-contracts.json` 单独保留 2026-11-23 审查的 31 款图片和 42 款视频逻辑合同，不替换旧 58 条采购目录。`MediaContracts`、`LookupMediaContract` 返回独立副本；`Available` 只表示供应商目录声明，不代表生产路由授权、报价可用或生成资格。
+`media-contracts.json` 保留 31 款图片和 44 款视频逻辑合同，不替换旧采购目录。2026-12-18 的无凭据公开读取刷新了仍可精确匹配的74份合同；没有出现在该次公开目录的 Omni Flash1.1 保留原声明和身份，没有据此推断路由已失效。新增7个上游项目只列入身份对账，不自动加入产品或补价格。来源与缺项见 `testdata/media-contract-refresh-20261218.json`。`MediaContracts`、`LookupMediaContract` 返回独立副本；`Available` 只表示供应商目录声明，不代表生产路由授权、报价可用或生成资格。
 
 `ValidateMediaContractParams(modelID, params, assets)` 是报价与提交共用的逻辑校验入口。`params` 使用供应商原字段，素材统一规范化为 `[]string`；`assets` 按精确素材引用索引，由可信上传或媒体探测层提供类型、字节数、尺寸、时长、帧率及格式。不得拿请求自报的 metadata 或 URL 扩展名充当实际探测。素材超限直接拒绝，不截断、不忽略，也不把图生请求降为文生。适用的默认值会补入返回副本；原生 mode、枚举大小写、素材顺序和源约束均保持。
 
@@ -47,3 +47,13 @@ V2 原生统一入口与轮询路径来自保留的官方 OpenAPI：提交 `POST
 媒体 usageSchema 保留旧 `spec` 并增加 `media-v2`，按类型使用 `image_count` 或 `seconds`，另有 `input_image_count/input_video_seconds/input_audio_seconds`、`intent` 和 `resolution/quality/mode/aspect_ratio`。四个规格字段从原合同及旧 offer 的字符串枚举提取，并包含空串代表不适用。素材数量与时长来自可信探测，不能由客户端报价格事实。V2 原样使用 Host 已选的旧 offer 或新 `media-v2`，不走旧 offer 自动选择；报价与提交继续使用同一份已配置计费表达式。
 
 V2 只恢复原 native task ID，保留独立状态标记，并通过 `/v1/tasks/{task_id}` 继续读取。`data[]` 优先作为完整有序产物列表，最多 64 项；图片、视频、音频和普通文件均保留，SVG 作为 `file`。单产物沿用原键，多产物键的数字后缀保留全局顺序。渲染使用 Host 生成的产物内容 URL；读取远端产物不携带供应商凭据。任务用时不能充作输出视频时长，返回原生 usage 也不会覆盖 Host 冻结的 V2 事实。
+
+## 参数同步与已安装客户端
+
+2026-12-18合同包含515个原生字段。`options.images_when` 编译为现有素材条件 v1；Seedance Flash与样片的冲突使用现有参数条件 v2；WAN3特价480p不允许音频/视频参考。所有规则同时在免费报价前执行，不换清晰度、不缩短输出、不删除素材。`value_format=http_url` 的素材角色先验证原资产身份，再在可信上传回执替换成原生URL后检查格式。
+
+`element_list` 主体分组、参考文档和网页引用尚缺当前上传/客户端的完整绑定。原合同仍保留，但不作为普通字符串或可执行上传控件发布；`x-media-unavailable-fields` 说明原因，显式提交这些字段会在网络及计费前拒绝，不影响该模型的原图片/视频/音频角色。不能仅复制公开JSON就宣称这些新素材工作流可用。提示词的Unicode字符和UTF-8字节上限分别保留在 `x-ycapi-prompt-limits`，不把旧JS的UTF-16长度当原生字符数。
+
+音频总长必须按具体型号检查：Seedance2.5官方直连允许合计30秒，两个2.5特价合同仅15秒；H3对口型仅15秒；可灵数字人按2–300秒音频生成，可灵对口型需原人物视频及2–60秒音频。音色参考、背景音乐参考与逐字对口型不能混称。正常形象授权仍由上游要求，不由参数同步绕过。
+
+更换合同不自动改已发布模型的执行、批量或价格证据绑定。`service.ReviewModelParameterSync` 只生成本地审阅计划，保留价格/成本/路由、旧资格与报价原文，明确列出新绑定审查和失效选项；输出不可执行。新参数必须完成正常配置审查与发布才会在线生效。原UUID、受理回执和冻结资金优先读取，禁止为同步参数重建旧任务。

@@ -84,12 +84,37 @@ type MediaAssetField struct {
 	Ordered   bool     `json:"ordered"`
 }
 
+// MediaTransportUnsupportedFields preserves new supplier declarations without
+// presenting a control that the installed transport cannot submit faithfully.
+// These fields require a grouped-element/document upload contract; treating
+// either as plain URLs would bypass the owned-asset and measured-byte binding.
+// Only the known pending roles are excluded. Other unknown roles still fail
+// closed in AssetFields, rather than being silently discarded.
+func MediaTransportUnsupportedFields(contract MediaContract) map[string]string {
+	fields := map[string]string{}
+	for name, parameter := range contract.Parameters {
+		switch {
+		case parameter.Type == "element_list":
+			fields[name] = "grouped element assets require an integrated element upload contract"
+		case name == "reference_documents" && parameter.Type == "upload":
+			fields[name] = "reference documents require an integrated document upload and page-limit verifier"
+		case name == "reference_link" && parameter.Type == "string":
+			fields[name] = "web references require an integrated public-source reference binding"
+		}
+	}
+	return fields
+}
+
 // AssetFields returns reviewed native asset roles without inferring a kind
 // from a URL, a file extension, or a maximum item count of one. Mode-specific
 // limits remain in the original parameter contract and shared validator.
 func AssetFields(contract MediaContract) ([]MediaAssetField, error) {
 	fields := []MediaAssetField{}
+	unsupported := MediaTransportUnsupportedFields(contract)
 	for name, parameter := range contract.Parameters {
+		if _, pending := unsupported[name]; pending {
+			continue
+		}
 		if !mediaParameterIsAsset(contract, name, parameter) {
 			continue
 		}

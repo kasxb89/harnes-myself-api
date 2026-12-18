@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "scope": "existing_model_parameter_metadata_refresh",
+  "base_commit": "df73a60b685e1af6d708a7a51cb0738028a7acec",
+  "base_contract_snapshot_sha256": "633bac909b42c049a52a1802caba1d6736812fc8d16dda1c10f575ab7941de47",
+  "source_binding_method": "SHA256(previous media-contracts.json bytes || fresh image response bytes || fresh video response bytes)",
+  "source_sha256": "af0ca534302a9a12ad541562f3080407382ac7bdaa374af437c2263f38f852c2",
+  "snapshot_sha256": "7d64b7e37d7eb0469bd51cd252cbceaba104e645c06b65a573728b89a871e66f",
+  "checked_at": "2026-12-18T03:13:49.446217+00:00",
+  "public_capture_model_counts": {
+    "image": 33,
+    "video": 48
+  },
+  "contract_model_counts": {
+    "image": 31,
+    "video": 44
+  },
+  "contract_parameter_field_count": 515,
+  "contract_parameter_types": {
+    "bool": 14,
+    "element_list": 1,
+    "enum": 289,
+    "int": 90,
+    "multi_enum": 3,
+    "string": 6,
+    "upload": 112
+  },
+  "refreshed_model_count": 74,
+  "refreshed_model_ids": [
+    "ycapi-doubao-seedream-5-5",
+    "ycapi-doubao-seedream-5-0-pro",
+    "ycapi-doubao-seedream-5-0",
+    "ycapi-doubao-seedream-4-5",
+    "ycapi-gpt-image-2.6-sunburst",
+    "ycapi-gpt-image-2.6-flare",
+    "ycapi-gpt-image-2.5-sunburst",
+    "ycapi-gpt-image-2.5-flare",
+    "ycapi-gpt-image-2",
+    "ycapi-gpt-image-2-official",
+    "ycapi-gpt-image-2-c",
+    "ycapi-gpt-image-1.5-all",
+    "ycapi-mj_imagine",
+    "ycapi-gemini-nano-banana-2.1-image",
+    "ycapi-gemini-3.1-flash-image",
+    "ycapi-gemini-3-pro-image",
+    "ycapi-gemini-3.1-flash-lite-image",
+    "ycapi-minimax-h3-image",
+    "ycapi-kling-image-o3",
+    "ycapi-qwen-image-3.0",
+    "ycapi-wan2.7-image",
+    "ycapi-muse-image",
+    "ycapi-grok-imagine-image-2.0",
+    "ycapi-grok-imagine-image",
+    "ycapi-flux-3",
+    "ycapi-flux-2",
+    "ycapi-flux-kontext",
+    "ycapi-qwen-image-2.0",
+    "ycapi-aliyun-image-superres",
+    "ycapi-face-repaint",
+    "ycapi-kling-image-4.0",
+    "ycapi-seedance-2-5-special",
+    "ycapi-seedance-2-5-promo",
+    "ycapi-seedance-2-5",
+    "ycapi-seedance-2-0-official",
+    "ycapi-seedance-2-0-special",
+    "ycapi-seedance-2-0-manju-special",
+    "ycapi-seedance-2-0-promo",
+    "ycapi-magi-2",
+    "ycapi-magi-2-special",
+    "ycapi-muse-video",
+    "ycapi-kling-v4",
+    "ycapi-wan-3-0",
+    "ycapi-wan-3-0-special",
+    "ycapi-minimax-h3",
+    "ycapi-viduq4",
+    "ycapi-grok-imagine-1-5-7tu-special",
+    "ycapi-grok-imagine-1.5",
+    "ycapi-grok-imagine-video",
+    "ycapi-grok-imagine-video-special",
+    "ycapi-grok-imagine-1.5-special",
+    "ycapi-veo-4-omni",
+    "ycapi-omni-flash-1-2",
+    "ycapi-veo-3.1",
+    "ycapi-veo-3-1-manju-special",
+    "ycapi-flux-3-video",
+    "ycapi-seedance-2-0-9tu-special",
+    "ycapi-seedance-2-0-ecom-special",
+    "ycapi-minimax-hailuo-2-3",
+    "ycapi-viduq3",
+    "ycapi-kling-v3",
+    "ycapi-kling-v3-omni-cankao",
+    "ycapi-kling-3.0-turbo",
+    "ycapi-kling-v3-motion-control",
+    "ycapi-pixverse-c1",
+    "ycapi-pixverse-v6",
+    "ycapi-happyhorse-1-1",
+    "ycapi-aliyun-video-superres",
+    "ycapi-video-desubtitle",
+    "ycapi-seedance-video-edit",
+    "ycapi-veo-4-omni-v2v",
+    "ycapi-kling-avatar",
+    "ycapi-kling-lip-sync",
+    "ycapi-minimax-h3-lipsync"
+  ],
+  "retained_missing_models": [
+    {
+      "id": "ycapi-omni-flash-1-1",
+      "native_id": "omni-flash-1-1",
+      "upstream_public_id": "gm-omni-flash-1-1",
+      "status": "missing_from_public_capture_retained_unchanged",
+      "retained_available": true,
+      "original_record_sha256": "fcb8f122bd06bc18045fb5f4b2ba405255730d3668bfaaeabd9fa697cd008606"
+    }
+  ],
+  "new_public_models_not_added": [
+    {
+      "native_id": "muse-image-2.0",
+      "upstream_public_id": "mu-image-2.0",
+      "kind": "image",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    },
+    {
+      "native_id": "gemini-nano-banana-3-image",
+      "upstream_public_id": "gm-nb-3-image",
+      "kind": "image",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    },
+    {
+      "native_id": "happywan",
+      "upstream_public_id": "happywan",
+      "kind": "video",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    },
+    {
+      "native_id": "kling-v4-5-preview",
+      "upstream_public_id": "kling-v4-5-preview",
+      "kind": "video",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    },
+    {
+      "native_id": "muse-video-2.0",
+      "upstream_public_id": "mu-video-2.0",
+      "kind": "video",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    },
+    {
+      "native_id": "pixverse-v7",
+      "upstream_public_id": "pixverse-v7",
+      "kind": "video",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    },
+    {
+      "native_id": "video-upscale",
+      "upstream_public_id": "video-upscale",
+      "kind": "video",
+      "status": "outside_existing_model_parameter_sync_not_added"
+    }
+  ],
+  "captures": [
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 243666,
+      "sha256": "01df3db8590e91ce4e7fdc80e92f373c4e6e6795273567fa811232a8c5628ca7",
+      "checked_at": "2026-12-18T03:13:47.690245+00:00",
+      "server_date": "Fri, 18 Dec 2026 03:13:47 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 462347,
+      "sha256": "298ab60e2400d62249d8c56f26a36cd171609b90ed49749568004f0398fd8ce4",
+      "checked_at": "2026-12-18T03:13:49.446217+00:00",
+      "server_date": "Fri, 18 Dec 2026 03:13:49 GMT"
+    }
+  ],
+  "activation_or_pricing_changes": false,
+  "accepted_task_identity_changes": false,
+  "paid_generation_submissions": 0
+}

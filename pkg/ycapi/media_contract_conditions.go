@@ -1,6 +1,12 @@
 package ycapi
 
-import "slices"
+import (
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/QuantumNous/new-api/relaykit/dto"
+)
 
 // MediaMaterialConditions describes reviewed material relationships that the
 // supplier states only in prose. It is gateway policy, not part of the native
@@ -40,10 +46,114 @@ func MediaContractMaterialConditions(contract MediaContract) *MediaMaterialCondi
 		// Its audio description requires at least one image or video reference.
 		rule = MediaMaterialRule{ID: "reference-audio-requires-visual", When: map[string][]any{"mode": {"reference"}},
 			AssetField: "audios", RequiresAnyAssets: []string{"images", "videos"}, Message: "Reference audio requires a source image or video"}
-	default:
+	}
+	rules, err := mediaContractOptionImageConditions(contract)
+	if err != nil {
+		// Unknown source constraints must block only this model's new work,
+		// rather than silently publishing a weaker condition to older clients.
+		return &MediaMaterialConditions{SchemaVersion: 0}
+	}
+	if rule.ID != "" {
+		rules = append([]MediaMaterialRule{rule}, rules...)
+	}
+	if contract.NativeID == "wan-3-0-special" {
+		// The new economy option explicitly excludes video and audio sources.
+		// Keep the selected resolution and originals; do not auto-upgrade it.
+		for _, name := range []string{"videos", "audios"} {
+			maximum := 0
+			if field, ok := contract.Parameters[name]; ok && field.MaxItems != nil {
+				maximum = *field.MaxItems
+			}
+			var counts []int
+			for count := 1; count <= maximum; count++ {
+				counts = append(counts, count)
+			}
+			if len(counts) > 0 {
+				rules = append(rules, MediaMaterialRule{ID: "economy-no-" + name,
+					When: map[string][]any{"resolution": {"480p"}}, AssetField: name,
+					DisallowedCounts: counts, Message: "This economy resolution does not support video or audio references"})
+			}
+		}
+	}
+	if len(rules) == 0 {
 		return nil
 	}
-	return &MediaMaterialConditions{SchemaVersion: 1, Rules: []MediaMaterialRule{rule}}
+	return &MediaMaterialConditions{SchemaVersion: 1, Rules: rules}
+}
+
+// mediaContractOptionImageConditions translates supplier option/mode image
+// bounds into the existing finite material-policy vocabulary. Both the old
+// client and the validator apply the same rules without inferring model IDs.
+func mediaContractOptionImageConditions(contract MediaContract) ([]MediaMaterialRule, error) {
+	names := make([]string, 0, len(contract.Parameters))
+	for name := range contract.Parameters {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var rules []MediaMaterialRule
+	for _, name := range names {
+		control := contract.Parameters[name]
+		for index, option := range control.Options {
+			if option.ImagesWhen == nil {
+				continue
+			}
+			images, declared := contract.Parameters["images"]
+			if !declared || !mediaParameterIsAsset(contract, "images", images) || len(option.ImagesWhen) == 0 ||
+				control.Type != "enum" || !mediaEnumContains(control.Enum, option.Value) {
+				return nil, mediaInvalid(name, "option image constraints are unavailable")
+			}
+			maximum := dto.MaxImageN
+			if images.MaxItems != nil {
+				maximum = min(maximum, *images.MaxItems)
+			}
+			if maximum < 0 {
+				return nil, mediaInvalid(name, "option image constraints are unavailable")
+			}
+			modes := make([]string, 0, len(option.ImagesWhen))
+			for mode := range option.ImagesWhen {
+				modes = append(modes, mode)
+			}
+			slices.Sort(modes)
+			for _, mode := range modes {
+				bounds := option.ImagesWhen[mode]
+				if !mediaEnumContains(contract.Parameters["mode"].Enum, mode) || len(bounds) == 0 || len(bounds) > 2 {
+					return nil, mediaInvalid(name, "option image constraints are unavailable")
+				}
+				minimum, limit := float64(0), float64(maximum)
+				for key, raw := range bounds {
+					value, ok := raw.(float64)
+					if !ok || !mediaFinite(value) || value < 0 || math.Trunc(value) != value || (key != "min" && key != "max") {
+						return nil, mediaInvalid(name, "option image constraints are unavailable")
+					}
+					if key == "min" {
+						minimum = value
+					} else {
+						limit = value
+					}
+				}
+				if minimum > limit {
+					return nil, mediaInvalid(name, "option image constraints are unavailable")
+				}
+				var disallowed []int
+				for count := 0; count <= maximum; count++ {
+					if float64(count) < minimum || float64(count) > limit {
+						disallowed = append(disallowed, count)
+					}
+				}
+				if len(disallowed) == 0 {
+					continue
+				}
+				when := map[string][]any{name: {option.Value}, "mode": {mode}}
+				if name == "mode" && !mediaValuesEqual(option.Value, mode) {
+					continue // The two predicates cannot both match.
+				}
+				rules = append(rules, MediaMaterialRule{ID: fmt.Sprintf("option-images-%s-%d-%s", name, index, mode),
+					When: when, AssetField: "images", DisallowedCounts: disallowed,
+					Message: "Source image count does not match the selected option and mode"})
+			}
+		}
+	}
+	return rules, nil
 }
 
 // validateMediaMaterialConditions applies the same rules published to clients
