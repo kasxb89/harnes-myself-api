@@ -240,7 +240,11 @@ func TestMediaContractConditionalFormatsAndUnavailableChoices(t *testing.T) {
 	_, err = ValidateMediaContractParams("seedance-2-5-special", map[string]any{"mode": "text-to-video", "prompt": "A calm shot", "resolution": "2160p"}, nil)
 	require.ErrorContains(t, err, "resolution")
 	_, err = ValidateMediaContractParams("grok-imagine-video", map[string]any{"mode": "extend", "duration": "10", "prompt": "Continue"}, nil)
-	require.ErrorContains(t, err, "source video", "public extend availability still requires the declared video input")
+	require.ErrorContains(t, err, "choice is unavailable", "the current supplier option is unavailable before admission")
+	old, found := ResolveMediaContract("ycapi-grok-imagine-video", "58df86684c3cff4ae35ac52d8ee39f51e7fcf0ca6373febf9c7e42fd070cac2a")
+	require.True(t, found)
+	_, err = ValidateMediaContractParamsFor(old, map[string]any{"mode": "extend", "duration": "10", "prompt": "Continue"}, nil)
+	require.ErrorContains(t, err, "source video", "the exact 1218 binding retains its original source requirement")
 }
 
 func TestMediaContractAppliesQualityAndCrossAssetBudgets(t *testing.T) {
@@ -323,10 +327,10 @@ func TestMediaContractFreshReplicaMaterialAndConditionalBoundaries(t *testing.T)
 		{"nano banana newly declared wide ratio", "gemini-nano-banana-2.1-image", map[string]any{"prompt": "A wide cup", "aspect_ratio": "8:1"}, MediaIntentText, "", map[string]any{"aspect_ratio": "8:1"}},
 		{"MJ return seed is explicit text boolean", "mj_imagine", map[string]any{"prompt": "A cup", "mode": "text-to-image", "return_seed": true}, MediaIntentText, "", map[string]any{"return_seed": true}},
 		{"MJ return seed unavailable in reference mode", "mj_imagine", map[string]any{"prompt": "A cup", "mode": "multi-reference", "images": images[:2], "return_seed": true}, MediaIntentReference, "return_seed", nil},
-		{"Grok extend has a real video role", "grok-imagine-video", map[string]any{"prompt": "Continue the source shot", "mode": "extend", "duration": "10", "videos": videos[:1]}, MediaIntentTransform, "", map[string]any{"mode": "extend"}},
-		{"Grok extend cannot select long text durations", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "duration": "12", "videos": videos[:1]}, MediaIntentTransform, "duration", nil},
-		{"Grok extend source video cannot exceed one", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "videos": videos[:2]}, MediaIntentTransform, "too many source", nil},
-		{"Grok extend must not receive text-only controls", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "resolution": "720p", "videos": videos[:1]}, MediaIntentTransform, "resolution", nil},
+		{"1218 Grok extend has a real video role", "grok-imagine-video", map[string]any{"prompt": "Continue the source shot", "mode": "extend", "duration": "10", "videos": videos[:1]}, MediaIntentTransform, "", map[string]any{"mode": "extend"}},
+		{"1218 Grok extend cannot select long text durations", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "duration": "12", "videos": videos[:1]}, MediaIntentTransform, "duration", nil},
+		{"1218 Grok extend source video cannot exceed one", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "videos": videos[:2]}, MediaIntentTransform, "too many source", nil},
+		{"1218 Grok extend must not receive text-only controls", "grok-imagine-video", map[string]any{"prompt": "Continue", "mode": "extend", "resolution": "720p", "videos": videos[:1]}, MediaIntentTransform, "resolution", nil},
 		{"Grok 1.5 keeps all 14 ordered inputs", "grok-imagine-1.5", map[string]any{"prompt": "Move across the references", "mode": "first-frame", "images": images[:14]}, MediaIntentFrames, "", nil},
 		{"Grok 1.5 rejects input 15 without trimming", "grok-imagine-1.5", map[string]any{"prompt": "Move", "mode": "first-frame", "images": images}, MediaIntentFrames, "too many source", nil},
 		{"Grok special keeps all fourteen ordered inputs and available ratio", "grok-imagine-1-5-7tu-special", map[string]any{"prompt": "Move", "mode": "reference", "images": images[:14], "aspect_ratio": "4:3"}, MediaIntentReference, "", nil},
@@ -409,12 +413,18 @@ func TestMediaContractFreshReplicaMaterialAndConditionalBoundaries(t *testing.T)
 				assert.Equal(t, before, after, "unavailability never rewrites original parameters or references")
 				return
 			}
-			normalized, err := ValidateMediaContractParams(tc.model, tc.params, assets)
+			contract, found := LookupMediaContract(tc.model)
+			require.True(t, found)
+			if tc.model == "grok-imagine-video" {
+				contract, found = ResolveMediaContract(contract.ID, "58df86684c3cff4ae35ac52d8ee39f51e7fcf0ca6373febf9c7e42fd070cac2a")
+				require.True(t, found)
+			}
+			normalized, err := ValidateMediaContractParamsFor(contract, tc.params, assets)
 			if tc.failure != "" {
 				require.ErrorContains(t, err, tc.failure)
 			} else {
 				require.NoError(t, err)
-				wire, err := BuildMediaRuntimeRequest(tc.model, normalized, tc.model+"@synthetic:only", "task-synthetic-replica-original", tc.intent)
+				wire, err := BuildMediaRuntimeRequestFor(contract, normalized, tc.model+"@synthetic:only", "task-synthetic-replica-original", tc.intent)
 				require.NoError(t, err)
 				for name, value := range tc.expected {
 					assert.Equal(t, value, wire.Params[name])
@@ -951,7 +961,7 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 	}
 	for _, duration := range []string{"3", "4", "5", "6", "7", "8", "9", "10"} {
 		failure := ""
-		if duration != "10" {
+		if duration != "4" && duration != "6" && duration != "8" && duration != "10" {
 			failure = "duration"
 		}
 		cases = append(cases, driftCase{"Veo first last duration " + duration, "veo-4-omni", map[string]any{"prompt": "Animate both frames", "mode": "first-last", "duration": duration, "images": images[:2]}, MediaIntentFrames, failure, failure, nil})

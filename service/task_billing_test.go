@@ -93,6 +93,8 @@ func TestMediaRefusalRequiresOriginalAuthenticatedPost(t *testing.T) {
 		{"video", "ycapi", "1.0.5", model.YCAPIRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/v1/videos/generations", 422, unavailable},
 		{"parameter-invoke", "ycapi", "1.0.7", model.YCAPIParameterRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/api/v1/model-runtime/invoke", 402, funds},
 		{"parameter-video", "ycapi", "1.0.7", model.YCAPIParameterRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/v1/videos/generations", 422, unavailable},
+		{"three-parameter-invoke", "ycapi", "1.0.8", model.YCAPIThreeParameterRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/api/v1/model-runtime/invoke", 402, funds},
+		{"three-parameter-video", "ycapi", "1.0.8", model.YCAPIThreeParameterRejectionSourceHash, model.MediaVideo, "https://ycapi.token6688.com/v1/videos/generations", 422, unavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, scenario := range []string{"exact", "redirect", "mixed-auth", "wrong-host", "insecure", "receipt", "trailer", "conflicting-type", "wrong-account", "changed-plugin", "wrong-request", "already-accepted", "unknown", "mixed-result", "no-response"} {

@@ -15,6 +15,12 @@ import (
 //go:embed media-contracts-df73-compat.json
 var previousMediaContractData []byte
 
+// Only the three replaced 1218 contracts are needed in addition to the
+// unchanged current digests and the original df73 factory source.
+//
+//go:embed media-contracts-1218-compat.json
+var previous1218MediaContractData []byte
+
 var registeredMediaContracts map[string]map[string]MediaContract
 
 func init() {
@@ -31,6 +37,31 @@ func init() {
 	registeredMediaContracts = map[string]map[string]MediaContract{}
 	for _, current := range mediaContracts.Models {
 		registeredMediaContracts[current.ID] = map[string]MediaContract{MediaContractSHA256(current): current}
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(previous1218MediaContractData)) != "cbfe796a6031d613ee4060f9d98dd3360bf84fa557a3b2e46476b53527d21daa" {
+		panic("invalid 1218 YCAPI protocol source")
+	}
+	var previous1218 mediaContractSnapshot
+	if common.Unmarshal(previous1218MediaContractData, &previous1218) != nil || previous1218.SchemaVersion != 1 || previous1218.CheckedAt != "2026-12-18T03:13:49.446217+00:00" || previous1218.SourceSHA256 != "af0ca534302a9a12ad541562f3080407382ac7bdaa374af437c2263f38f852c2" || len(previous1218.Sources) != 0 || len(previous1218.Models) != 3 {
+		panic("invalid 1218 YCAPI protocol snapshot")
+	}
+	expected1218 := map[string]string{
+		"ycapi-grok-imagine-video":        "58df86684c3cff4ae35ac52d8ee39f51e7fcf0ca6373febf9c7e42fd070cac2a",
+		"ycapi-veo-4-omni":                "5c27cae009038eae739f8d1b6cf40093fefce079bc4b3469af391dfce7a84c40",
+		"ycapi-seedance-2-0-ecom-special": "b212dca7f5cac79e558f7b9c3acca7acaa293a10dfe7c2a75b2eefc9eedfdf2f",
+	}
+	for _, old := range previous1218.Models {
+		current, known := LookupMediaContract(old.ID)
+		digest := MediaContractSHA256(old)
+		if !known || expected1218[old.ID] != digest || old.NativeID != current.NativeID || old.Kind != current.Kind || old.UpstreamPublicID != current.UpstreamPublicID {
+			panic("1218 YCAPI protocol identity changed")
+		}
+		delete(expected1218, old.ID)
+		// This revision already used the refreshed interpretation rules.
+		registeredMediaContracts[old.ID][digest] = old
+	}
+	if len(expected1218) != 0 {
+		panic("1218 YCAPI protocol identities are missing")
 	}
 	seen := map[string]bool{}
 	for _, old := range previous.Models {

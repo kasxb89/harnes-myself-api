@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-12-18T03:13:49.446217+00:00",
-  "source_sha256": "af0ca534302a9a12ad541562f3080407382ac7bdaa374af437c2263f38f852c2",
+  "checked_at": "2026-12-19T06:44:36.805113+00:00",
+  "source_sha256": "71256becf1ea327d76cb4325f0059b6b3769afba661da935d82804aba2253813",
   "sources": [
     {
       "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
@@ -68,6 +68,13 @@
       "sha256": "298ab60e2400d62249d8c56f26a36cd171609b90ed49749568004f0398fd8ce4",
       "checked_at": "2026-12-18T03:13:49.446217+00:00",
       "server_date": "Fri, 18 Dec 2026 03:13:49 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 462967,
+      "sha256": "f16c83f5c26df2a77fb60c06e0b0dd975007a1549e45acac4d26e839fb745356",
+      "checked_at": "2026-12-19T06:44:36.805113+00:00",
+      "server_date": "Sat, 19 Dec 2026 06:44:37 GMT"
     }
   ],
   "models": [
@@ -20377,7 +20384,9 @@
                 "total": 6
               },
               "ref_min_videos": 1,
-              "value": "extend"
+              "value": "extend",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             }
           ],
           "required": false,
@@ -20942,6 +20951,7 @@
                 "mode": [
                   "text-to-video",
                   "first-frame",
+                  "first-last",
                   "reference"
                 ]
               },
@@ -20958,6 +20968,7 @@
                 "mode": [
                   "text-to-video",
                   "first-frame",
+                  "first-last",
                   "reference"
                 ]
               },
@@ -20974,6 +20985,7 @@
                 "mode": [
                   "text-to-video",
                   "first-frame",
+                  "first-last",
                   "reference"
                 ]
               },
@@ -21181,16 +21193,12 @@
                 "mode": [
                   "text-to-video",
                   "first-frame",
+                  "first-last",
                   "reference"
                 ]
               },
               "description": "仅横屏 16:9",
               "description_en": "Landscape 16:9 only",
-              "images_when": {
-                "reference": {
-                  "max": 5
-                }
-              },
               "label": "1080p",
               "lane_coverage": {
                 "supported": 1,
@@ -23203,7 +23211,7 @@
         },
         "duration": {
           "affects_l2": false,
-          "default": "15",
+          "default": "5",
           "description": "5 / 10 / 15 秒可选。",
           "enum": [
             "5",
@@ -23237,7 +23245,8 @@
             {
               "label": "5秒",
               "label_en": "5s",
-              "value": "5"
+              "value": "5",
+              "is_default": true
             },
             {
               "label": "10秒",
@@ -23245,7 +23254,6 @@
               "value": "10"
             },
             {
-              "is_default": true,
               "label": "15秒",
               "label_en": "15s",
               "value": "15"

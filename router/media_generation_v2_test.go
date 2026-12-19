@@ -3410,13 +3410,22 @@ func TestMediaGenerationV2Current06fcReviewedCatalogController(t *testing.T) {
 // customer data or credentials. All writes use normal root-session draft CAS.
 func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
 	input, output := os.Getenv("TEST_PARAMETER_ROLLOUT_INPUT"), os.Getenv("TEST_PARAMETER_ROLLOUT_OUTPUT")
+	runParameterRolloutActualController(t, input, output, "26f9984e020b06270122ebee6d430b125c2d25c501638c95d499dc06496327bc", 74)
+}
+
+func TestMediaGenerationV2ThreeParameterRolloutActualController(t *testing.T) {
+	input, output := os.Getenv("TEST_THREE_PARAMETER_ROLLOUT_INPUT"), os.Getenv("TEST_THREE_PARAMETER_ROLLOUT_OUTPUT")
+	runParameterRolloutActualController(t, input, output, "6742c76a5d148636557ddba905fdf3efff5540f1fbfb17d1aaf9105bac61d436", 3)
+}
+
+func runParameterRolloutActualController(t *testing.T, input, output, inputSHA string, expectedChanges int) {
 	if input == "" && output == "" {
 		t.Skip("requires the explicitly bound parameter-rollout input and a new output directory")
 	}
 	require.True(t, filepath.IsAbs(input) && filepath.IsAbs(output))
 	raw, err := os.ReadFile(input)
 	require.NoError(t, err)
-	require.Equal(t, "26f9984e020b06270122ebee6d430b125c2d25c501638c95d499dc06496327bc", fmt.Sprintf("%x", sha256.Sum256(raw)))
+	require.Equal(t, inputSHA, fmt.Sprintf("%x", sha256.Sum256(raw)))
 	var original struct {
 		Published map[string]model.PublishedModelConfiguration `json:"published"`
 	}
@@ -3462,8 +3471,8 @@ func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
 	require.NoError(t, err)
 	producer, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
 	require.NoError(t, err)
-	require.Equal(t, "1.0.7", producer.Meta.Version)
-	require.Equal(t, model.YCAPIParameterRejectionSourceHash, producer.SourceHash)
+	require.Equal(t, "1.0.8", producer.Meta.Version)
+	require.Equal(t, model.YCAPIThreeParameterRejectionSourceHash, producer.SourceHash)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
 	names := make([]string, 0, 75)
 	for name := range original.Published {
@@ -3511,7 +3520,16 @@ func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
 	plan := envelope.Data
 	require.True(t, plan.Ready, string(planRaw))
 	require.Empty(t, plan.Blocked)
-	require.Len(t, plan.Entries, 74)
+	require.Len(t, plan.Entries, expectedChanges)
+
+	if expectedChanges == 3 {
+		var actual []string
+		for _, entry := range plan.Entries {
+			actual = append(actual, entry.ModelName)
+		}
+		require.Equal(t, []string{"ycapi-grok-imagine-video", "ycapi-seedance-2-0-ecom-special", "ycapi-veo-4-omni"}, actual)
+		require.Len(t, plan.Unchanged, 72)
+	}
 	write("PARAMETER-REVIEW.response.raw.json", planRaw)
 	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
 	var sessionsBefore int64
@@ -3534,7 +3552,7 @@ func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
 	for _, entry := range ready.Data.Entries {
 		require.Equal(t, "reusable", entry.DraftState)
 	}
-	selected := make([]string, 0, 74)
+	selected := make([]string, 0, expectedChanges)
 	for _, entry := range plan.Entries {
 		selected = append(selected, entry.ModelName)
 	}
@@ -3551,6 +3569,23 @@ func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
 	require.Len(t, published, 75)
 	for _, entry := range plan.Entries {
 		require.Equal(t, entry.CandidateSHA256, service.MediaGenerationDigest(published[entry.ModelName].Definition), entry.ModelName)
+	}
+
+	if expectedChanges == 3 {
+		changed := map[string]bool{}
+		for _, entry := range plan.Entries {
+			changed[entry.ModelName] = true
+		}
+		for id, old := range original.Published {
+			next := published[id].Definition
+			if !changed[id] {
+				require.Equal(t, old.Definition, next, "untouched contract/config %s", id)
+				continue
+			}
+			require.Equal(t, old.Definition.Pricing, next.Pricing, id)
+			require.Equal(t, old.Definition.Routes, next.Routes, id)
+			require.Equal(t, old.Definition.Parameters, next.Parameters, id)
+		}
 	}
 	require.False(t, published["ycapi-magi-2-special"].Definition.Enabled)
 	for _, header := range []string{"1", "2"} {
@@ -3586,7 +3621,7 @@ func TestMediaGenerationV2ParameterRolloutActualController(t *testing.T) {
 	require.NoError(t, f.db.Model(&model.MediaGenerationQuote{}).Count(&quotes).Error)
 	require.Zero(t, quotes)
 	require.Zero(t, outbound.Load())
-	report, e := common.Marshal(map[string]any{"classification": "ACTUAL_GO_ROUTER_SYNTHETIC_ONLY", "input_sha256": fmt.Sprintf("%x", sha256.Sum256(raw)), "saved_drafts": 74, "published_once": true, "published_identities": 75, "visible_native": 74, "producer_source_sha256": producer.SourceHash, "supplier_requests": outbound.Load(), "new_quotes": quotes, "new_tasks": tasks, "wallet_token_unchanged": true, "session_count_unchanged_after_fixture_login": true})
+	report, e := common.Marshal(map[string]any{"classification": "ACTUAL_GO_ROUTER_SYNTHETIC_ONLY", "input_sha256": fmt.Sprintf("%x", sha256.Sum256(raw)), "saved_drafts": expectedChanges, "published_once": true, "published_identities": 75, "visible_native": 74, "producer_source_sha256": producer.SourceHash, "supplier_requests": outbound.Load(), "new_quotes": quotes, "new_tasks": tasks, "wallet_token_unchanged": true, "session_count_unchanged_after_fixture_login": true})
 	require.NoError(t, e)
 	write("RESULT.json", report)
 }

@@ -398,7 +398,7 @@ func MediaGenerationAdminPricebookQuote(record model.PublishedModelConfiguration
 		return nil
 	}
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, contract.ID) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"}, plugin.Meta.Version) || !slices.Contains(plugin.Meta.Models, contract.ID) {
 		return nil
 	}
 	schema, _ := plugin.Meta.UsageForModels(contract.ID)

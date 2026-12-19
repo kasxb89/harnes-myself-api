@@ -96,7 +96,7 @@ func CurrentMediaSource() (string, error) {
 	}
 	// A distinct immutable producer version preserves any historical task that
 	// used the released factory1.0.6, even if no database override stored it.
-	currentSource := strings.Replace(string(source), previousManifestVersion, `version: "1.0.7"`, 1)
+	currentSource := strings.Replace(string(source), previousManifestVersion, `version: "1.0.8"`, 1)
 	catalog, err := ycapi.PluginCatalog()
 	if err != nil {
 		return "", err

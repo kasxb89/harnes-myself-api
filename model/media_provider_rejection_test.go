@@ -88,6 +88,10 @@ func TestProviderDeclineTaskBound(t *testing.T) {
 	}{
 		{"1.0.5", YCAPIRejectionSourceHash, true},
 		{"1.0.7", YCAPIParameterRejectionSourceHash, true},
+		{"1.0.8", YCAPIThreeParameterRejectionSourceHash, true},
+		{"1.0.8", YCAPIParameterRejectionSourceHash, false},
+		{"1.0.7", YCAPIThreeParameterRejectionSourceHash, false},
+		{"1.0.8", strings.Repeat("0", 64), false},
 		{"1.0.6", YCAPIParameterRejectionSourceHash, false},
 		{"1.0.7", YCAPIRejectionSourceHash, false},
 		{"1.0.5", YCAPIParameterRejectionSourceHash, false},

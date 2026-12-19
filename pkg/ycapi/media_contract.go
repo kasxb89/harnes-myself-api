@@ -130,11 +130,11 @@ type mediaContractSource struct {
 	CheckedAt string `json:"checked_at"`
 }
 
-// Binds this parameter refresh to SHA256(previous snapshot || fresh image
-// response || fresh video response), preserving original bytes in that order.
+// Binds this parameter refresh to SHA256(previous snapshot || fresh video
+// response), preserving original bytes in that order.
 // Original source records and model identities remain independently retained.
 // This is source evidence, not account availability or paid qualification.
-const reviewedMediaContractSourceSHA256 = "af0ca534302a9a12ad541562f3080407382ac7bdaa374af437c2263f38f852c2"
+const reviewedMediaContractSourceSHA256 = "71256becf1ea327d76cb4325f0059b6b3769afba661da935d82804aba2253813"
 
 var mediaContracts, mediaContractError = loadMediaContracts()
 
@@ -143,7 +143,7 @@ func loadMediaContracts() (mediaContractSnapshot, error) {
 	if err := common.Unmarshal(mediaContractData, &snapshot); err != nil {
 		return snapshot, err
 	}
-	if snapshot.SchemaVersion != 1 || snapshot.CheckedAt == "" || snapshot.SourceSHA256 != reviewedMediaContractSourceSHA256 || len(snapshot.Sources) != 10 || len(snapshot.Models) != 75 {
+	if snapshot.SchemaVersion != 1 || snapshot.CheckedAt != "2026-12-19T06:44:36.805113+00:00" || snapshot.SourceSHA256 != reviewedMediaContractSourceSHA256 || len(snapshot.Sources) != 11 || len(snapshot.Models) != 75 {
 		return snapshot, errors.New("invalid YCAPI media contract snapshot")
 	}
 	for _, source := range snapshot.Sources {
@@ -231,6 +231,17 @@ func MediaContractSchemaFor(contract MediaContract) (map[string]any, bool) {
 	if err != nil {
 		return nil, false
 	}
+	defaults := map[string]any{}
+	for name, field := range contract.Parameters {
+		if field.HasDefault && len(field.AvailableWhen) == 0 {
+			defaults[name] = field.Default
+		}
+	}
+	for name, field := range contract.Parameters {
+		if field.HasDefault && mediaFieldAvailable(field, defaults) {
+			defaults[name] = field.Default
+		}
+	}
 	var required []string
 	for name, field := range contract.Parameters {
 		if reason, blocked := unsupported[name]; blocked {
@@ -260,7 +271,16 @@ func MediaContractSchemaFor(contract MediaContract) (map[string]any, bool) {
 			}
 			projected["enum"] = choices
 		}
-		if field.HasDefault && (field.Type != "enum" || mediaOptionAvailable(field, field.Default)) {
+		validDefault := field.HasDefault && (field.Type != "enum" || mediaOptionAvailable(field, field.Default))
+		invalidControlDefault := false
+		if validDefault && !contract.previousRules && mediaFieldAvailable(field, defaults) && !mediaParameterIsAsset(contract, name, field) {
+			// The native declaration can conflict with its own default controls.
+			// Preserve that source, but require an explicit valid selection instead
+			// of advertising a default that the admission validator rejects.
+			invalidControlDefault = validateMediaValue(name, field, field.Default, mediaString(defaults["quality"]), defaults) != nil
+			validDefault = !invalidControlDefault
+		}
+		if validDefault {
 			projected["default"] = field.Default
 		}
 		if field.Minimum != nil {
@@ -284,7 +304,7 @@ func MediaContractSchemaFor(contract MediaContract) (map[string]any, bool) {
 			}
 		}
 		properties[name] = projected
-		if field.Required && len(field.AvailableWhen) == 0 {
+		if (field.Required || invalidControlDefault) && len(field.AvailableWhen) == 0 {
 			required = append(required, name)
 		}
 	}
