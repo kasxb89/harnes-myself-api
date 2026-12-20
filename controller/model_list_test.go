@@ -1,11 +1,14 @@
 package controller
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +32,174 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+// This exporter uses a new synthetic database, normal draft validation and
+// publication, then the actual controller. It never reads a runtime credential
+// or makes a provider request; caller-supplied output paths are immutable.
+func TestMediaGenerationSixParameterAudioControllerExport(t *testing.T) {
+	input, expectedSHA, output := os.Getenv("TEST_YC_SIX_PARAMETER_INVENTORY"), os.Getenv("TEST_YC_SIX_PARAMETER_INVENTORY_SHA256"), os.Getenv("TEST_YC_SIX_PARAMETER_OUTPUT_DIR")
+	if input == "" && expectedSHA == "" && output == "" {
+		t.Skip("explicit new-scope inventory and output directory are required")
+	}
+	require.NotEmpty(t, input)
+	require.Regexp(t, `^[a-f0-9]{64}$`, expectedSHA)
+	info, err := os.Lstat(output)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+	require.Zero(t, info.Mode()&os.ModeSymlink)
+	raw, err := os.ReadFile(input)
+	require.NoError(t, err)
+	require.Equal(t, expectedSHA, fmt.Sprintf("%x", sha256.Sum256(raw)))
+	var inventory struct {
+		RequestID string `json:"request_id"`
+		Data      struct {
+			Sequence  int64                                        `json:"sequence"`
+			Published map[string]model.PublishedModelConfiguration `json:"published"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(raw, &inventory))
+	require.Equal(t, "91181573-d922-4413-bf98-ff915cdd0e8f", inventory.RequestID)
+	ids := []string{"ycapi-gpt-image-2.6-sunburst", "ycapi-gpt-image-2.6-flare", "ycapi-seedance-2-0-special", "ycapi-muse-video", "ycapi-grok-imagine-video", "ycapi-omni-flash-1-2", "ycapi-seedance-2-5", "ycapi-kling-avatar", "ycapi-kling-lip-sync"}
+	require.Len(t, inventory.Data.Published, len(ids))
+	db := setupModelListControllerTestDB(t)
+	withSelfUseModeDisabled(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.SystemTaskLock{}))
+	priorMemoryCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { common.MemoryCacheEnabled = priorMemoryCache })
+	common.OptionMapRWMutex.Lock()
+	priorOptions := maps.Clone(common.OptionMap)
+	common.OptionMap = maps.Clone(common.OptionMap)
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = priorOptions
+		common.OptionMapRWMutex.Unlock()
+		model.InvalidatePricingCache()
+	})
+	producer, err := plugins.CurrentMediaSource()
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(producer, jsplugin.Options{})
+	require.NoError(t, err)
+	require.Equal(t, "1.0.9", plugin.Meta.Version)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	channel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "Synthetic six-parameter controller only", Key: "synthetic-no-provider-credential", BaseURL: common.GetPointer("http://127.0.0.1:1"), Models: strings.Join(ids, ","), Group: "default,product"}
+	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "ycapi"})
+	require.NoError(t, db.Create(&channel).Error)
+	modes, expressions := map[string]string{}, map[string]string{}
+	for _, id := range ids {
+		record, found := inventory.Data.Published[id]
+		require.True(t, found, id)
+		require.Equal(t, id, record.Definition.ModelName)
+		modes[id], _ = record.Definition.Pricing["billing_setting.billing_mode"].(string)
+		expressions[id], _ = record.Definition.Pricing["billing_setting.billing_expr"].(string)
+		require.NotEmpty(t, modes[id])
+		require.NotEmpty(t, expressions[id])
+		for _, route := range record.Definition.Routes {
+			require.Equal(t, channel.Id, route.ChannelID)
+			require.NoError(t, db.Create(&model.Ability{Group: route.Group, Model: id, ChannelId: route.ChannelID, Enabled: route.Enabled}).Error)
+		}
+	}
+	withTieredBillingConfig(t, modes, expressions)
+	for key, value := range map[string]map[string]string{"billing_setting.billing_mode": modes, "billing_setting.billing_expr": expressions} {
+		encoded, err := common.Marshal(value)
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&model.Option{Key: key, Value: string(encoded)}).Error)
+	}
+	document := model.ModelConfigurationDocument{SchemaVersion: 1, Sequence: inventory.Data.Sequence, Published: inventory.Data.Published, Drafts: map[string]model.ModelConfigurationDraft{}, History: []model.ModelConfigurationHistory{}}
+	encoded, err := common.Marshal(document)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.Option{Key: model.ModelConfigurationKey, Value: string(encoded)}).Error)
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap[model.ModelConfigurationKey] = string(encoded)
+	common.OptionMapRWMutex.Unlock()
+	candidates := map[string]model.ModelConfiguration{}
+	for _, id := range ids[:6] {
+		before := inventory.Data.Published[id].Definition
+		original, err := common.Marshal(before)
+		require.NoError(t, err)
+		var candidate model.ModelConfiguration
+		require.NoError(t, common.Unmarshal(original, &candidate))
+		contract, found := ycapi.LookupMediaContract(id)
+		require.True(t, found)
+		execution := candidate.MediaExecution
+		require.NotNil(t, execution)
+		require.Equal(t, "reviewed_contract", execution.ParameterPolicy)
+		evidence := service.MediaGenerationDigest([]any{"synthetic-six-parameter-source-review", expectedSHA, ycapi.MediaContractSHA256(contract), plugin.SourceHash})
+		execution.ContractSHA256, execution.QualificationSHA256, execution.CheckedAt = ycapi.MediaContractSHA256(contract), evidence, "2026-12-20"
+		if id == "ycapi-grok-imagine-video" {
+			require.Contains(t, ycapi.MediaContractIntents(contract), "transform")
+			if !slices.Contains(execution.Intents, "transform") {
+				execution.Intents = append(execution.Intents, "transform")
+			}
+		}
+		if batch := execution.BatchPolicy; batch != nil && batch.Policy != "disabled" {
+			batch.ContractSHA256, batch.QualificationSHA256, batch.EvidenceSHA256, batch.CheckedAt = execution.ContractSHA256, evidence, evidence, execution.CheckedAt
+			if id == "ycapi-grok-imagine-video" && !slices.Contains(batch.Modes, "extend") {
+				batch.Modes = append(batch.Modes, "extend")
+			}
+		}
+		if examples := execution.PriceExamples; examples != nil && len(examples.Rows) > 0 {
+			examples.ContractSHA256, examples.QualificationSHA256, examples.CheckedAt = execution.ContractSHA256, evidence, execution.CheckedAt
+			usage, _ := plugin.Meta.UsageForModels(id)
+			examples.MetadataSHA256 = service.MediaGenerationPriceExampleMetadataSHA(candidate, usage)
+		}
+		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(candidate), id)
+		assert.Equal(t, before.Pricing, candidate.Pricing, "tariffs remain exact")
+		assert.Equal(t, before.Parameters, candidate.Parameters, "legacy controls remain exact")
+		assert.Equal(t, before.Routes, candidate.Routes, "route identities remain exact")
+		snapshot, err := model.GetModelConfigurationSnapshot(id)
+		require.NoError(t, err)
+		require.Len(t, snapshot.Entries, 1)
+		require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, candidate), "normal complete draft validation: %s", id)
+		candidates[id] = candidate
+	}
+	snapshot, err := model.GetModelConfigurationSnapshot(ids[0])
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, ids[:6], ""), "normal synthetic publication must pass without relaxed validation")
+	actual, err := model.CurrentPublishedModelConfigurations()
+	require.NoError(t, err)
+	for _, id := range ids[6:] {
+		assert.Equal(t, inventory.Data.Published[id], actual[id], "three audio definitions and existing versions remain unchanged")
+	}
+	model.InitChannelCache()
+	model.InvalidatePricingCache()
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/media-v2/models", nil)
+	ctx.Request.Header.Set(service.MediaGenerationBatchClientVersionHeader, "2")
+	ctx.Request.Header.Set("X-Yunshu-Media-Pricing-Version", "2")
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+	MediaGenerationModels(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var envelope struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Models []map[string]any `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &envelope))
+	require.True(t, envelope.Success)
+	require.Len(t, envelope.Data.Models, len(ids), "any filtered candidate is a failed export, not permission to invent its DTO")
+	review, err := common.Marshal(map[string]any{"request_id": inventory.RequestID, "synthetic": true, "inventory_sha256": expectedSHA,
+		"layer": "normal draft validation/publication in new synthetic DB and actual controller; not production or supplier execution", "models": candidates,
+		"plugin_version": plugin.Meta.Version, "plugin_source_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(producer))),
+		"grok_extension": "transform intent and extend batch mode restored; no paid qualification claim", "muse_extension": "raw enum retained; undeclared video source mode blocked by generic conditions",
+		"network_calls": 0, "generation_posts": 0, "wallet_writes": 0})
+	require.NoError(t, err)
+	for name, bytes := range map[string][]byte{"ACTUAL-CONTROLLER-NINE-V2-R01.json": recorder.Body.Bytes(), "SIX-PARAMETER-CANDIDATE-REVIEW-R01.json": review, "YCAPI-1.0.9-REVIEW-R01.js": []byte(producer)} {
+		file, err := os.OpenFile(filepath.Join(output, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		require.NoError(t, err)
+		_, err = file.Write(bytes)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+		t.Logf("YC_SIX_AUDIO_CONTROLLER_EXPORT %s %x %d", name, sha256.Sum256(bytes), len(bytes))
+	}
+}
 
 type listModelsResponse struct {
 	Success bool               `json:"success"`

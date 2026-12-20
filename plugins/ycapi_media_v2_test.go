@@ -799,7 +799,7 @@ func TestYCAPIRollingParameterSourcesSeparateFactoryAndExplicitArtifact(t *testi
 	artifactPlugin, err := artifactRegistry.RegisterFactory(current, jsplugin.Options{Key: "ycapi"})
 	require.NoError(t, err)
 	assert.Equal(t, "1.0.6", factoryPlugin.Meta.Version)
-	assert.Equal(t, "1.0.8", artifactPlugin.Meta.Version)
+	assert.Equal(t, "1.0.9", artifactPlugin.Meta.Version)
 	assert.Equal(t, factoryPlugin.Meta.Models, artifactPlugin.Meta.Models)
 	assert.NotEqual(t, factoryPlugin.SourceHash, artifactPlugin.SourceHash)
 	// These are isolated registries only. Neither generation replaces the live

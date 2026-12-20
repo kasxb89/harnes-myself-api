@@ -36,10 +36,39 @@ type MediaTextFlagPolicy struct {
 	RequireDoubleDash bool              `json:"require_double_dash,omitempty"`
 }
 
-// MediaContractParameterConditions publishes detached, model-independent rules
-// that clients can apply without hardcoding MJ IDs. This deliberately supports a
-// reviewed subset of advanced syntax, not every Midjourney website parameter.
+// MediaContractParameterConditions publishes detached rules that clients can
+// apply without hardcoding model IDs. Advanced text syntax is a reviewed subset,
+// not every Midjourney website parameter.
 func MediaContractParameterConditions(contract MediaContract) *MediaParameterConditions {
+	conditions := mediaReviewedParameterConditions(contract)
+	videos, hasVideos := contract.Parameters["videos"]
+	if contract.previousRules || hasVideos && videos.Type == "upload" {
+		return conditions
+	}
+	// A mode cannot accept its declared required source video when the same
+	// supplier revision no longer declares that upload role. Preserve the raw
+	// schema and other modes; never synthesize a field or discard an old input.
+	unavailable := []any{}
+	mode := contract.Parameters["mode"]
+	for _, option := range mode.Options {
+		if option.RefMinVideos != nil && *option.RefMinVideos > 0 && mediaEnumContains(mode.Enum, option.Value) && mediaOptionAvailable(mode, option.Value) && !mediaEnumContains(unavailable, option.Value) {
+			unavailable = append(unavailable, option.Value)
+		}
+	}
+	if len(unavailable) == 0 {
+		return conditions
+	}
+	if conditions == nil {
+		conditions = &MediaParameterConditions{SchemaVersion: 2}
+	}
+	conditions.Rules = append(conditions.Rules, MediaParameterRule{
+		ID: "mode-source-video-undeclared", Parameter: "mode", DisallowedValues: unavailable,
+		Message: "This mode requires a source video field that the supplier has not declared",
+	})
+	return conditions
+}
+
+func mediaReviewedParameterConditions(contract MediaContract) *MediaParameterConditions {
 	if !contract.previousRules && (contract.NativeID == "seedance-2-5" || contract.NativeID == "seedance-2-5-promo") {
 		return &MediaParameterConditions{SchemaVersion: 2, Rules: []MediaParameterRule{{
 			ID: "flash-no-draft", When: map[string][]any{"quality": {"flash"}},

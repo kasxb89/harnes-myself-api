@@ -58,7 +58,7 @@ func TestPrepareYCAPIReferenceImageUploadReviewedVersions(t *testing.T) {
 	for _, tc := range []struct {
 		version string
 		allowed bool
-	}{{"1.0.3", true}, {"1.0.4", true}, {"1.0.5", true}, {"1.0.6", true}, {"1.0.7", true}, {"1.0.8", true}, {"1.0.2", false}, {"1.0.9", false}, {"2.0.0", false}} {
+	}{{"1.0.3", true}, {"1.0.4", true}, {"1.0.5", true}, {"1.0.6", true}, {"1.0.7", true}, {"1.0.8", true}, {"1.0.2", false}, {"1.0.9", true}, {"1.0.10", false}, {"2.0.0", false}} {
 		t.Run(tc.version, func(t *testing.T) {
 			jsplugin.DefaultRegistry = jsplugin.NewRegistry()
 			plugin, err := jsplugin.DefaultRegistry.Register(taskProtocolPluginSource("ycapi", tc.version, `["`+modelName+`"]`, "/v1/images/generations", `return {model:ctx.model,requestBody:ctx.requestBody};`), jsplugin.Options{})

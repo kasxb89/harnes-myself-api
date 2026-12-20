@@ -107,7 +107,11 @@ func TestMediaContractThreeVideoRefreshRetainsExact1218Bindings(t *testing.T) {
 		assert.False(t, resolved.previousRules, "1218 bindings retain their own refreshed interpretation")
 		current, found := LookupMediaContract(contract.ID)
 		require.True(t, found)
-		assert.NotEqual(t, MediaContractSHA256(contract), MediaContractSHA256(current))
+		if contract.NativeID == "grok-imagine-video" {
+			assert.Equal(t, MediaContractSHA256(contract), MediaContractSHA256(current), "the supplier restored the exact 1218 extension declaration; b7 remains a separate disabled revision")
+		} else {
+			assert.NotEqual(t, MediaContractSHA256(contract), MediaContractSHA256(current))
+		}
 		old[contract.NativeID] = resolved
 	}
 	images := []string{"asset:image1", "asset:image2", "asset:image3", "asset:image4", "asset:image5", "asset:image6", "asset:image7", "asset:image8"}
@@ -123,7 +127,7 @@ func TestMediaContractThreeVideoRefreshRetainsExact1218Bindings(t *testing.T) {
 		rejection             string
 		duration              string
 	}{
-		{"current Grok extension unavailable", "grok-imagine-video", "current", map[string]any{"prompt": "Continue", "mode": "extend", "duration": "10", "videos": []string{"asset:video"}}, MediaIntentTransform, "choice is unavailable", ""},
+		{"current Grok extension restored by supplier", "grok-imagine-video", "current", map[string]any{"prompt": "Continue", "mode": "extend", "duration": "10", "videos": []string{"asset:video"}}, MediaIntentTransform, "", "10"},
 		{"1218 Grok extension retains original role", "grok-imagine-video", "1218", map[string]any{"prompt": "Continue", "mode": "extend", "duration": "10", "videos": []string{"asset:video"}}, MediaIntentTransform, "", "10"},
 		{"current Grok text remains available", "grok-imagine-video", "current", map[string]any{"prompt": "A shot", "mode": "text-to-video", "duration": "6"}, MediaIntentText, "", "6"},
 		{"current Veo first last 4s 1080p", "veo-4-omni", "current", map[string]any{"prompt": "Transition", "mode": "first-last", "duration": "4", "resolution": "1080p", "images": images[:2]}, MediaIntentFrames, "", "4"},
@@ -206,9 +210,281 @@ func TestMediaContractThreeVideoRefreshRetainsExact1218Bindings(t *testing.T) {
 	require.True(t, found)
 	schema, ok = MediaContractSchemaFor(current)
 	require.True(t, ok)
-	assert.NotContains(t, schema["properties"].(map[string]any)["mode"].(map[string]any)["enum"], "extend")
+	assert.Contains(t, schema["properties"].(map[string]any)["mode"].(map[string]any)["enum"], "extend")
 	assert.Contains(t, MediaContractIntents(old["grok-imagine-video"]), "transform")
-	assert.NotContains(t, MediaContractIntents(current), "transform")
+	assert.Contains(t, MediaContractIntents(current), "transform")
+}
+
+func TestMediaContractSixRefreshRetainsExactB7BindingsAndSelections(t *testing.T) {
+	var previous mediaContractSnapshot
+	require.NoError(t, common.Unmarshal(previousB7MediaContractData, &previous))
+	require.Len(t, previous.Models, 6)
+	old := map[string]MediaContract{}
+	for _, contract := range previous.Models {
+		resolved, ok := ResolveMediaContract(contract.ID, MediaContractSHA256(contract))
+		require.True(t, ok, contract.ID)
+		assert.False(t, resolved.previousRules)
+		assert.Equal(t, contract, resolved)
+		current, found := LookupMediaContract(contract.ID)
+		require.True(t, found)
+		assert.NotEqual(t, MediaContractSHA256(contract), MediaContractSHA256(current))
+		_, wrongModel := ResolveMediaContract("ycapi-veo-4-omni", MediaContractSHA256(contract))
+		assert.False(t, wrongModel, "historical digests are never a cross-model fallback")
+		old[contract.NativeID] = resolved
+	}
+	for _, tc := range []struct {
+		model, mode, before, after string
+	}{
+		{"gpt-image-2.6-sunburst", "text-to-image", "1K", "4K"},
+		{"gpt-image-2.6-flare", "text-to-image", "1K", "4K"},
+		{"seedance-2-0-special", "text-to-video", "720p", "480p"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			current, ok := LookupMediaContract(tc.model)
+			require.True(t, ok)
+			input := map[string]any{"prompt": "Synthetic selection preservation", "mode": tc.mode}
+			normalized, err := ValidateMediaContractParamsFor(current, input, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.after, normalized["resolution"])
+			assert.NotContains(t, input, "resolution", "defaults never mutate the caller's draft")
+			prior, err := ValidateMediaContractParamsFor(old[tc.model], input, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.before, prior["resolution"])
+			input["resolution"] = tc.before
+			normalized, err = ValidateMediaContractParamsFor(current, input, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.before, normalized["resolution"], "an explicit old valid choice is not upgraded")
+			assert.Equal(t, tc.before, input["resolution"])
+		})
+	}
+	video := map[string]MediaAssetMetadata{"asset:video": {Kind: "video", Bytes: 1024, Width: 1920, Height: 1080, DurationSeconds: 6, MIMEType: "video/mp4", Format: "mp4"}}
+	_, err := ValidateMediaContractParamsFor(old["grok-imagine-video"], map[string]any{"prompt": "Continue", "mode": "extend", "duration": "10", "videos": []string{"asset:video"}}, video)
+	require.ErrorContains(t, err, "choice is unavailable", "b7 retains its exact disabled extension declaration")
+	current, ok := LookupMediaContract("grok-imagine-video")
+	require.True(t, ok)
+	require.ErrorContains(t, ValidateMediaParameterConditions(current, map[string]any{"mode": "text-to-video", "resolution": "480p", "aspect_ratio": "16:9", "count": float64(1), "duration": "30"}), "delivery specification is unavailable")
+}
+
+func TestMediaContractMuseFreshRulesKeepMaterialsAndHistoricalSourceRole(t *testing.T) {
+	current, ok := LookupMediaContract("muse-video")
+	require.True(t, ok)
+	var previous mediaContractSnapshot
+	require.NoError(t, common.Unmarshal(previousB7MediaContractData, &previous))
+	var old MediaContract
+	for _, contract := range previous.Models {
+		if contract.ID == current.ID {
+			var found bool
+			old, found = ResolveMediaContract(contract.ID, MediaContractSHA256(contract))
+			require.True(t, found)
+		}
+	}
+	require.NotEmpty(t, old.ID)
+	assert.NotContains(t, current.Parameters, "videos", "no upload field is invented to repair contradictory supplier metadata")
+	assert.Contains(t, old.Parameters, "videos")
+	conditions := MediaContractParameterConditions(current)
+	require.NotNil(t, conditions)
+	require.Len(t, conditions.Rules, 1)
+	assert.Equal(t, []any{"extend"}, conditions.Rules[0].DisallowedValues)
+	require.ErrorContains(t, ValidateMediaParameterConditions(current, map[string]any{"mode": "extend"}), "source video field")
+	require.NoError(t, ValidateMediaParameterConditions(current, map[string]any{"mode": "reference"}))
+	assert.Nil(t, MediaContractParameterConditions(old), "the exact b7 source role keeps its original interpretation")
+	images := []string{"asset:image1", "asset:image2", "asset:image3", "asset:image4", "asset:image5", "asset:image6", "asset:image7", "asset:image8", "asset:image9"}
+	assets := map[string]MediaAssetMetadata{}
+	for _, image := range images {
+		assets[image] = MediaAssetMetadata{Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png", Format: "png"}
+	}
+	assets["asset:video"] = MediaAssetMetadata{Kind: "video", Bytes: 1024, Width: 1920, Height: 1080, DurationSeconds: 6, MIMEType: "video/mp4", Format: "mp4"}
+	for _, tc := range []struct {
+		name, mode, duration, style string
+		count                       int
+		rejected                    bool
+	}{
+		{"reference old 1s explicitly rejected", "reference", "1", "none", 1, true},
+		{"reference 5s four images", "reference", "5", "none", 4, false},
+		{"reference 5s fifth image rejected", "reference", "5", "none", 5, true},
+		{"reference 10s nine images", "reference", "10", "none", 9, false},
+		{"reference 20s eight images", "reference", "20", "none", 8, false},
+		{"reference 20s ninth image rejected", "reference", "20", "none", 9, true},
+		{"reference selected 30s retained", "reference", "30", "none", 8, false},
+		{"reference 60s ninth image rejected", "reference", "60", "none", 9, true},
+		{"text 1s rejected", "text-to-video", "1", "none", 0, true},
+		{"text 5s retained", "text-to-video", "5", "none", 0, false},
+		{"first frame 1s style retained", "first-frame", "1", "cinematic_realistic", 1, false},
+		{"reference restricted style rejected", "reference", "30", "cinematic_realistic", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := map[string]any{"prompt": "Synthetic constraints", "mode": tc.mode, "duration": tc.duration, "style_preset": tc.style, "aspect_ratio": "3:2", "count": float64(1)}
+			if tc.count > 0 {
+				input["images"] = images[:tc.count]
+			}
+			before, err := common.Marshal(input)
+			require.NoError(t, err)
+			normalized, err := ValidateMediaContractParamsFor(current, input, assets)
+			if tc.rejected {
+				require.Error(t, err)
+				assert.Nil(t, normalized)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tc.duration, normalized["duration"])
+				assert.Equal(t, "3:2", normalized["aspect_ratio"])
+				if tc.count > 0 {
+					assert.Equal(t, images[:tc.count], normalized["images"])
+				}
+			}
+			after, err := common.Marshal(input)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after))
+		})
+	}
+	_, err := ValidateMediaContractParamsFor(current, map[string]any{"prompt": "Choose duration", "mode": "reference", "images": images[:1]}, assets)
+	require.ErrorContains(t, err, "choice is unavailable", "the invalid raw 1s default is not silently replaced")
+	assert.Equal(t, "1", current.Parameters["duration"].Default)
+	schema, projected := MediaContractSchemaFor(current)
+	require.True(t, projected)
+	assert.NotContains(t, schema["properties"].(map[string]any)["duration"].(map[string]any), "default")
+	_, err = ValidateMediaContractParamsFor(current, map[string]any{"prompt": "Continue", "mode": "extend"}, nil)
+	require.ErrorContains(t, err, "source video field")
+	_, err = ValidateMediaContractParamsFor(current, map[string]any{"prompt": "Continue", "mode": "extend", "videos": []string{"asset:video"}}, assets)
+	require.ErrorContains(t, err, "not declared", "a saved source video cannot be silently discarded")
+	normalized, err := ValidateMediaContractParamsFor(old, map[string]any{"prompt": "Continue", "mode": "extend", "videos": []string{"asset:video"}}, assets)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"asset:video"}, normalized["videos"])
+}
+
+func TestMediaContractMissingSourceModePolicyIsGenericAndPreservesOtherRules(t *testing.T) {
+	contract := MediaContract{NativeID: "synthetic-missing-role", Parameters: map[string]MediaParameter{
+		"mode": mediaConstraintParameter(t, `{"type":"enum","enum":["text-to-video","extend"],"options":[{"value":"extend","ref_min_videos":1}]}`),
+	}}
+	require.ErrorContains(t, ValidateMediaParameterConditions(contract, map[string]any{"mode": "extend"}), "source video field")
+	require.NoError(t, ValidateMediaParameterConditions(contract, map[string]any{"mode": "text-to-video"}))
+	contract.NativeID = "grok-imagine-video"
+	require.Len(t, MediaContractParameterConditions(contract).Rules, 2, "a missing source-role rule cannot replace an existing delivery hold")
+	require.ErrorContains(t, ValidateMediaParameterConditions(contract, map[string]any{"mode": "text-to-video", "resolution": "480p", "aspect_ratio": "16:9", "count": float64(1), "duration": "30"}), "delivery specification is unavailable")
+	contract.Parameters["videos"] = mediaConstraintParameter(t, `{"type":"upload","max_items":1}`)
+	require.Len(t, MediaContractParameterConditions(contract).Rules, 1)
+	require.NoError(t, ValidateMediaParameterConditions(contract, map[string]any{"mode": "extend"}), "a real declared upload role stays available")
+}
+
+func TestMediaContractOmniFreshVideoBoundDoesNotTruncateOrExpandOtherModes(t *testing.T) {
+	current, ok := LookupMediaContract("omni-flash-1-2")
+	require.True(t, ok)
+	var previous mediaContractSnapshot
+	require.NoError(t, common.Unmarshal(previousB7MediaContractData, &previous))
+	var old MediaContract
+	for _, contract := range previous.Models {
+		if contract.ID == current.ID {
+			old, ok = ResolveMediaContract(contract.ID, MediaContractSHA256(contract))
+			require.True(t, ok)
+		}
+	}
+	videos := []string{"asset:v1", "asset:v2", "asset:v3", "asset:v4"}
+	assets := map[string]MediaAssetMetadata{}
+	for _, video := range videos {
+		assets[video] = MediaAssetMetadata{Kind: "video", Bytes: 1024, Width: 1920, Height: 1080, DurationSeconds: 3, MIMEType: "video/mp4", Format: "mp4"}
+	}
+	input := map[string]any{"prompt": "Synthetic reference", "mode": "reference", "duration": "15", "resolution": "720p", "videos": videos[:3]}
+	normalized, err := ValidateMediaContractParamsFor(current, input, assets)
+	require.NoError(t, err)
+	assert.Equal(t, videos[:3], normalized["videos"])
+	assert.Equal(t, "15", normalized["duration"])
+	_, err = ValidateMediaContractParamsFor(old, input, assets)
+	require.ErrorContains(t, err, "too many source assets")
+	input["videos"] = videos
+	_, err = ValidateMediaContractParamsFor(current, input, assets)
+	require.ErrorContains(t, err, "too many source assets")
+	input["videos"], input["mode"] = videos[:2], "edit"
+	delete(input, "duration")
+	_, err = ValidateMediaContractParamsFor(current, input, assets)
+	require.ErrorContains(t, err, "too many source assets", "edit remains limited to one video")
+}
+
+// This source-level export is intentionally not a controller catalog. The
+// controller/Host consumer must retain its actual response envelope separately.
+func TestMediaContractSixAudioParameterInteropExport(t *testing.T) {
+	ids := []string{"ycapi-gpt-image-2.6-sunburst", "ycapi-gpt-image-2.6-flare", "ycapi-seedance-2-0-special", "ycapi-muse-video", "ycapi-grok-imagine-video", "ycapi-omni-flash-1-2", "ycapi-seedance-2-5", "ycapi-kling-avatar", "ycapi-kling-lip-sync"}
+	contracts, err := MediaContracts()
+	require.NoError(t, err)
+	require.Len(t, contracts, 75)
+	available := 0
+	for _, contract := range contracts {
+		if contract.Available {
+			available++
+		}
+	}
+	assert.Equal(t, 74, available, "Magi-special remains unavailable")
+	rows := []map[string]any{}
+	for _, id := range ids {
+		contract, found := LookupMediaContract(id)
+		require.True(t, found)
+		schema, projected := MediaContractSchemaFor(contract)
+		require.True(t, projected)
+		fields, err := AssetFields(contract)
+		require.NoError(t, err)
+		rows = append(rows, map[string]any{"id": id, "contract": contract, "contract_sha256": MediaContractSHA256(contract), "parameters_schema": schema,
+			"asset_fields": fields, "intents": MediaContractIntents(contract), "material_conditions": MediaContractMaterialConditions(contract), "parameter_conditions": MediaContractParameterConditions(contract)})
+	}
+	images := []string{"https://assets.invalid/original-1.png", "https://assets.invalid/original-2.png"}
+	videos := []string{"https://assets.invalid/original-1.mp4", "https://assets.invalid/original-2.mp4", "https://assets.invalid/original-3.mp4"}
+	audio, longVideo := "https://assets.invalid/original-30.wav", "https://assets.invalid/original-30.mp4"
+	metadata := map[string]MediaAssetMetadata{}
+	for _, ref := range images {
+		metadata[ref] = MediaAssetMetadata{Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png", Format: "png"}
+	}
+	for _, ref := range videos {
+		metadata[ref] = MediaAssetMetadata{Kind: "video", Bytes: 1024, Width: 1280, Height: 720, FPS: 24, DurationSeconds: 3, MIMEType: "video/mp4", Format: "mp4"}
+	}
+	metadata[audio] = MediaAssetMetadata{Kind: "audio", Bytes: 1024, DurationSeconds: 30, MIMEType: "audio/wav", Format: "wav"}
+	metadata[longVideo] = MediaAssetMetadata{Kind: "video", Bytes: 1024, Width: 1280, Height: 720, FPS: 24, DurationSeconds: 30, MIMEType: "video/mp4", Format: "mp4"}
+	examples := []map[string]any{}
+	for _, tc := range []struct {
+		name, model string
+		intent      MediaRuntimeIntent
+		params      map[string]any
+		rejection   string
+	}{
+		{"sunburst-selected1K-two-ordered-images", ids[0], MediaIntentReference, map[string]any{"prompt": "Synthetic original choices", "mode": "multi-reference", "resolution": "1K", "images": images}, ""},
+		{"flare-selected1K-two-ordered-images", ids[1], MediaIntentReference, map[string]any{"prompt": "Synthetic original choices", "mode": "multi-reference", "resolution": "1K", "images": images}, ""},
+		{"seedance-special-selected720p", ids[2], MediaIntentReference, map[string]any{"prompt": "Synthetic original choices", "mode": "reference", "resolution": "720p", "duration": "15", "images": images}, ""},
+		{"muse-selected30-two-ordered-images", ids[3], MediaIntentReference, map[string]any{"prompt": "Synthetic original choices", "mode": "reference", "duration": "30", "aspect_ratio": "16:9", "count": float64(1), "images": images}, ""},
+		{"grok-selected30-480p-two-ordered-images", ids[4], MediaIntentFrames, map[string]any{"prompt": "Synthetic original choices", "mode": "first-frame", "duration": "30", "resolution": "480p", "aspect_ratio": "16:9", "count": float64(1), "images": images}, ""},
+		{"omni-three-ordered-videos", ids[5], MediaIntentReference, map[string]any{"prompt": "Synthetic original choices", "mode": "reference", "duration": "15", "resolution": "720p", "count": float64(1), "videos": videos}, ""},
+		{"seedance-official-audio30", ids[6], MediaIntentReference, map[string]any{"prompt": "Synthetic original choices", "mode": "reference", "quality": "标准", "duration": "30", "resolution": "480p", "aspect_ratio": "16:9", "count": float64(1), "audios": []string{audio}}, ""},
+		{"avatar-audio30", ids[7], MediaIntentTransform, map[string]any{"mode": "avatar", "quality": "std", "count": float64(1), "images": images[:1], "audios": []string{audio}}, ""},
+		{"lip-sync-audio30-video30", ids[8], MediaIntentTransform, map[string]any{"mode": "lip-sync", "count": float64(1), "original_audio_volume": float64(0), "sound_volume": float64(1), "videos": []string{longVideo}, "audios": []string{audio}}, ""},
+		{"muse-invalid-default-requires-explicit-correction", ids[3], MediaIntentReference, map[string]any{"prompt": "Synthetic invalid default", "mode": "reference", "images": images}, "choice is unavailable"},
+		{"muse-undeclared-video-is-not-dropped", ids[3], MediaIntentTransform, map[string]any{"prompt": "Synthetic invalid role", "mode": "extend", "videos": videos[:1]}, "field is not declared"},
+		{"seedance-special-old30-is-not-downgraded", ids[2], MediaIntentReference, map[string]any{"prompt": "Synthetic invalid selection", "mode": "reference", "duration": "30", "resolution": "720p", "images": images}, "duration"},
+		{"unknown-parameter-is-not-silently-dropped", ids[0], MediaIntentText, map[string]any{"prompt": "Synthetic unknown control", "future_undeclared_control": "retain"}, "field is not declared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contract, found := LookupMediaContract(tc.model)
+			require.True(t, found)
+			before, err := common.Marshal(tc.params)
+			require.NoError(t, err)
+			normalized, err := ValidateMediaContractParamsFor(contract, tc.params, metadata)
+			row := map[string]any{"name": tc.name, "model": tc.model, "intent": tc.intent, "input": tc.params, "expected_rejection": tc.rejection}
+			if tc.rejection != "" {
+				require.ErrorContains(t, err, tc.rejection)
+				assert.Nil(t, normalized)
+				row["rejected"] = true
+			} else {
+				require.NoError(t, err)
+				wire, err := BuildMediaRuntimeRequestFor(contract, normalized, "synthetic-no-network", "synthetic-no-task-submit", tc.intent)
+				require.NoError(t, err)
+				row["normalized"], row["native_request"] = normalized, wire
+			}
+			after, err := common.Marshal(tc.params)
+			require.NoError(t, err)
+			assert.Equal(t, string(before), string(after), "neither invalid controls nor materials are rewritten")
+			examples = append(examples, row)
+		})
+	}
+	encoded, err := common.Marshal(map[string]any{"request_id": "91181573-d922-4413-bf98-ff915cdd0e8f", "synthetic": true,
+		"layer": "actual Go contract/schema/normalization export; not a controller response or supplier generation", "source_binding_sha256": reviewedMediaContractSourceSHA256,
+		"declared_models": len(contracts), "available_models": available, "target_ids": ids, "models": rows, "examples": examples, "asset_metadata": metadata,
+		"network_calls": 0, "generation_posts": 0, "wallet_writes": 0, "execution_qualified": false})
+	require.NoError(t, err)
+	t.Logf("YC_SIX_AUDIO_CONTRACT_EXPORT %s", encoded)
 }
 
 func TestMediaContractHTTPURLFormatIsGenericAndDoesNotRewriteValues(t *testing.T) {

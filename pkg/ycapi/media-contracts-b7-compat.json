@@ -1,0 +1,3391 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-12-19T06:44:36.805113+00:00",
+  "source_sha256": "71256becf1ea327d76cb4325f0059b6b3769afba661da935d82804aba2253813",
+  "sources": [],
+  "models": [
+    {
+      "id": "ycapi-gpt-image-2.6-sunburst",
+      "native_id": "gpt-image-2.6-sunburst",
+      "upstream_public_id": "gt-image-2.6-sunburst",
+      "kind": "image",
+      "name": "GT Image 2.6 Sunb",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "1:1",
+          "description": "图片的宽高比例。",
+          "enum": [
+            "1:1",
+            "auto",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "5:4",
+            "4:5",
+            "16:9",
+            "9:16",
+            "21:9",
+            "9:21"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image."
+          },
+          "options": [
+            {
+              "description": "1024x1024 / 2048x2048 / 2880x2880",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "description": "由模型按画面内容选择比例 (有参考图时跟参考图形状)",
+              "description_en": "The model picks the ratio from the picture content (follows the shape of the reference image when there is one)",
+              "label": "自适应",
+              "label_en": "Adaptive",
+              "value": "auto"
+            },
+            {
+              "description": "1536x1024 / 3072x2048 / 3456x2304",
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "value": "3:2"
+            },
+            {
+              "description": "1024x1536 / 2048x3072 / 2304x3456",
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "value": "2:3"
+            },
+            {
+              "description": "1280x960 / 2560x1920 / 3200x2400",
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "value": "4:3"
+            },
+            {
+              "description": "960x1280 / 1920x2560 / 2400x3200",
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "value": "3:4"
+            },
+            {
+              "description": "1280x1024 / 2560x2048 / 3216x2576",
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "value": "5:4"
+            },
+            {
+              "description": "1024x1280 / 2048x2560 / 2576x3216",
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "value": "4:5"
+            },
+            {
+              "description": "1920x1088 / 2048x1152 / 3840x2160",
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "1088x1920 / 1152x2048 / 2160x3840",
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "description": "2016x864 / 2688x1152 / 3840x1648",
+              "label": "21:9 超宽",
+              "label_en": "21:9 Ultrawide",
+              "value": "21:9"
+            },
+            {
+              "description": "864x2016 / 1152x2688 / 1648x3840",
+              "label": "9:21 超长",
+              "label_en": "9:21 Extra tall",
+              "value": "9:21"
+            }
+          ],
+          "pixel_size": {
+            "multiple_of": 16,
+            "max_edge": 3840,
+            "aspect_max": 3,
+            "min_pixels": 1310720,
+            "max_pixels": 8294400
+          },
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "frame_count": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "gif"
+            ]
+          },
+          "default": 9,
+          "description": "GIF 动图的帧数 2–16，默认 9 帧；帧数越多动作越细，每帧画面越小。",
+          "label": {
+            "en": "Frame count",
+            "zh": "动图帧数"
+          },
+          "localized_description": {
+            "en": "Number of frames in the GIF, 2-16, default 9; more frames give finer motion but a smaller picture per frame."
+          },
+          "max": 16,
+          "min": 2,
+          "required": false,
+          "type": "int",
+          "ui_widget": "slider"
+        },
+        "frame_duration_ms": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "gif"
+            ]
+          },
+          "default": 200,
+          "description": "GIF 每一帧停留的时间，单位毫秒，20–655350，默认 200；数值越小播放越快。",
+          "label": {
+            "en": "Frame duration (ms)",
+            "zh": "每帧时长（毫秒）"
+          },
+          "localized_description": {
+            "en": "How long each GIF frame stays on screen, in milliseconds, 20-655350, default 200; a smaller value plays faster."
+          },
+          "max": 655350,
+          "min": 20,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传图片作为参考",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Upload images as references."
+          },
+          "max_bytes": 26214400,
+          "max_items": 16,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "image-edit",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传 1 张待编辑图, AI 按提示词改写",
+              "description_en": "Upload 1 image to edit; the AI rewrites it according to the prompt",
+              "label": "图编辑",
+              "label_en": "Image edit",
+              "ref_max": 1,
+              "value": "image-edit"
+            },
+            {
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "moderation": {
+          "affects_l2": false,
+          "default": "low",
+          "description": "宽松：减少对合规内容的误拦截（默认）；标准：使用模型默认审核强度。",
+          "enum": [
+            "low",
+            "auto"
+          ],
+          "label": {
+            "en": "Moderation",
+            "zh": "内容审核"
+          },
+          "localized_description": {
+            "en": "Relaxed: fewer false blocks on compliant content (default); Standard: uses the model's default moderation strength."
+          },
+          "options": [
+            {
+              "description": "减少误拦截（默认）",
+              "description_en": "Fewer false blocks (default)",
+              "is_default": true,
+              "label": "宽松",
+              "label_en": "Relaxed",
+              "value": "low"
+            },
+            {
+              "description": "模型默认审核强度",
+              "description_en": "The model's default moderation strength",
+              "label": "标准",
+              "label_en": "Standard",
+              "value": "auto"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "output_format": {
+          "affects_l2": false,
+          "default": "jpeg",
+          "description": "PNG 无损，文件较大；JPEG 体积小，适合分享与快速加载；GIF 为循环动图；SVG 为矢量图，可任意缩放不失真。",
+          "enum": [
+            "png",
+            "jpeg",
+            "gif",
+            "svg"
+          ],
+          "label": {
+            "en": "Output format",
+            "zh": "输出格式"
+          },
+          "localized_description": {
+            "en": "PNG is lossless and the file is larger; JPEG is smaller and suits sharing and fast loading; GIF is a looping animation; SVG is a vector image that scales without losing quality."
+          },
+          "options": [
+            {
+              "description": "无损，体积大",
+              "description_en": "Lossless, large size",
+              "label": "PNG",
+              "value": "png"
+            },
+            {
+              "description": "有损，体积小",
+              "description_en": "Lossy, small size",
+              "is_default": true,
+              "label": "JPEG",
+              "value": "jpeg"
+            },
+            {
+              "description": "循环动图，尺寸由帧数决定，不支持选比例和分辨率",
+              "description_en": "Looping animation; the size is decided by the frame count; ratio and resolution cannot be chosen",
+              "label": "GIF 动图",
+              "label_en": "Animated GIF",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 12
+              },
+              "value": "gif"
+            },
+            {
+              "description": "矢量图，可任意缩放不失真，不支持选比例、分辨率和画质",
+              "description_en": "Vector image, scales without distortion; ratio, resolution and quality cannot be chosen",
+              "label": "SVG 矢量图",
+              "label_en": "SVG vector graphic",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 12
+              },
+              "value": "svg"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "quality": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "low",
+          "description": "生成图片的质量。档位越高细节越好、价格越高。",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "label": {
+            "en": "Image quality",
+            "zh": "图片质量"
+          },
+          "localized_description": {
+            "en": "Quality of the generated image. A higher level gives better detail and a higher price."
+          },
+          "options": [
+            {
+              "description": "成本最低",
+              "description_en": "Lowest cost",
+              "is_default": true,
+              "label": "低",
+              "label_en": "Low",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 12
+              },
+              "value": "low"
+            },
+            {
+              "description": "均衡",
+              "description_en": "Balanced",
+              "label": "中",
+              "label_en": "Medium",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 12
+              },
+              "value": "medium"
+            },
+            {
+              "description": "细节与质感更好",
+              "description_en": "Better detail and texture",
+              "label": "高",
+              "label_en": "High",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 12
+              },
+              "value": "high"
+            },
+            {
+              "description": "生成更精细、出图更慢，价格明显更高",
+              "description_en": "Finer generation, slower output; the price is clearly higher",
+              "label": "超高",
+              "label_en": "Ultra",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 12
+              },
+              "value": "xhigh"
+            },
+            {
+              "description": "生成最精细、出图最慢，价格最高",
+              "description_en": "Finest generation, slowest output, highest price",
+              "label": "极致",
+              "label_en": "Extreme",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 12
+              },
+              "value": "max"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "resolution": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "1K",
+          "description": "图片清晰度。部分比例只能选部分分辨率。",
+          "enum": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Image sharpness. Some aspect ratios offer only some resolutions."
+          },
+          "options": [
+            {
+              "description": "约1024像素，生成速度快",
+              "description_en": "About 1024 pixels, fast generation",
+              "is_default": true,
+              "label": "1K 标清",
+              "label_en": "1K SD",
+              "value": "1K"
+            },
+            {
+              "description": "约2048像素，画质清晰",
+              "description_en": "About 2048 pixels, sharp image quality",
+              "label": "2K 高清",
+              "label_en": "2K HD",
+              "value": "2K"
+            },
+            {
+              "description": "约2880-3840像素，超高清",
+              "description_en": "About 2880-3840 pixels, ultra HD",
+              "label": "4K 超清",
+              "label_en": "4K Ultra HD",
+              "value": "4K"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 32000,
+      "max_prompt_bytes": 0,
+      "masked_edit": true,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-gpt-image-2.6-flare",
+      "native_id": "gpt-image-2.6-flare",
+      "upstream_public_id": "gt-image-2.6-flare",
+      "kind": "image",
+      "name": "GT Image 2.6 Flare",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "1:1",
+          "description": "图片的宽高比例。",
+          "enum": [
+            "1:1",
+            "auto",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "5:4",
+            "4:5",
+            "16:9",
+            "9:16",
+            "21:9",
+            "9:21"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image."
+          },
+          "options": [
+            {
+              "description": "1024x1024 / 2048x2048 / 2880x2880",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "description": "由模型按画面内容选择比例 (有参考图时跟参考图形状)",
+              "description_en": "The model picks the ratio from the picture content (follows the shape of the reference image when there is one)",
+              "label": "自适应",
+              "label_en": "Adaptive",
+              "value": "auto"
+            },
+            {
+              "description": "1536x1024 / 3072x2048 / 3456x2304",
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "value": "3:2"
+            },
+            {
+              "description": "1024x1536 / 2048x3072 / 2304x3456",
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "value": "2:3"
+            },
+            {
+              "description": "1280x960 / 2560x1920 / 3200x2400",
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "value": "4:3"
+            },
+            {
+              "description": "960x1280 / 1920x2560 / 2400x3200",
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "value": "3:4"
+            },
+            {
+              "description": "1280x1024 / 2560x2048 / 3216x2576",
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "value": "5:4"
+            },
+            {
+              "description": "1024x1280 / 2048x2560 / 2576x3216",
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "value": "4:5"
+            },
+            {
+              "description": "1920x1088 / 2048x1152 / 3840x2160",
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "1088x1920 / 1152x2048 / 2160x3840",
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "description": "2016x864 / 2688x1152 / 3840x1648",
+              "label": "21:9 超宽",
+              "label_en": "21:9 Ultrawide",
+              "value": "21:9"
+            },
+            {
+              "description": "864x2016 / 1152x2688 / 1648x3840",
+              "label": "9:21 超长",
+              "label_en": "9:21 Extra tall",
+              "value": "9:21"
+            }
+          ],
+          "pixel_size": {
+            "multiple_of": 16,
+            "max_edge": 3840,
+            "aspect_max": 3,
+            "min_pixels": 1310720,
+            "max_pixels": 8294400
+          },
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "frame_count": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "gif"
+            ]
+          },
+          "default": 9,
+          "description": "GIF 动图的帧数 2–16，默认 9 帧；帧数越多动作越细，每帧画面越小。",
+          "label": {
+            "en": "Frame count",
+            "zh": "动图帧数"
+          },
+          "localized_description": {
+            "en": "Number of frames in the GIF, 2-16, default 9; more frames give finer motion but a smaller picture per frame."
+          },
+          "max": 16,
+          "min": 2,
+          "required": false,
+          "type": "int",
+          "ui_widget": "slider"
+        },
+        "frame_duration_ms": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "gif"
+            ]
+          },
+          "default": 200,
+          "description": "GIF 每一帧停留的时间，单位毫秒，20–655350，默认 200；数值越小播放越快。",
+          "label": {
+            "en": "Frame duration (ms)",
+            "zh": "每帧时长（毫秒）"
+          },
+          "localized_description": {
+            "en": "How long each GIF frame stays on screen, in milliseconds, 20-655350, default 200; a smaller value plays faster."
+          },
+          "max": 655350,
+          "min": 20,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传图片作为参考",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Upload images as references."
+          },
+          "max_bytes": 26214400,
+          "max_items": 16,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "image-edit",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传 1 张待编辑图, AI 按提示词改写",
+              "description_en": "Upload 1 image to edit; the AI rewrites it according to the prompt",
+              "label": "图编辑",
+              "label_en": "Image edit",
+              "ref_max": 1,
+              "value": "image-edit"
+            },
+            {
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "moderation": {
+          "affects_l2": false,
+          "default": "low",
+          "description": "宽松：减少对合规内容的误拦截（默认）；标准：使用模型默认审核强度。",
+          "enum": [
+            "low",
+            "auto"
+          ],
+          "label": {
+            "en": "Moderation",
+            "zh": "内容审核"
+          },
+          "localized_description": {
+            "en": "Relaxed: fewer false blocks on compliant content (default); Standard: uses the model's default moderation strength."
+          },
+          "options": [
+            {
+              "description": "减少误拦截（默认）",
+              "description_en": "Fewer false blocks (default)",
+              "is_default": true,
+              "label": "宽松",
+              "label_en": "Relaxed",
+              "value": "low"
+            },
+            {
+              "description": "模型默认审核强度",
+              "description_en": "The model's default moderation strength",
+              "label": "标准",
+              "label_en": "Standard",
+              "value": "auto"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "output_format": {
+          "affects_l2": false,
+          "default": "jpeg",
+          "description": "PNG 无损，文件较大；JPEG 体积小，适合分享与快速加载；GIF 为循环动图；SVG 为矢量图，可任意缩放不失真。",
+          "enum": [
+            "png",
+            "jpeg",
+            "gif",
+            "svg"
+          ],
+          "label": {
+            "en": "Output format",
+            "zh": "输出格式"
+          },
+          "localized_description": {
+            "en": "PNG is lossless and the file is larger; JPEG is smaller and suits sharing and fast loading; GIF is a looping animation; SVG is a vector image that scales without losing quality."
+          },
+          "options": [
+            {
+              "description": "无损，体积大",
+              "description_en": "Lossless, large size",
+              "label": "PNG",
+              "value": "png"
+            },
+            {
+              "description": "有损，体积小",
+              "description_en": "Lossy, small size",
+              "is_default": true,
+              "label": "JPEG",
+              "value": "jpeg"
+            },
+            {
+              "description": "循环动图，尺寸由帧数决定，不支持选比例和分辨率",
+              "description_en": "Looping animation; the size is decided by the frame count; ratio and resolution cannot be chosen",
+              "label": "GIF 动图",
+              "label_en": "Animated GIF",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 10
+              },
+              "value": "gif"
+            },
+            {
+              "description": "矢量图，可任意缩放不失真，不支持选比例、分辨率和画质",
+              "description_en": "Vector image, scales without distortion; ratio, resolution and quality cannot be chosen",
+              "label": "SVG 矢量图",
+              "label_en": "SVG vector graphic",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 10
+              },
+              "value": "svg"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "quality": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "low",
+          "description": "生成图片的质量。档位越高细节越好、价格越高。",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "label": {
+            "en": "Image quality",
+            "zh": "图片质量"
+          },
+          "localized_description": {
+            "en": "Quality of the generated image. A higher level gives better detail and a higher price."
+          },
+          "options": [
+            {
+              "description": "成本最低",
+              "description_en": "Lowest cost",
+              "is_default": true,
+              "label": "低",
+              "label_en": "Low",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 10
+              },
+              "value": "low"
+            },
+            {
+              "description": "均衡",
+              "description_en": "Balanced",
+              "label": "中",
+              "label_en": "Medium",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 10
+              },
+              "value": "medium"
+            },
+            {
+              "description": "细节与质感更好",
+              "description_en": "Better detail and texture",
+              "label": "高",
+              "label_en": "High",
+              "lane_coverage": {
+                "supported": 9,
+                "total": 10
+              },
+              "value": "high"
+            },
+            {
+              "description": "生成更精细、出图更慢，价格明显更高",
+              "description_en": "Finer generation, slower output; the price is clearly higher",
+              "label": "超高",
+              "label_en": "Ultra",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 10
+              },
+              "value": "xhigh"
+            },
+            {
+              "description": "生成最精细、出图最慢，价格最高",
+              "description_en": "Finest generation, slowest output, highest price",
+              "label": "极致",
+              "label_en": "Extreme",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 10
+              },
+              "value": "max"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "resolution": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "1K",
+          "description": "图片清晰度。部分比例只能选部分分辨率。",
+          "enum": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Image sharpness. Some aspect ratios offer only some resolutions."
+          },
+          "options": [
+            {
+              "description": "约1024像素，生成速度快",
+              "description_en": "About 1024 pixels, fast generation",
+              "is_default": true,
+              "label": "1K 标清",
+              "label_en": "1K SD",
+              "value": "1K"
+            },
+            {
+              "description": "约2048像素，画质清晰",
+              "description_en": "About 2048 pixels, sharp image quality",
+              "label": "2K 高清",
+              "label_en": "2K HD",
+              "value": "2K"
+            },
+            {
+              "description": "约2880-3840像素，超高清",
+              "description_en": "About 2880-3840 pixels, ultra HD",
+              "label": "4K 超清",
+              "label_en": "4K Ultra HD",
+              "value": "4K"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 32000,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-seedance-2-0-special",
+      "native_id": "seedance-2-0-special",
+      "upstream_public_id": "seedance-2-0-special",
+      "kind": "video",
+      "name": "Seedance 2.0 · 特价按次",
+      "available": true,
+      "capabilities": [
+        "文生视频",
+        "图生视频",
+        "首尾帧",
+        "视频参考",
+        "音频参考",
+        "参考生",
+        "原生音轨",
+        "720p",
+        "按次特价"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "default": "9:16",
+          "enum": [
+            "9:16",
+            "16:9",
+            "21:9",
+            "1:1",
+            "4:3",
+            "3:4"
+          ],
+          "enum_values_by_quality": {
+            "快速": [
+              "16:9",
+              "1:1",
+              "21:9",
+              "3:4",
+              "4:3",
+              "9:16"
+            ],
+            "标准": [
+              "16:9",
+              "1:1",
+              "21:9",
+              "3:4",
+              "4:3",
+              "9:16"
+            ],
+            "高清": [
+              "16:9",
+              "21:9",
+              "9:16"
+            ]
+          },
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "视频比例"
+          },
+          "options": [
+            {
+              "description": "适合短视频平台",
+              "description_en": "Suited for short-video platforms",
+              "is_default": true,
+              "label": "竖屏 9:16",
+              "label_en": "9:16 Portrait",
+              "lane_coverage": {
+                "supported": 23,
+                "total": 24
+              },
+              "value": "9:16"
+            },
+            {
+              "description": "适合电脑、电视",
+              "description_en": "Suited for computers and TVs",
+              "label": "横屏 16:9",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "电影宽银幕",
+              "description_en": "Cinemascope",
+              "label": "宽幅 21:9",
+              "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 24
+              },
+              "value": "21:9"
+            },
+            {
+              "description": "适合社交方图",
+              "description_en": "Suited for social media square images",
+              "label": "方形 1:1",
+              "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 10,
+                "total": 24
+              },
+              "value": "1:1"
+            },
+            {
+              "description": "传统电视比例",
+              "description_en": "Traditional TV ratio",
+              "label": "横屏 4:3",
+              "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 24
+              },
+              "value": "4:3"
+            },
+            {
+              "description": "传统竖版比例",
+              "description_en": "Traditional portrait ratio",
+              "label": "竖屏 3:4",
+              "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 24
+              },
+              "value": "3:4"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "audios": {
+          "affects_l2": false,
+          "combined_duration_budget": true,
+          "description": "参考音频 (≤3 个, 合计 ≤15s, 单段 ≤15MB, 用于 BGM/节拍/配音; 不能单独用, 需配 ≥1 图或视频). prompt 用 @音频1~@音频3 引用.",
+          "label": {
+            "en": "Reference audio",
+            "zh": "参考音频"
+          },
+          "lane_coverage": {
+            "supported": 9,
+            "total": 24
+          },
+          "localized_description": {
+            "en": "Reference audio (≤3, total ≤15s, each ≤15MB, for BGM / beat / voice-over; cannot be used alone, needs at least 1 image or video). In the prompt, refer to them as @Audio1 to @Audio3."
+          },
+          "max_bytes": 15728640,
+          "max_items": 3,
+          "max_items_by_mode": {
+            "first-frame": 0,
+            "first-last": 0,
+            "reference": 3,
+            "text-to-video": 0
+          },
+          "max_total_duration_sec": 15,
+          "min_duration_sec": 1.8,
+          "required": false,
+          "requires_visual_reference": true,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的视频数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of videos to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "duration": {
+          "affects_l2": true,
+          "default": "15",
+          "description": "视频固定 15 秒一口价（一条多模态素材融合）。",
+          "enum": [
+            "15"
+          ],
+          "label": {
+            "en": "Duration",
+            "zh": "视频时长"
+          },
+          "localized_description": {
+            "en": "Video fixed at 15 seconds at a flat price (one multimodal-material fusion)."
+          },
+          "options": [
+            {
+              "description": "特价一口价固定 15 秒（一条多模态素材融合）",
+              "description_en": "Special flat price, fixed at 15 seconds (one multimodal material blend)",
+              "is_default": true,
+              "label": "15秒（特价一口价）",
+              "label_en": "15s (special flat price)",
+              "value": "15"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "images": {
+          "affects_l2": false,
+          "aspect_max": 2.5,
+          "aspect_min": 0.4,
+          "description": "参考图片 (≤9 张, 人物形象/场景/画风/构图). prompt 用 @图片1~@图片9 引用. 首/尾帧另走 mode=first-frame / first-last (本模型两厂均真支持首尾帧, ¥真打抽帧实证).",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Reference images (≤9; character look / scene / art style / composition). In the prompt, refer to them as @Image1 to @Image9. First / last frames use mode=first-frame / first-last instead (both providers of this model genuinely support first and last frames)."
+          },
+          "max_bytes": 5242880,
+          "max_edge_px": 6000,
+          "max_items": 9,
+          "max_items_by_mode": {
+            "first-frame": 9,
+            "first-last": 9,
+            "reference": 9,
+            "text-to-video": 0
+          },
+          "min_edge_px": 300,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "first-frame",
+          "description": "text-to-video=纯文生 / first-frame=首帧图生视频 (视频从这张图开始, 锁人物) / first-last=首尾帧 (给起止两张图, 中间自动过渡) / reference=参考生 (图/视频/音频多模态素材融合).",
+          "enum": [
+            "reference",
+            "first-frame",
+            "first-last",
+            "text-to-video"
+          ],
+          "enum_values_by_quality": {
+            "快速": [
+              "first-frame",
+              "first-last",
+              "reference",
+              "text-to-video"
+            ],
+            "标准": [
+              "first-frame",
+              "first-last",
+              "reference",
+              "text-to-video"
+            ],
+            "高清": [
+              "first-last",
+              "reference",
+              "text-to-video"
+            ]
+          },
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "text-to-video = plain text-to-video / first-frame = generate a video from a first-frame image (the video starts from this image and locks the character) / first-last = first and last frames (give a start image and an end image, and the middle transitions automatically) / reference = reference-based generation (fuses multimodal material: images / video / audio)."
+          },
+          "options": [
+            {
+              "description": "图/视频/音频多模态素材融合",
+              "description_en": "Multimodal blending of image / video / audio materials",
+              "label": "参考生",
+              "label_en": "Reference to video",
+              "value": "reference"
+            },
+            {
+              "description": "视频从这张图开始, 锁住人物/构图",
+              "description_en": "The video starts from this image, locking the character / composition",
+              "is_default": true,
+              "label": "首帧生视频",
+              "label_en": "First frame to video",
+              "lane_coverage": {
+                "supported": 6,
+                "total": 24
+              },
+              "ref_min": 1,
+              "value": "first-frame"
+            },
+            {
+              "description": "给起止两张图, 中间自动过渡",
+              "description_en": "Give a start image and an end image; the transition in between is generated automatically",
+              "label": "首尾帧",
+              "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 24
+              },
+              "ref_min": 2,
+              "value": "first-last"
+            },
+            {
+              "description": "纯 prompt",
+              "description_en": "Prompt only",
+              "label": "文生视频",
+              "label_en": "Text to video",
+              "lane_coverage": {
+                "supported": 11,
+                "total": 24
+              },
+              "value": "text-to-video"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "quality": {
+          "affects_l2": true,
+          "default": "标准",
+          "description": "版本档（跟官方直连 doubao 统一命名 标准/Fast/Mini）：标准=官方满血·真人脸直接过·约100%成功(真人短剧首选) / Fast=不卡真人·出片更快(赶时间) / Mini=性价比最高·稳定支持人脸(普通漫剧/电商推荐，默认最省)。",
+          "enum": [
+            "高清",
+            "快速",
+            "标准"
+          ],
+          "enum_values_by_quality": {
+            "快速": [
+              "快速",
+              "标准",
+              "高清"
+            ],
+            "标准": [
+              "快速",
+              "标准"
+            ],
+            "高清": [
+              "快速",
+              "高清"
+            ]
+          },
+          "label": {
+            "en": "Version tier",
+            "zh": "版本档位"
+          },
+          "localized_description": {
+            "en": "Version tier (named the same as the official direct Doubao line: Standard / Fast / Mini): Standard = the official full-power tier, real-person faces pass directly, about 100% success (first choice for real-person short dramas) / Fast = does not block real people, quicker output (when in a hurry) / Mini = best value, reliably supports faces (recommended for ordinary comic dramas / e-commerce; the cheapest by default)."
+          },
+          "options": [
+            {
+              "available_when": {
+                "mode": [
+                  "reference",
+                  "first-last",
+                  "text-to-video"
+                ]
+              },
+              "description": "官方满血·真人脸直接过·不卡脸·约100%成功（真人短剧首选）",
+              "description_en": "Official full version, real faces pass directly, no face block, about 100% success (first choice for real-person short dramas)",
+              "label": "官方满血",
+              "label_en": "Full version",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 24
+              },
+              "value": "高清"
+            },
+            {
+              "description": "不卡真人·出片更快·比满血略省（赶时间的真人短剧）",
+              "description_en": "No real-face block, faster output, slightly cheaper than the full version (for real-person short dramas in a hurry)",
+              "label": "Fast",
+              "lane_coverage": {
+                "supported": 12,
+                "total": 24
+              },
+              "value": "快速"
+            },
+            {
+              "description": "稳定支持人脸·不卡脸·性价比最高（普通漫剧/电商推荐，默认最省）",
+              "description_en": "Reliably supports faces, no face block, best value (recommended for regular comic dramas / e-commerce; the cheapest by default)",
+              "is_default": true,
+              "label": "Mini",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 24
+              },
+              "value": "标准"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "resolution": {
+          "affects_l2": false,
+          "default": "720p",
+          "description": "视频清晰度（480P 省费 / 720P 高清）。",
+          "enum": [
+            "720p",
+            "480p"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "清晰度"
+          },
+          "localized_description": {
+            "en": "Video sharpness (480P saves cost / 720P HD)."
+          },
+          "options": [
+            {
+              "is_default": true,
+              "label": "720P 高清",
+              "label_en": "720p HD",
+              "lane_coverage": {
+                "supported": 18,
+                "total": 24
+              },
+              "value": "720p"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "reference",
+                  "first-frame",
+                  "text-to-video"
+                ]
+              },
+              "description": "更省更快",
+              "description_en": "Cheaper and faster",
+              "label": "480P 省费",
+              "label_en": "480p Economy",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 24
+              },
+              "value": "480p"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "videos": {
+          "affects_l2": false,
+          "aspect_max": 2.5,
+          "aspect_min": 0.4,
+          "combined_duration_budget": true,
+          "description": "参考视频 (≤3 段, 合计 ≤15s, 单段 2-15s, 480-720p, 帧率 24-59.94fps 超出自动适配, 用于动作复刻/运镜/镜头节奏). prompt 用 @视频1~@视频3 引用.",
+          "label": {
+            "en": "Reference video",
+            "zh": "参考视频"
+          },
+          "lane_coverage": {
+            "supported": 8,
+            "total": 24
+          },
+          "localized_description": {
+            "en": "Reference videos (≤3 clips, total ≤15s, each 2-15s, 480-720p; frame rates of 24-59.94fps outside the range are adapted automatically; for motion copying / camera movement / shot rhythm). In the prompt, refer to them as @Video1 to @Video3."
+          },
+          "max_bytes": 52428800,
+          "max_edge_px": 1280,
+          "max_fps": 59.94,
+          "max_items": 3,
+          "max_items_by_mode": {
+            "first-frame": 0,
+            "first-last": 0,
+            "reference": 3,
+            "text-to-video": 0
+          },
+          "max_total_duration_sec": 15,
+          "min_duration_sec": 2,
+          "min_edge_px": 300,
+          "min_fps": 24,
+          "min_pixels": 409600,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        }
+      },
+      "frame_reference_exclusive": true,
+      "max_prompt_chars": 20000,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-muse-video",
+      "native_id": "muse-video",
+      "upstream_public_id": "mu-video",
+      "kind": "video",
+      "name": "MU Video",
+      "available": true,
+      "capabilities": [
+        "文生视频",
+        "图生视频",
+        "首尾帧",
+        "参考生视频",
+        "导演模式",
+        "视频续写",
+        "有声视频",
+        "最长60秒"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference",
+              "director"
+            ]
+          },
+          "default": "16:9",
+          "enum": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "画面比例"
+          },
+          "options": [
+            {
+              "description": "适合电脑、电视",
+              "description_en": "Suited for computers and TVs",
+              "is_default": true,
+              "label": "横屏 16:9",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "适合短视频平台",
+              "description_en": "Suited for short-video platforms",
+              "label": "竖屏 9:16",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "label": "方形 1:1",
+              "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "1:1"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference",
+                  "extend"
+                ]
+              },
+              "label": "横屏 4:3",
+              "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "4:3"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference",
+                  "extend"
+                ]
+              },
+              "label": "竖屏 3:4",
+              "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "3:4"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "reference"
+                ]
+              },
+              "description": "仅 10 秒文生 / 参考生",
+              "description_en": "10-second text-to-video / reference-based only",
+              "label": "横屏 3:2",
+              "label_en": "3:2 Landscape",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "3:2"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "reference"
+                ]
+              },
+              "description": "仅 10 秒文生 / 参考生",
+              "description_en": "10-second text-to-video / reference-based only",
+              "label": "竖屏 2:3",
+              "label_en": "2:3 Portrait",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "2:3"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的视频数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of videos to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "duration": {
+          "affects_l2": true,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference",
+              "director"
+            ]
+          },
+          "default": "1",
+          "description": "视频时长 1–10 秒任选, 或 20 / 30 / 40 / 50 / 60 秒 (导演模式可选 10 / 20 / 30 / 60 秒). 成片实际时长可能与所选时长有误差 (偶尔偏短或偏长). 导演模式以外, 实际价格以下单时的估价为准。",
+          "enum": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "20",
+            "30",
+            "40",
+            "50",
+            "60"
+          ],
+          "label": {
+            "en": "Duration",
+            "zh": "视频时长"
+          },
+          "localized_description": {
+            "en": "Video length: any of 1-10 seconds, or 20 / 30 / 40 / 50 / 60 seconds (director mode offers 10 / 20 / 30 / 60 seconds). The actual length of the finished clip may differ from the chosen one (occasionally shorter or longer). Outside director mode, the actual price is as estimated when you place the order."
+          },
+          "options": [
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "is_default": true,
+              "label": "1秒",
+              "label_en": "1s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "1"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "2秒",
+              "label_en": "2s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "2"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "3秒",
+              "label_en": "3s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "3"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "4秒",
+              "label_en": "4s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "4"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference",
+                  "extend"
+                ]
+              },
+              "label": "5秒",
+              "label_en": "5s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "5"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "6秒",
+              "label_en": "6s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "6"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "7秒",
+              "label_en": "7s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "7"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "8秒",
+              "label_en": "8s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "8"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "9秒",
+              "label_en": "9s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "9"
+            },
+            {
+              "label": "10秒",
+              "label_en": "10s",
+              "value": "10"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference",
+                  "director"
+                ]
+              },
+              "label": "20秒",
+              "label_en": "20s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "20"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference",
+                  "director"
+                ]
+              },
+              "label": "30秒",
+              "label_en": "30s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "30"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "40秒",
+              "label_en": "40s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "40"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference"
+                ]
+              },
+              "label": "50秒",
+              "label_en": "50s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "50"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "first-last",
+                  "reference",
+                  "director"
+                ]
+              },
+              "label": "60秒",
+              "label_en": "60s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 3
+              },
+              "value": "60"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "图生视频: 1 张作首帧; 首尾帧: 2 张 (开头 / 结尾); 参考生: 参考图片 (人物形象 / 物品 / 场景等), 最多 9 张 (超过 4 张时仅 10 秒); 视频续写: 可选 1 张, 让其中的人物或物品出现在续写段. 不传则纯文生.",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Image-to-video: 1 image as the first frame; first-last frames: 2 images (start / end); reference-based generation: reference images (character look / objects / scenes etc.), up to 9 (more than 4 only with 10 seconds); video continuation: optionally 1 image, so the person or object in it appears in the continued part. If none is given it is plain text-to-video."
+          },
+          "max_items": 9,
+          "max_items_by_mode": {
+            "director": 6,
+            "extend": 1,
+            "first-frame": 1,
+            "first-last": 2,
+            "reference": 9,
+            "text-to-video": 0
+          },
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "reference",
+          "description": "text-to-video=纯文生 / first-frame=单图作首帧图生 / first-last=首尾帧 (2 图控制起止) / reference=参考生 (参考图片融合) / director=导演模式 (按剧情自动分镜成片, 可带 ≤6 张角色或场景参考图, 按实际成片秒数计费) / extend=视频续写.",
+          "enum": [
+            "text-to-video",
+            "first-frame",
+            "first-last",
+            "reference",
+            "director",
+            "extend"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "text-to-video = plain text-to-video / first-frame = one image as the first frame / first-last = first and last frames (2 images control the start and end) / reference = reference-based generation (fuses reference images) / director = director mode (automatically splits shots by the story and makes the finished clip; up to 6 character or scene reference images; billed by the actual seconds of the finished clip) / extend = video continuation."
+          },
+          "options": [
+            {
+              "description": "纯文字直接生成",
+              "description_en": "Generate directly from text",
+              "label": "文生视频",
+              "label_en": "Text to video",
+              "value": "text-to-video"
+            },
+            {
+              "description": "单图作首帧",
+              "description_en": "Single image as the first frame",
+              "label": "图生视频",
+              "label_en": "Image to video",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "ref_min": 1,
+              "value": "first-frame"
+            },
+            {
+              "description": "首+尾 2 张控制起止",
+              "description_en": "First + last 2 images control the start and end",
+              "label": "首尾帧",
+              "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "ref_min": 2,
+              "value": "first-last"
+            },
+            {
+              "description": "参考图片融合",
+              "description_en": "Blend reference images",
+              "is_default": true,
+              "label": "参考生",
+              "label_en": "Reference to video",
+              "value": "reference"
+            },
+            {
+              "description": "按剧情自动分镜成片, 按实际成片秒数结算 (先按上限预扣, 多退)",
+              "description_en": "Automatically storyboard to a finished video following the plot, settled by the actual seconds of the finished video (held at the cap first, the difference refunded)",
+              "label": "导演模式",
+              "label_en": "Director mode (story-driven shots, billed by actual seconds)",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "director"
+            },
+            {
+              "description": "上传一段 ≤10 秒视频, 原片保留并接着往后续写, 成片 20 秒",
+              "description_en": "Upload a video of 10 seconds or less; the original is kept and continued afterwards, and the final video is 20 seconds",
+              "label": "视频续写",
+              "label_en": "Video extend (keeps the clip, adds 10s)",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "ref_min_videos": 1,
+              "value": "extend"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "mute_voice": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference",
+              "director"
+            ]
+          },
+          "default": false,
+          "description": "开启后画面中的人物仍按台词和情绪做口型，但音轨里人物不出声，环境音、动作音效和背景音乐保留，方便后期单独配音。默认关闭（人物正常发声）。",
+          "label": {
+            "en": "Mute character voices",
+            "zh": "人物静音"
+          },
+          "localized_description": {
+            "en": "When on, the characters' lips still follow the lines and emotion, but the characters make no sound in the audio track while ambience, action sound effects and background music are kept, which makes separate dubbing afterwards easier. Off by default (characters speak normally)."
+          },
+          "required": false,
+          "type": "bool",
+          "ui_widget": "switch"
+        },
+        "resolution": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference",
+              "director"
+            ]
+          },
+          "default": "720p",
+          "enum": [
+            "720p"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "options": [
+            {
+              "is_default": true,
+              "label": "720P 标准",
+              "label_en": "720p Standard",
+              "value": "720p"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "skill_preset": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference"
+            ]
+          },
+          "description": "给视频附加电影学运镜 / 转场手法，可多选叠加。不选：10 秒以内不加技能，20 秒以上自动用前景遮挡转场；选「关闭」：完全按你的提示词执行（不能与其它技能同选）。",
+          "enum": [
+            "none",
+            "occlusion_wipe",
+            "cut_on_action",
+            "match_cut",
+            "whip_pan",
+            "dolly_zoom_oner",
+            "over_shoulder_axis",
+            "rack_focus_mood",
+            "action_choreography",
+            "manju_director",
+            "dutch_angle_thriller",
+            "micro_drama_hook",
+            "emotion_micro_acting",
+            "xianxia_speed_ramp",
+            "tvc_product_hero",
+            "auteur_wong_kar_wai",
+            "spatial_blocking_continuity"
+          ],
+          "exclusive_options": [
+            "none"
+          ],
+          "label": {
+            "en": "Cinematography skills",
+            "zh": "运镜转场技能"
+          },
+          "localized_description": {
+            "en": "Attach cinematic camera-movement / transition techniques to the video; several can be combined. If none is chosen: no skill is added up to 10 seconds, and clips of 20 seconds or more automatically use a foreground-occlusion transition; choose \"Off\" to follow your prompt exactly (cannot be selected together with other skills)."
+          },
+          "max_items": 16,
+          "options": [
+            {
+              "description": "不注入任何内置技能",
+              "description_en": "No built-in skill is injected",
+              "label": "关闭",
+              "label_en": "Off",
+              "value": "none"
+            },
+            {
+              "description": "用场景内前景物遮住镜头完成无缝转场",
+              "description_en": "Use a foreground object in the scene to cover the lens for a seamless transition",
+              "label": "前景遮挡转场",
+              "label_en": "Occlusion wipe",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "occlusion_wipe"
+            },
+            {
+              "description": "动作发力点切换机位和景别",
+              "description_en": "Switch camera position and shot size at the action's power point",
+              "label": "动接动切镜",
+              "label_en": "Cut on action",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "cut_on_action"
+            },
+            {
+              "description": "图形 / 动作相似性衔接",
+              "description_en": "Match cut by shape / motion similarity",
+              "label": "匹配转场",
+              "label_en": "Match cut",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "match_cut"
+            },
+            {
+              "description": "高速甩镜隐藏剪辑点",
+              "description_en": "Fast whip pans hide the cut points",
+              "label": "甩镜转场",
+              "label_en": "Whip pan",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "whip_pan"
+            },
+            {
+              "description": "希区柯克变焦与推轨",
+              "description_en": "Hitchcock zoom and dolly",
+              "label": "变焦推轨一镜到底",
+              "label_en": "Dolly zoom / one-take",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "dolly_zoom_oner"
+            },
+            {
+              "description": "180 度轴线与越肩调度",
+              "description_en": "180-degree rule and over-the-shoulder staging",
+              "label": "越肩正反打",
+              "label_en": "Over-the-shoulder",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "over_shoulder_axis"
+            },
+            {
+              "description": "浅景深焦点转移与情绪空镜",
+              "description_en": "Shallow depth-of-field focus shifts and mood-establishing empty shots",
+              "label": "虚实焦点转移",
+              "label_en": "Rack focus",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "rack_focus_mood"
+            },
+            {
+              "description": "高燃动作博弈",
+              "description_en": "High-energy action duels",
+              "label": "动作攻防节拍",
+              "label_en": "Action choreography",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "action_choreography"
+            },
+            {
+              "description": "漫剧全流程导演技能",
+              "description_en": "Director skill for the full comic-drama workflow",
+              "label": "漫剧导演",
+              "label_en": "Manju director",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "manju_director"
+            },
+            {
+              "description": "倾斜构图营造悬疑压迫",
+              "description_en": "Tilted framing for suspense and pressure",
+              "label": "荷兰角悬疑",
+              "label_en": "Dutch angle thriller",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "dutch_angle_thriller"
+            },
+            {
+              "description": "短剧开场钩子与付费卡点",
+              "description_en": "Short-drama opening hooks and paywall cliffhangers",
+              "label": "短剧钩子",
+              "label_en": "Micro-drama hook",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "micro_drama_hook"
+            },
+            {
+              "description": "潜台词微表情与呼吸落点",
+              "description_en": "Subtext, micro-expressions and breath landing points",
+              "label": "微表情表演",
+              "label_en": "Emotion micro-acting",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "emotion_micro_acting"
+            },
+            {
+              "description": "仙侠变速运镜与法术因果",
+              "description_en": "Xianxia variable-speed camera moves and spell cause-and-effect",
+              "label": "仙侠变速运镜",
+              "label_en": "Xianxia speed ramp",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "xianxia_speed_ramp"
+            },
+            {
+              "description": "商业 TVC 产品受力与微距质感",
+              "description_en": "Commercial TVC product force and macro texture",
+              "label": "商业产品特写",
+              "label_en": "TVC product hero",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "tvc_product_hero"
+            },
+            {
+              "description": "抽帧霓虹与前景框景",
+              "description_en": "Frame-skip neon and foreground framing",
+              "label": "王家卫风格",
+              "label_en": "Wong Kar-wai style",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "auteur_wong_kar_wai"
+            },
+            {
+              "description": "三维空间走位与道具连戏",
+              "description_en": "3D spatial blocking and prop continuity",
+              "label": "空间走位连戏",
+              "label_en": "Spatial blocking",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "spatial_blocking_continuity"
+            }
+          ],
+          "required": false,
+          "type": "multi_enum",
+          "ui_widget": ""
+        },
+        "style_preset": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference",
+              "director"
+            ]
+          },
+          "default": "none",
+          "description": "给视频附加一套内置画风提示词。选「不指定」则完全由你的提示词和参考图决定风格。",
+          "enum": [
+            "none",
+            "cinematic_realistic",
+            "2d_anime",
+            "3d_xianxia",
+            "american_comic",
+            "cyberpunk_neon",
+            "cyberpunk_noir",
+            "dark_ink_wuxia",
+            "ecommerce_ugc"
+          ],
+          "label": {
+            "en": "Style preset",
+            "zh": "画风预设"
+          },
+          "localized_description": {
+            "en": "Attach a built-in visual-style prompt set to the video. Choosing \"Unspecified\" leaves the style entirely to your prompt and reference images."
+          },
+          "options": [
+            {
+              "description": "不附加内置画风",
+              "description_en": "No built-in art style added",
+              "is_default": true,
+              "label": "不指定",
+              "label_en": "None",
+              "value": "none"
+            },
+            {
+              "description": "好莱坞真人实拍质感",
+              "description_en": "Hollywood live-action look",
+              "label": "真人电影感",
+              "label_en": "Cinematic live-action",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "cinematic_realistic"
+            },
+            {
+              "description": "日漫 / 国漫赛璐璐",
+              "description_en": "Japanese / Chinese comic cel-shading",
+              "label": "2D 动漫",
+              "label_en": "2D anime",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "2d_anime"
+            },
+            {
+              "description": "高清 3D 国漫修仙 / 玄幻",
+              "description_en": "HD 3D Chinese comic cultivation / fantasy",
+              "label": "3D 国漫仙侠",
+              "label_en": "3D xianxia",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "3d_xianxia"
+            },
+            {
+              "description": "欧美暗黑漫画质感",
+              "description_en": "Western dark comic texture",
+              "label": "美漫",
+              "label_en": "American comic",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "american_comic"
+            },
+            {
+              "description": "霓虹科幻",
+              "description_en": "Neon sci-fi",
+              "label": "赛博朋克",
+              "label_en": "Cyberpunk neon",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "cyberpunk_neon"
+            },
+            {
+              "description": "赛博朋克暗黑系",
+              "description_en": "Cyberpunk dark style",
+              "label": "赛博暗黑",
+              "label_en": "Cyberpunk noir",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "cyberpunk_noir"
+            },
+            {
+              "description": "东方水墨武侠电影",
+              "description_en": "Oriental ink-wash martial arts film",
+              "label": "水墨武侠",
+              "label_en": "Ink wuxia",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "dark_ink_wuxia"
+            },
+            {
+              "description": "商品展示 / 真人种草实拍",
+              "description_en": "Product showcase / real-person seeding footage",
+              "label": "电商种草",
+              "label_en": "E-commerce UGC",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 3
+              },
+              "value": "ecommerce_ugc"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "videos": {
+          "affects_l2": false,
+          "description": "视频续写用的源视频 (1 段, ≤10 秒)。成片 = 原视频 + 续写部分, 共 20 秒, 画幅与分辨率跟随原视频。",
+          "duration_tolerance_sec": 0,
+          "label": {
+            "en": "Source video",
+            "zh": "源视频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 3
+          },
+          "localized_description": {
+            "en": "Source video for video continuation (1 clip, ≤10 seconds). Finished clip = the original video + the continuation, 20 seconds in total, and the aspect ratio and resolution follow the original video."
+          },
+          "max_items": 1,
+          "max_items_by_mode": {
+            "director": 0,
+            "extend": 1,
+            "first-frame": 0,
+            "first-last": 0,
+            "reference": 0,
+            "text-to-video": 0
+          },
+          "max_total_duration_sec": 10,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 0,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-grok-imagine-video",
+      "native_id": "grok-imagine-video",
+      "upstream_public_id": "gk-imagine-video",
+      "kind": "video",
+      "name": "GK Imagine 1.0",
+      "available": true,
+      "capabilities": [
+        "文生视频",
+        "图生视频",
+        "首帧参考图",
+        "参考生",
+        "视频延续",
+        "原生音轨"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "reference"
+            ]
+          },
+          "default": "16:9",
+          "description": "视频画幅比例。",
+          "enum": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "3:4",
+            "4:3"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "画面比例"
+          },
+          "localized_description": {
+            "en": "Video aspect ratio."
+          },
+          "options": [
+            {
+              "is_default": true,
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "9:16"
+            },
+            {
+              "label": "1:1 方形",
+              "label_en": "1:1 Square",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "1:1"
+            },
+            {
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "3:4"
+            },
+            {
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "4:3"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的视频数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of videos to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "duration": {
+          "affects_l2": false,
+          "default": "3",
+          "description": "视频时长，系统会按所选模型支持的区间自动适配。",
+          "enum": [
+            "6",
+            "10",
+            "15",
+            "20",
+            "30",
+            "3",
+            "4",
+            "5",
+            "8",
+            "12"
+          ],
+          "label": {
+            "en": "Duration",
+            "zh": "时长"
+          },
+          "localized_description": {
+            "en": "Video length; the system adapts it automatically to the range the chosen model supports."
+          },
+          "options": [
+            {
+              "label": "6秒",
+              "label_en": "6s",
+              "value": "6"
+            },
+            {
+              "label": "10秒",
+              "label_en": "10s",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "10"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "15秒",
+              "label_en": "15s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "15"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "20秒",
+              "label_en": "20s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
+              "value": "20"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "30秒",
+              "label_en": "30s",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
+              "value": "30"
+            },
+            {
+              "is_default": true,
+              "label": "3秒",
+              "label_en": "3s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "3"
+            },
+            {
+              "label": "4秒",
+              "label_en": "4s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "4"
+            },
+            {
+              "label": "5秒",
+              "label_en": "5s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "5"
+            },
+            {
+              "label": "8秒",
+              "label_en": "8s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "8"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "images_when": {
+                "reference": {
+                  "max": 1
+                }
+              },
+              "label": "12秒",
+              "label_en": "12s",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 6
+              },
+              "value": "12"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传参考图 / 底稿。传公网可访问的 http(s) URL, 或 data URL (data:image/...;base64,..., 平台会先转存为公网地址再发给厂商); 单图传字符串, 多图传数组。单张体积与尺寸上限见本字段 max_bytes / max_edge_px。",
+          "localized_description": {
+            "en": "Reference image(s) / base image. Pass a publicly reachable http(s) URL or a data URL (data:image/...;base64,...; the platform stores it and sends the vendor a public URL). Use a string for one image, an array for several. Per-image size limits: see this field's max_bytes / max_edge_px."
+          },
+          "max_bytes": 5242880,
+          "max_items": 7,
+          "max_items_by_mode": {
+            "extend": 0,
+            "first-frame": 7,
+            "reference": 7,
+            "text-to-video": 0
+          },
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "first-frame",
+          "description": "text-to-video=纯 prompt / first-frame=首帧图生视频 / reference=参考生 / extend=视频延长 (上传一段视频接着往后生成, 时长选的是新增部分)。",
+          "enum": [
+            "text-to-video",
+            "first-frame",
+            "reference",
+            "extend"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "text-to-video = prompt only / first-frame = generate a video from a first-frame image / reference = reference-based generation / extend = video extension (upload a video and keep generating after it; the length you choose is the added part)."
+          },
+          "options": [
+            {
+              "label": "文生视频",
+              "label_en": "Text to video",
+              "value": "text-to-video"
+            },
+            {
+              "is_default": true,
+              "label": "首帧",
+              "label_en": "First frame",
+              "ref_min": 1,
+              "value": "first-frame"
+            },
+            {
+              "label": "参考生",
+              "label_en": "Reference to video",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "reference"
+            },
+            {
+              "description": "上传一段 mp4 视频, 从最后一帧接着往后生成; 时长选的是新增部分, 成片 = 原视频 + 新增",
+              "description_en": "Upload an mp4 video and continue generating from its last frame; the duration you pick is the added part, and the final video = the original video + the added part",
+              "label": "视频延长",
+              "label_en": "Video extend (continue a clip; duration is the added part)",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
+              "ref_min_videos": 1,
+              "value": "extend",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "resolution": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "reference"
+            ]
+          },
+          "default": "480p",
+          "description": "视频分辨率。",
+          "enum": [
+            "480p",
+            "720p"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Video resolution."
+          },
+          "options": [
+            {
+              "is_default": true,
+              "label": "480p",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "480p"
+            },
+            {
+              "label": "720p",
+              "value": "720p"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "videos": {
+          "accept_formats": [
+            "mp4"
+          ],
+          "affects_l2": false,
+          "description": "视频延长的源视频 (1 段, 2~15 秒, mp4)。成片 = 源视频 + 新增部分, 按新增秒数与源视频秒数计费。",
+          "label": {
+            "en": "Source video",
+            "zh": "源视频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 6
+          },
+          "localized_description": {
+            "en": "Source video for video extension (1 clip, 2-15 seconds, mp4). Finished clip = the source video + the added part, billed by the added seconds and the source video's seconds."
+          },
+          "max_items": 1,
+          "max_items_by_mode": {
+            "extend": 1,
+            "first-frame": 0,
+            "reference": 0,
+            "text-to-video": 0
+          },
+          "max_total_duration_sec": 15,
+          "min_duration_sec": 2,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 4096,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-omni-flash-1-2",
+      "native_id": "omni-flash-1-2",
+      "upstream_public_id": "gm-omni-flash-1-2",
+      "kind": "video",
+      "name": "Omni Flash 1.2",
+      "available": true,
+      "capabilities": [
+        "文生视频",
+        "图生视频",
+        "首尾帧",
+        "多图参考",
+        "视频编辑",
+        "视频延长",
+        "同步音频"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference"
+            ]
+          },
+          "default": "16:9",
+          "description": "支持 16:9 / 9:16 画幅。编辑 / 延长时画幅跟随源视频。",
+          "enum": [
+            "16:9",
+            "9:16"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "画面比例"
+          },
+          "localized_description": {
+            "en": "16:9 and 9:16 aspect ratios are supported. When editing / extending, the aspect ratio follows the source video."
+          },
+          "options": [
+            {
+              "is_default": true,
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的视频数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of videos to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "duration": {
+          "affects_l2": true,
+          "available_when": {
+            "mode": [
+              "text-to-video",
+              "first-frame",
+              "first-last",
+              "reference",
+              "extend"
+            ]
+          },
+          "default": "3",
+          "description": "视频时长（秒）, 按秒计费。首尾帧最长 10 秒; 延长模式下是新增部分的时长 (3–10 秒)。",
+          "enum": [
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "11",
+            "12",
+            "13",
+            "14",
+            "15"
+          ],
+          "label": {
+            "en": "Duration",
+            "zh": "时长"
+          },
+          "localized_description": {
+            "en": "Video length (seconds), billed per second. First-last frames are up to 10 seconds; in extension mode it is the length of the added part (3-10 seconds)."
+          },
+          "options": [
+            {
+              "is_default": true,
+              "label": "3秒",
+              "label_en": "3s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "3"
+            },
+            {
+              "label": "4秒",
+              "label_en": "4s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "4"
+            },
+            {
+              "label": "5秒",
+              "label_en": "5s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "5"
+            },
+            {
+              "label": "6秒",
+              "label_en": "6s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "6"
+            },
+            {
+              "label": "7秒",
+              "label_en": "7s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "7"
+            },
+            {
+              "label": "8秒",
+              "label_en": "8s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "8"
+            },
+            {
+              "label": "9秒",
+              "label_en": "9s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "9"
+            },
+            {
+              "label": "10秒",
+              "label_en": "10s",
+              "value": "10"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "11秒",
+              "label_en": "11s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "11"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "12秒",
+              "label_en": "12s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "12"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "13秒",
+              "label_en": "13s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "13"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "label": "14秒",
+              "label_en": "14s",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "14"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-video",
+                  "first-frame",
+                  "reference"
+                ]
+              },
+              "description": "最长",
+              "description_en": "Longest",
+              "label": "15秒",
+              "label_en": "15s",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "15"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "images": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "first-frame",
+              "first-last",
+              "reference"
+            ]
+          },
+          "description": "上传参考图 / 底稿。传公网可访问的 http(s) URL, 或 data URL (data:image/...;base64,..., 平台会先转存为公网地址再发给厂商); 单图传字符串, 多图传数组。单张体积与尺寸上限见本字段 max_bytes / max_edge_px。",
+          "exclusive_with_by_mode": {
+            "reference": [
+              "videos"
+            ]
+          },
+          "localized_description": {
+            "en": "Reference image(s) / base image. Pass a publicly reachable http(s) URL or a data URL (data:image/...;base64,...; the platform stores it and sends the vendor a public URL). Use a string for one image, an array for several. Per-image size limits: see this field's max_bytes / max_edge_px."
+          },
+          "max_bytes": 5242880,
+          "max_items": 10,
+          "max_items_by_mode": {
+            "edit": 0,
+            "extend": 0,
+            "first-frame": 1,
+            "first-last": 2,
+            "reference": 10,
+            "text-to-video": 0
+          },
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "first-frame",
+          "description": "text-to-video=纯 prompt / first-frame=首帧图生视频 / first-last=首尾帧过渡 / reference=多图参考融合（最多 10 张）, 部分线路也收参考视频 (与参考图二选一) / edit=视频编辑（上传 1 段 ≤15 秒视频 + 文字说要改什么, 成片时长跟随原视频, 按原视频秒数计费, 时长参数不起作用）/ extend=视频延长（上传 1 段 ≤15 秒视频, 原片保留并在片尾接着往后生成; 时长选的是**新增部分** 3–10 秒, 只按新增秒数计费）。",
+          "enum": [
+            "text-to-video",
+            "first-frame",
+            "first-last",
+            "reference",
+            "edit",
+            "extend"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "text-to-video = prompt only / first-frame = generate a video from a first-frame image / first-last = first-to-last-frame transition / reference = multi-image reference fusion (up to 10 images; some channels also accept a reference video, either that or reference images) / edit = video editing (upload one video of up to 15 seconds and say in text what to change; the output length follows the original video, billing uses the original video's seconds, and the length parameter has no effect) / extend = video extension (upload one video of up to 15 seconds; the original is kept and generation continues after its end; the length you choose is the **added part**, 3-10 seconds, and only the added seconds are billed)."
+          },
+          "options": [
+            {
+              "label": "文生视频",
+              "label_en": "Text to video",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "text-to-video"
+            },
+            {
+              "is_default": true,
+              "label": "首帧",
+              "label_en": "First frame",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "ref_min": 1,
+              "value": "first-frame"
+            },
+            {
+              "description": "上传首帧+尾帧, 生成两者之间的过渡",
+              "description_en": "Upload a first frame + a last frame to generate the transition between them",
+              "label": "首尾帧",
+              "label_en": "First & last frame",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "ref_min": 2,
+              "value": "first-last"
+            },
+            {
+              "description": "最多 10 张参考图融合, 或改用参考视频",
+              "description_en": "Blend up to 10 reference images, or use a reference video instead",
+              "label": "参考生",
+              "label_en": "Reference to video",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "reference"
+            },
+            {
+              "description": "上传 1 段 ≤15 秒视频 + 用文字说要改什么, 时长跟随原视频",
+              "description_en": "Upload 1 video of 15 seconds or less and describe in text what to change; the duration follows the original video",
+              "label": "视频编辑",
+              "label_en": "Video edit",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
+              "ref_min_videos": 1,
+              "value": "edit"
+            },
+            {
+              "description": "上传 1 段 ≤15 秒视频, 原片保留并接着往后生成; 时长选的是新增部分",
+              "description_en": "Upload 1 video of 15 seconds or less; the original is kept and generation continues after it; the duration you pick is the added part",
+              "label": "视频延长",
+              "label_en": "Video extend",
+              "lane_coverage": {
+                "supported": 1,
+                "total": 6
+              },
+              "ref_min_videos": 1,
+              "value": "extend"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "resolution": {
+          "affects_l2": true,
+          "default": "720p",
+          "description": "360P / 720P / 1080P / 4K。1080P 与 4K 为厂商上采样输出。",
+          "enum": [
+            "360p",
+            "720p",
+            "1080p",
+            "4k"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "360P / 720P / 1080P / 4K. 1080P and 4K are upscaled by the vendor."
+          },
+          "options": [
+            {
+              "description": "最省",
+              "description_en": "Cheapest",
+              "label": "360P",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "360p"
+            },
+            {
+              "is_default": true,
+              "label": "720P",
+              "value": "720p"
+            },
+            {
+              "description": "上采样",
+              "description_en": "Upsampling",
+              "label": "1080P",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 6
+              },
+              "value": "1080p"
+            },
+            {
+              "description": "上采样, 最贵",
+              "description_en": "Upsampling, most expensive",
+              "label": "4K",
+              "lane_coverage": {
+                "supported": 2,
+                "total": 6
+              },
+              "value": "4k"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "videos": {
+          "accept_formats": [
+            "mp4",
+            "mov",
+            "webm"
+          ],
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "reference",
+              "edit",
+              "extend"
+            ]
+          },
+          "description": "参考生: 参考视频 (段数与每段最长时长见上传提示, 与参考图二选一)。视频编辑 / 视频延长: 源视频 (1 段, ≤15 秒, ≤64MB, MP4 / MOV / WebM), 编辑成片时长跟随源视频, 延长成片 = 原视频 + 新增部分。",
+          "duration_tolerance_sec": 0,
+          "exclusive_with_by_mode": {
+            "reference": [
+              "images"
+            ]
+          },
+          "label": {
+            "en": "Reference / source video",
+            "zh": "参考视频 / 源视频"
+          },
+          "lane_coverage": {
+            "supported": 1,
+            "total": 6
+          },
+          "localized_description": {
+            "en": "Reference mode: reference videos (the number of clips and the maximum length of each are in the upload hint; either this or reference images). Video editing / video extension: the source video (1 clip, ≤15 seconds, ≤64MB, MP4 / MOV / WebM); for editing, the finished length follows the source video; for extension, the finished clip = the original video + the added part."
+          },
+          "max_bytes": 67108864,
+          "max_clip_duration_sec_by_mode": {
+            "reference": 3
+          },
+          "max_items": 1,
+          "max_items_by_mode": {
+            "edit": 1,
+            "extend": 1,
+            "first-frame": 0,
+            "first-last": 0,
+            "reference": 1,
+            "text-to-video": 0
+          },
+          "max_total_duration_sec": 15,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 50000,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    }
+  ]
+}

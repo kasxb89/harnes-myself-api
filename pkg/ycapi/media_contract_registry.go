@@ -21,6 +21,12 @@ var previousMediaContractData []byte
 //go:embed media-contracts-1218-compat.json
 var previous1218MediaContractData []byte
 
+// These six exact b7 contracts retain original operation recovery across the
+// next refresh; the other 69 b7 contract digests remain current.
+//
+//go:embed media-contracts-b7-compat.json
+var previousB7MediaContractData []byte
+
 var registeredMediaContracts map[string]map[string]MediaContract
 
 func init() {
@@ -37,6 +43,35 @@ func init() {
 	registeredMediaContracts = map[string]map[string]MediaContract{}
 	for _, current := range mediaContracts.Models {
 		registeredMediaContracts[current.ID] = map[string]MediaContract{MediaContractSHA256(current): current}
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(previousB7MediaContractData)) != "6c26cba3e14aa68e39537af99ad08c66e24b2ad3dde9d5883d63c12fce5ee447" {
+		panic("invalid b7 YCAPI protocol source")
+	}
+	var previousB7 mediaContractSnapshot
+	if common.Unmarshal(previousB7MediaContractData, &previousB7) != nil || previousB7.SchemaVersion != 1 || previousB7.CheckedAt != "2026-12-19T06:44:36.805113+00:00" || previousB7.SourceSHA256 != "71256becf1ea327d76cb4325f0059b6b3769afba661da935d82804aba2253813" || len(previousB7.Sources) != 0 || len(previousB7.Models) != 6 {
+		panic("invalid b7 YCAPI protocol snapshot")
+	}
+	expectedB7 := map[string]string{
+		"ycapi-gpt-image-2.6-sunburst": "76cb7e5a86ffbeed91f72a5799836c88120af24ae3b543c303e0a9a35afcc129",
+		"ycapi-gpt-image-2.6-flare":    "f8336e3a88313a5a616885b5f2a753b35ccce1cd4fc6fa4266e1d218523d0476",
+		"ycapi-seedance-2-0-special":   "53b9305b4fefde83a528a4395dac8470f1a6d7df0e28294b8d9eb37a5b82b16b",
+		"ycapi-muse-video":             "5dd1e28bfe20440dc4704fde2fecffabe6108e9d8c5ec6d27851723c28255ddd",
+		"ycapi-grok-imagine-video":     "93a672043cfef5f8294c9103fa0c099f0f1a8626eab2e4c2c57be0a4722d4c29",
+		"ycapi-omni-flash-1-2":         "157d8fc4d13382c12370204a630944570be3c0925283c08168936a87f3908bff",
+	}
+	for _, old := range previousB7.Models {
+		current, known := LookupMediaContract(old.ID)
+		digest := MediaContractSHA256(old)
+		if !known || expectedB7[old.ID] != digest || old.NativeID != current.NativeID || old.Kind != current.Kind || old.UpstreamPublicID != current.UpstreamPublicID {
+			panic("b7 YCAPI protocol identity changed")
+		}
+		delete(expectedB7, old.ID)
+		// b7 already used the refreshed interpretation rules. Do not apply the
+		// original df73 interpretation to these released parameter revisions.
+		registeredMediaContracts[old.ID][digest] = old
+	}
+	if len(expectedB7) != 0 {
+		panic("b7 YCAPI protocol identities are missing")
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(previous1218MediaContractData)) != "cbfe796a6031d613ee4060f9d98dd3360bf84fa557a3b2e46476b53527d21daa" {
 		panic("invalid 1218 YCAPI protocol source")

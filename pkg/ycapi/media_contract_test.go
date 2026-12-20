@@ -67,8 +67,8 @@ func TestMediaContractFreshFourPublicParameterProjection(t *testing.T) {
 				assert.Equal(t, 14, properties["images"].(map[string]any)["maxItems"])
 			case "omni-flash-1-2":
 				assert.Equal(t, "gm-omni-flash-1-2", contract.UpstreamPublicID)
-				assert.Equal(t, 1, properties["videos"].(map[string]any)["maxItems"])
-				assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["reference"])
+				assert.Equal(t, 3, properties["videos"].(map[string]any)["maxItems"])
+				assert.Equal(t, 3, contract.Parameters["videos"].MaxItemsByMode["reference"])
 			case "video-desubtitle":
 				url := properties["url"].(map[string]any)
 				assert.Equal(t, "baiduvod", url["x-ycapi-contract"].(map[string]any)["direct_upload"])
@@ -240,7 +240,7 @@ func TestMediaContractConditionalFormatsAndUnavailableChoices(t *testing.T) {
 	_, err = ValidateMediaContractParams("seedance-2-5-special", map[string]any{"mode": "text-to-video", "prompt": "A calm shot", "resolution": "2160p"}, nil)
 	require.ErrorContains(t, err, "resolution")
 	_, err = ValidateMediaContractParams("grok-imagine-video", map[string]any{"mode": "extend", "duration": "10", "prompt": "Continue"}, nil)
-	require.ErrorContains(t, err, "choice is unavailable", "the current supplier option is unavailable before admission")
+	require.ErrorContains(t, err, "source video", "the restored current supplier option still requires its original material role")
 	old, found := ResolveMediaContract("ycapi-grok-imagine-video", "58df86684c3cff4ae35ac52d8ee39f51e7fcf0ca6373febf9c7e42fd070cac2a")
 	require.True(t, found)
 	_, err = ValidateMediaContractParamsFor(old, map[string]any{"mode": "extend", "duration": "10", "prompt": "Continue"}, nil)
@@ -265,7 +265,7 @@ func TestMediaContractAppliesQualityAndCrossAssetBudgets(t *testing.T) {
 }
 
 func TestMediaContractMultiChoiceNoneAndTransportFieldsFailClosed(t *testing.T) {
-	_, err := ValidateMediaContractParams("muse-video", map[string]any{"mode": "text-to-video", "prompt": "A shot", "skill_preset": []string{"none", "dolly_zoom_oner"}}, nil)
+	_, err := ValidateMediaContractParams("muse-video", map[string]any{"mode": "text-to-video", "duration": "5", "prompt": "A shot", "skill_preset": []string{"none", "dolly_zoom_oner"}}, nil)
 	require.ErrorContains(t, err, "exclusive choice")
 	_, err = ValidateMediaContractParams("flux-3", map[string]any{"prompt": "A shot", "lane_id": "unreviewed"}, nil)
 	require.ErrorContains(t, err, "lane_id")
@@ -351,7 +351,7 @@ func TestMediaContractFreshReplicaMaterialAndConditionalBoundaries(t *testing.T)
 		{"Hailuo remaining 768p is legal", "minimax-hailuo-2-3", map[string]any{"prompt": "A shot", "mode": "text-to-video", "resolution": "768p"}, MediaIntentText, "", nil},
 		{"Omni 1.1 actual new default", "omni-flash-1-1", map[string]any{"prompt": "A shot", "mode": "text-to-video"}, MediaIntentText, "", map[string]any{"resolution": "1080p"}},
 		{"Omni one reference video", "omni-flash-1-2", map[string]any{"prompt": "Follow the motion", "mode": "reference", "videos": videos[:1]}, MediaIntentReference, "", nil},
-		{"Omni second reference video is rejected without trimming", "omni-flash-1-2", map[string]any{"prompt": "Follow the motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "too many source", nil},
+		{"Omni second reference video is retained without trimming", "omni-flash-1-2", map[string]any{"prompt": "Follow the motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "", nil},
 		{"Seedance promo default mini rejects reference 4k", "seedance-2-0-promo", map[string]any{"prompt": "A shot", "mode": "reference", "resolution": "4k", "images": images[:1]}, MediaIntentReference, "resolution", nil},
 		{"Seedance promo standard reference 4k remains legal", "seedance-2-0-promo", map[string]any{"prompt": "A shot", "mode": "reference", "quality": "标准", "resolution": "4k", "images": images[:1]}, MediaIntentReference, "", nil},
 		{"Seedance promo first last cannot use 4k", "seedance-2-0-promo", map[string]any{"prompt": "A shot", "mode": "first-last", "resolution": "4k", "images": images[:2]}, MediaIntentFrames, "resolution", nil},
@@ -890,8 +890,8 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 			assert.Equal(t, []any{"4", "6", "8", "10", "3", "5", "7", "9"}, duration["enum"])
 			assert.Equal(t, "3", duration["default"], "fresh evidence makes the supplier default executable outside first-last mode")
 		case "omni-flash-1-2":
-			assert.Equal(t, 1, *contract.Parameters["videos"].MaxItems)
-			assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["reference"])
+			assert.Equal(t, 3, *contract.Parameters["videos"].MaxItems)
+			assert.Equal(t, 3, contract.Parameters["videos"].MaxItemsByMode["reference"])
 			assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["edit"])
 			assert.Equal(t, 1, contract.Parameters["videos"].MaxItemsByMode["extend"])
 		case "pixverse-c1":
@@ -936,7 +936,7 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 		{"Veo explicit frame and duration preserve intent", "veo-4-omni", map[string]any{"prompt": "Animate this frame", "mode": "first-frame", "duration": "4", "images": images[:1]}, MediaIntentFrames, "", "", nil},
 		{"Veo frame cannot be relabeled text", "veo-4-omni", map[string]any{"prompt": "Animate this frame", "mode": "first-frame", "duration": "4", "images": images[:1]}, MediaIntentText, "", "intent", nil},
 		{"Omni original single reference video retained", "omni-flash-1-2", map[string]any{"prompt": "Preserve the motion", "mode": "reference", "videos": videos[:1]}, MediaIntentReference, "", "", nil},
-		{"Omni second reference video rejected", "omni-flash-1-2", map[string]any{"prompt": "Preserve each motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "too many source", "too many source", nil},
+		{"Omni second reference video retained", "omni-flash-1-2", map[string]any{"prompt": "Preserve each motion", "mode": "reference", "videos": videos[:2]}, MediaIntentReference, "", "", nil},
 		{"Omni edit still limited to one source", "omni-flash-1-2", map[string]any{"prompt": "Change the background", "mode": "edit", "videos": videos[:2]}, MediaIntentTransform, "too many source", "too many source", nil},
 		{"Omni extend still limited to one source", "omni-flash-1-2", map[string]any{"prompt": "Continue the motion", "mode": "extend", "videos": videos[:2]}, MediaIntentTransform, "too many source", "too many source", nil},
 		{"Omni reference video cannot become text", "omni-flash-1-2", map[string]any{"prompt": "Preserve the motion", "mode": "reference", "videos": videos[:1]}, MediaIntentText, "", "intent", nil},

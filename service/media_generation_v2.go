@@ -60,6 +60,7 @@ type MediaGenerationFrozen struct {
 	VendorCost                *MediaGenerationVendorCost   `json:"vendor_cost,omitempty"`
 	LaneSelectionSHA256       string                       `json:"lane_selection_sha256,omitempty"`
 	SupplierQuoteCount        int                          `json:"supplier_quote_count,omitempty"`
+	QuotedOutputSeconds       string                       `json:"quoted_output_duration_sec,omitempty"`
 	StrictMargin              *MediaGenerationStrictMargin `json:"strict_margin,omitempty"`
 }
 
@@ -184,7 +185,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		return []map[string]any{}, nil
 	}
 	plugin, pluginReady := jsplugin.DefaultRegistry.Get("ycapi")
-	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"}, plugin.Meta.Version) {
+	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"}, plugin.Meta.Version) {
 		return []map[string]any{}, nil
 	}
 	// A single request-local read replaces one Count per candidate route when
@@ -842,6 +843,15 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if err != nil {
 		return nil, err
 	}
+	facts := mediaGenerationUsage(contract, normalized, metadata, request.Intent)
+	quotedOutputDuration := ""
+	if contract.Kind == "video" && normalized["duration"] == nil && normalized["seconds"] == nil {
+		seconds, err := mediaGenerationVideoOutputSeconds(normalized, facts)
+		if err != nil {
+			return nil, err
+		}
+		quotedOutputDuration = seconds.String()
+	}
 	// The account quote is a free operation. It validates this exact native
 	// selection and its real material quantities before any task or wallet exists.
 	estimateParams := map[string]any{}
@@ -873,7 +883,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 		if err != nil {
 			return nil, err
 		}
-		if err = validateMediaGenerationQuoteSemantics(contract, native.Params, estimate); err != nil {
+		if err = validateMediaGenerationQuoteSemantics(contract, native.Params, estimate, facts); err != nil {
 			return nil, err
 		}
 		laneSelectionSHA = MediaGenerationDigest(estimate)
@@ -889,7 +899,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 			return nil, err
 		}
 	}
-	if err = validateMediaGenerationQuoteSemantics(contract, native.Params, estimate); err != nil {
+	if err = validateMediaGenerationQuoteSemantics(contract, native.Params, estimate, facts); err != nil {
 		return nil, err
 	}
 	cost, err := mediaGenerationNativeCost(estimate, native.LaneID, true)
@@ -901,7 +911,6 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	if err != nil {
 		return nil, err
 	}
-	facts := mediaGenerationUsage(contract, normalized, metadata, request.Intent)
 	// A retail branch need not use the monetary fact, but every new sale
 	// requires an independently bounded supplier unit and conversion.
 	if err := validateMediaGenerationVendorExpression(expr); err != nil {
@@ -918,7 +927,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	maximumCredits, _ := decimal.NewFromString(vendorCost.MaximumCredits)
 	facts["vendor_credits"] = maximumCredits.InexactFloat64()
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8"}, plugin.Meta.Version) || vendorCost != nil && !slices.Contains([]string{"1.0.5", "1.0.6", "1.0.7", "1.0.8"}, plugin.Meta.Version) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"}, plugin.Meta.Version) || vendorCost != nil && !slices.Contains([]string{"1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"}, plugin.Meta.Version) {
 		return nil, errors.New("media runtime unavailable")
 	}
 	schema, _ := plugin.Meta.UsageForModels(request.Model)
@@ -948,7 +957,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	cost = maximumCredits.Mul(fx).DivRound(creditRate, 24)
 	policySHA := MediaGenerationDigest(policy)
 	pricingVersion := mediaGenerationStrictPricingVersion(policy)
-	frozen := MediaGenerationFrozen{Request: request, Parameters: normalized, Facts: facts, CostCNY: cost.String(), DryRunSHA256: dryRunSHA, RetailPolicySHA256: policySHA, NativeSpecificationSHA256: mediaGenerationNativeSpecificationSHA(contract, native.LaneID, normalized, facts, cost.String(), vendorCost), Batch: batch, VendorCost: vendorCost, LaneSelectionSHA256: laneSelectionSHA, SupplierQuoteCount: supplierQuoteCount, StrictMargin: policy}
+	frozen := MediaGenerationFrozen{Request: request, Parameters: normalized, Facts: facts, CostCNY: cost.String(), DryRunSHA256: dryRunSHA, RetailPolicySHA256: policySHA, NativeSpecificationSHA256: mediaGenerationNativeSpecificationSHA(contract, native.LaneID, normalized, facts, cost.String(), quotedOutputDuration, vendorCost), Batch: batch, VendorCost: vendorCost, LaneSelectionSHA256: laneSelectionSHA, SupplierQuoteCount: supplierQuoteCount, QuotedOutputSeconds: quotedOutputDuration, StrictMargin: policy}
 	if err = validateMediaGenerationVendorCost(frozen, expr); err != nil {
 		return nil, ErrMediaPricePolicyUnavailable
 	}
@@ -970,7 +979,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 // The quote must describe the same native selection that was sent. A supplier
 // may return HTTP 200 for a different supported duration or material selection;
 // that is a rejected quote, never permission to adjust the user's operation.
-func validateMediaGenerationQuoteSemantics(contract ycapi.MediaContract, params, response map[string]any) error {
+func validateMediaGenerationQuoteSemantics(contract ycapi.MediaContract, params, response, facts map[string]any) error {
 	if data, ok := response["data"].(map[string]any); ok {
 		response = data
 	}
@@ -997,18 +1006,11 @@ func validateMediaGenerationQuoteSemantics(contract ycapi.MediaContract, params,
 		}
 	}
 	if contract.Kind == "video" {
-		for _, key := range []string{"duration", "seconds"} {
-			requested, present := params[key]
-			if !present {
-				continue
-			}
-			expected, err := mediaGenerationSemanticNumber(requested)
-			basis, _ := response["price_basis"].(map[string]any)
-			actual, actualErr := mediaGenerationSemanticNumber(basis["output_duration_sec"])
-			if err != nil || !expected.IsPositive() || actualErr != nil || !actual.Equal(expected) {
-				return errors.New("native parameters changed")
-			}
-			break
+		expected, err := mediaGenerationVideoOutputSeconds(params, facts)
+		basis, _ := response["price_basis"].(map[string]any)
+		actual, actualErr := mediaGenerationSemanticNumber(basis["output_duration_sec"])
+		if err != nil || actualErr != nil || !actual.Equal(expected) {
+			return errors.New("native parameters changed")
 		}
 	}
 	for _, name := range []string{"params", "normalized_params", "effective_params", "resolved_params"} {
@@ -1029,6 +1031,35 @@ func validateMediaGenerationQuoteSemantics(contract ycapi.MediaContract, params,
 		}
 	}
 	return nil
+}
+
+// Source-following video cards have no caller-selected duration. Only the
+// locally probed source quantities may establish their output length; neither
+// a supplier default nor an invented upstream parameter is a substitute.
+func mediaGenerationVideoOutputSeconds(params, facts map[string]any) (decimal.Decimal, error) {
+	for _, key := range []string{"duration", "seconds"} {
+		if value, present := params[key]; present {
+			seconds, err := mediaGenerationSemanticNumber(value)
+			if err != nil || !seconds.IsPositive() || seconds.GreaterThan(decimal.NewFromInt(common.MaxTaskDurationSeconds)) {
+				return decimal.Zero, errors.New("native parameters changed")
+			}
+			return seconds, nil
+		}
+	}
+	seconds := decimal.Zero
+	for _, key := range []string{"input_video_seconds", "input_audio_seconds"} {
+		value, err := mediaGenerationSemanticNumber(facts[key])
+		if err != nil || value.IsNegative() || value.GreaterThan(decimal.NewFromInt(common.MaxTaskDurationSeconds)) {
+			return decimal.Zero, errors.New("native parameters changed")
+		}
+		if seconds.IsZero() {
+			seconds = value
+		}
+	}
+	if !seconds.IsPositive() {
+		return decimal.Zero, errors.New("native parameters changed")
+	}
+	return seconds, nil
 }
 
 func mediaGenerationSemanticNumber(value any) (decimal.Decimal, error) {
@@ -1058,10 +1089,13 @@ func mediaGenerationSemanticField(contract ycapi.MediaContract, name string) (yc
 
 // This proof is created only after the native estimate's semantic check. It
 // binds the reviewed request and price evidence without migrating old quotes.
-func mediaGenerationNativeSpecificationSHA(contract ycapi.MediaContract, lane string, params, facts map[string]any, cost string, vendorCost ...*MediaGenerationVendorCost) string {
+func mediaGenerationNativeSpecificationSHA(contract ycapi.MediaContract, lane string, params, facts map[string]any, cost, quotedOutputDuration string, vendorCost ...*MediaGenerationVendorCost) string {
 	values := []any{"native-quote-semantics-v1", mediaGenerationContractSHA(contract), lane, params, facts, cost}
 	if len(vendorCost) > 0 && vendorCost[0] != nil {
 		values = append(values, vendorCost[0])
+	}
+	if quotedOutputDuration != "" {
+		values = append(values, []any{"quoted_output_duration_sec", quotedOutputDuration})
 	}
 	return MediaGenerationDigest(values)
 }
@@ -1096,7 +1130,7 @@ func validateMediaGenerationFrozenSemantics(quote *model.MediaGenerationQuote, c
 	if frozen.Request.Model != quote.Model || MediaGenerationRequestDigest(frozen.Request) != quote.RequestSHA256 {
 		return errors.New("quote unavailable")
 	}
-	if frozen.CostCNY != quote.CostCNY || frozen.NativeSpecificationSHA256 == "" || frozen.NativeSpecificationSHA256 != mediaGenerationNativeSpecificationSHA(contract, quote.SupplierLane, frozen.Parameters, frozen.Facts, frozen.CostCNY, frozen.VendorCost) {
+	if frozen.CostCNY != quote.CostCNY || frozen.NativeSpecificationSHA256 == "" || frozen.NativeSpecificationSHA256 != mediaGenerationNativeSpecificationSHA(contract, quote.SupplierLane, frozen.Parameters, frozen.Facts, frozen.CostCNY, frozen.QuotedOutputSeconds, frozen.VendorCost) {
 		return errors.New("quote_changed")
 	}
 	for name, expected := range frozen.Request.Parameters {
@@ -1139,17 +1173,16 @@ func validateMediaGenerationFrozenSemantics(quote *model.MediaGenerationQuote, c
 		}
 	}
 	if contract.Kind == "video" {
-		for _, key := range []string{"duration", "seconds"} {
-			requested, present := frozen.Parameters[key]
-			if !present {
-				continue
+		expected, err := mediaGenerationVideoOutputSeconds(frozen.Parameters, frozen.Facts)
+		actual, actualErr := mediaGenerationSemanticNumber(frozen.Facts["seconds"])
+		if err != nil || actualErr != nil || !actual.Equal(expected) {
+			return errors.New("native parameters changed")
+		}
+		if frozen.Parameters["duration"] == nil && frozen.Parameters["seconds"] == nil {
+			quoted, err := decimal.NewFromString(frozen.QuotedOutputSeconds)
+			if err != nil || !quoted.Equal(expected) {
+				return errors.New("quote_changed")
 			}
-			expected, err := mediaGenerationSemanticNumber(requested)
-			actual, actualErr := mediaGenerationSemanticNumber(frozen.Facts["seconds"])
-			if err != nil || !expected.IsPositive() || actualErr != nil || !actual.Equal(expected) {
-				return errors.New("native parameters changed")
-			}
-			break
 		}
 	}
 	maximum := 1
