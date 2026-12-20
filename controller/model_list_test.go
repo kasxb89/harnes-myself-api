@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,55 +115,79 @@ func TestMediaGenerationSixParameterAudioControllerExport(t *testing.T) {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap[model.ModelConfigurationKey] = string(encoded)
 	common.OptionMapRWMutex.Unlock()
+	snapshot, err := model.GetModelConfigurationSnapshot("")
+	require.NoError(t, err)
+	plan, err := service.CurrentModelParameterRolloutPlan(snapshot)
+	require.NoError(t, err)
+	require.True(t, plan.Ready, "normal dashboard review must be ready: %+v", plan.Blocked)
+	require.Empty(t, plan.Blocked)
+	require.Len(t, plan.Entries, 6)
+	require.Equal(t, plugin.SourceHash, plan.Producer.CurrentSHA256)
+	require.Equal(t, plugin.SourceHash, plan.Producer.RequiredSHA256)
+	planRaw, err := common.Marshal(plan)
+	require.NoError(t, err)
 	candidates := map[string]model.ModelConfiguration{}
-	for _, id := range ids[:6] {
+	selected := []string{}
+	for _, entry := range plan.Entries {
+		id, candidate := entry.ModelName, entry.Definition
 		before := inventory.Data.Published[id].Definition
-		original, err := common.Marshal(before)
-		require.NoError(t, err)
-		var candidate model.ModelConfiguration
-		require.NoError(t, common.Unmarshal(original, &candidate))
 		contract, found := ycapi.LookupMediaContract(id)
 		require.True(t, found)
 		execution := candidate.MediaExecution
 		require.NotNil(t, execution)
 		require.Equal(t, "reviewed_contract", execution.ParameterPolicy)
-		evidence := service.MediaGenerationDigest([]any{"synthetic-six-parameter-source-review", expectedSHA, ycapi.MediaContractSHA256(contract), plugin.SourceHash})
-		execution.ContractSHA256, execution.QualificationSHA256, execution.CheckedAt = ycapi.MediaContractSHA256(contract), evidence, "2026-12-20"
+		require.Equal(t, ycapi.MediaContractSHA256(contract), execution.ContractSHA256)
+		require.Equal(t, service.MediaGenerationDigest(entry.Review), execution.QualificationSHA256, "qualification is the actual normal reviewer evidence, not a test override")
 		if id == "ycapi-grok-imagine-video" {
-			require.Contains(t, ycapi.MediaContractIntents(contract), "transform")
-			if !slices.Contains(execution.Intents, "transform") {
-				execution.Intents = append(execution.Intents, "transform")
-			}
-		}
-		if batch := execution.BatchPolicy; batch != nil && batch.Policy != "disabled" {
-			batch.ContractSHA256, batch.QualificationSHA256, batch.EvidenceSHA256, batch.CheckedAt = execution.ContractSHA256, evidence, evidence, execution.CheckedAt
-			if id == "ycapi-grok-imagine-video" && !slices.Contains(batch.Modes, "extend") {
-				batch.Modes = append(batch.Modes, "extend")
-			}
-		}
-		if examples := execution.PriceExamples; examples != nil && len(examples.Rows) > 0 {
-			examples.ContractSHA256, examples.QualificationSHA256, examples.CheckedAt = execution.ContractSHA256, evidence, execution.CheckedAt
-			usage, _ := plugin.Meta.UsageForModels(id)
-			examples.MetadataSHA256 = service.MediaGenerationPriceExampleMetadataSHA(candidate, usage)
+			require.Contains(t, execution.Intents, "transform", "normal UI review must expose the declared restoration")
+			require.NotNil(t, execution.BatchPolicy)
+			require.Contains(t, execution.BatchPolicy.Modes, "extend")
 		}
 		require.NoError(t, model.ValidateModelMediaExecutionConfiguration(candidate), id)
 		assert.Equal(t, before.Pricing, candidate.Pricing, "tariffs remain exact")
 		assert.Equal(t, before.Parameters, candidate.Parameters, "legacy controls remain exact")
 		assert.Equal(t, before.Routes, candidate.Routes, "route identities remain exact")
+		unchanged := candidate
+		unchanged.MediaExecution = before.MediaExecution
+		assert.Equal(t, before, unchanged, "all non-media definition fields remain exact")
 		snapshot, err := model.GetModelConfigurationSnapshot(id)
 		require.NoError(t, err)
 		require.Len(t, snapshot.Entries, 1)
-		require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, candidate), "normal complete draft validation: %s", id)
+		require.Equal(t, entry.BaseVersion, snapshot.Entries[0].BaseVersion)
+		require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, entry.BaseVersion, candidate), "normal complete draft validation: %s", id)
+		saved, err := model.GetModelConfigurationSnapshot(id)
+		require.NoError(t, err)
+		require.Len(t, saved.Entries, 1)
+		require.NotNil(t, saved.Entries[0].Draft)
+		require.Equal(t, candidate, saved.Entries[0].Draft.Definition)
 		candidates[id] = candidate
+		selected = append(selected, id)
 	}
-	snapshot, err := model.GetModelConfigurationSnapshot(ids[0])
+	require.ElementsMatch(t, ids[:6], selected)
+	snapshot, err = model.GetModelConfigurationSnapshot("")
 	require.NoError(t, err)
-	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, ids[:6], ""), "normal synthetic publication must pass without relaxed validation")
+	savedPlan, err := service.CurrentModelParameterRolloutPlan(snapshot)
+	require.NoError(t, err)
+	require.True(t, savedPlan.Ready)
+	require.Equal(t, plan.ReviewSHA256, savedPlan.ReviewSHA256)
+	for _, entry := range savedPlan.Entries {
+		require.Equal(t, "reusable", entry.DraftState)
+	}
+	require.NoError(t, model.PublishModelConfigurations(savedPlan.Revision, selected, ""), "normal synthetic publication must pass without relaxed validation")
 	actual, err := model.CurrentPublishedModelConfigurations()
 	require.NoError(t, err)
+	for id, candidate := range candidates {
+		assert.Equal(t, candidate, actual[id].Definition)
+	}
 	for _, id := range ids[6:] {
 		assert.Equal(t, inventory.Data.Published[id], actual[id], "three audio definitions and existing versions remain unchanged")
 	}
+	snapshot, err = model.GetModelConfigurationSnapshot("")
+	require.NoError(t, err)
+	completed, err := service.CurrentModelParameterRolloutPlan(snapshot)
+	require.NoError(t, err)
+	require.Empty(t, completed.Entries, "an unconfirmed publication is resolved by read-only review, never a second publish")
+	require.Empty(t, completed.Blocked)
 	model.InitChannelCache()
 	model.InvalidatePricingCache()
 	recorder := httptest.NewRecorder()
@@ -191,7 +214,7 @@ func TestMediaGenerationSixParameterAudioControllerExport(t *testing.T) {
 		"grok_extension": "transform intent and extend batch mode restored; no paid qualification claim", "muse_extension": "raw enum retained; undeclared video source mode blocked by generic conditions",
 		"network_calls": 0, "generation_posts": 0, "wallet_writes": 0})
 	require.NoError(t, err)
-	for name, bytes := range map[string][]byte{"ACTUAL-CONTROLLER-NINE-V2-R01.json": recorder.Body.Bytes(), "SIX-PARAMETER-CANDIDATE-REVIEW-R01.json": review, "YCAPI-1.0.9-REVIEW-R01.js": []byte(producer)} {
+	for name, bytes := range map[string][]byte{"ACTUAL-CONTROLLER-NINE-V2-R01.json": recorder.Body.Bytes(), "SIX-PARAMETER-CANDIDATE-REVIEW-R01.json": review, "NORMAL-PARAMETER-REVIEW-R01.json": planRaw, "YCAPI-1.0.9-REVIEW-R01.js": []byte(producer)} {
 		file, err := os.OpenFile(filepath.Join(output, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		require.NoError(t, err)
 		_, err = file.Write(bytes)

@@ -109,7 +109,8 @@ func CurrentModelParameterRolloutPlan(snapshot model.ModelConfigurationSnapshot)
 
 // BuildModelParameterRolloutPlan makes a detached explicit review, never a
 // grant inferred from a supplier schema. It retains prior evidence as history,
-// narrows existing batch rights, and never reprices or submits generation.
+// narrows existing batch rights except for an explicitly reenabled, declared
+// source-video extension, and never reprices or submits generation.
 func BuildModelParameterRolloutPlan(snapshot model.ModelConfigurationSnapshot, producer ModelParameterRolloutProducer, previousUsage ModelParameterRolloutUsageEvidence, date string) (ModelParameterRolloutPlan, error) {
 	plan := ModelParameterRolloutPlan{SchemaVersion: 1, Revision: snapshot.Revision, CheckedAt: date, Producer: producer, Entries: []ModelParameterRolloutEntry{}, Unchanged: []string{}, Blocked: []ModelParameterRolloutIssue{}}
 	if parsed, err := time.Parse("2006-01-02", date); err != nil || parsed.Format("2006-01-02") != date || !validMediaReviewDigest(producer.RequiredSHA256) {
@@ -167,6 +168,9 @@ func BuildModelParameterRolloutPlan(snapshot model.ModelConfigurationSnapshot, p
 				if slices.Contains(ycapi.MediaContractIntents(current), intent) {
 					execution.Intents = append(execution.Intents, intent)
 				}
+			}
+			if reviewParameterRolloutRestoresExtension(old, current) && !slices.Contains(execution.Intents, "transform") {
+				execution.Intents = append(execution.Intents, "transform")
 			}
 			if err := reviewParameterRolloutBatch(execution.BatchPolicy, old, current); err != nil {
 				plan.Blocked = append(plan.Blocked, ModelParameterRolloutIssue{entry.ModelName, "execution_review_required", err.Error()})
@@ -249,11 +253,51 @@ func reviewParameterRolloutBatch(policy *model.ModelMediaBatchPolicy, old, curre
 			modes = append(modes, value)
 		}
 	}
+	if reviewParameterRolloutRestoresExtension(old, current) && !slices.Contains(modes, "extend") {
+		modes = append(modes, "extend")
+	}
 	if _, hasMode := current.Parameters["mode"]; hasMode && len(modes) == 0 {
 		return errors.New("batch_modes")
 	}
 	policy.Modes = modes
 	return nil
+}
+
+// A declaration that was explicitly unavailable may regain its original
+// source-video operation through the normal explicit administrator review.
+// An omitted administrator mode, a new enum, an undeclared video role, or a
+// parameter-condition hold is not authorization to expand an execution binding.
+func reviewParameterRolloutRestoresExtension(old, current ycapi.MediaContract) bool {
+	if old.ID != current.ID || old.NativeID != current.NativeID || old.Kind != "video" || current.Kind != "video" || !current.Available {
+		return false
+	}
+	before, after := old.Parameters["mode"], current.Parameters["mode"]
+	if before.Type != "enum" || after.Type != "enum" || !slices.Contains(before.Enum, any("extend")) || !slices.Contains(after.Enum, any("extend")) || len(after.AvailableWhen) != 0 {
+		return false
+	}
+	disabledBefore := false
+	for _, option := range before.Options {
+		if option.Value == "extend" && option.Available != nil && !*option.Available {
+			disabledBefore = true
+		}
+	}
+	if !disabledBefore {
+		return false
+	}
+	for _, option := range after.Options {
+		if option.Value != "extend" || option.Available != nil && !*option.Available || len(option.AvailableWhen) != 0 || option.RefMinVideos == nil || *option.RefMinVideos < 1 {
+			continue
+		}
+		videos, declared := current.Parameters["videos"]
+		if !declared || videos.Type != "upload" || videos.MaxItems == nil || *videos.MaxItems < *option.RefMinVideos || len(videos.AvailableWhen) != 0 {
+			return false
+		}
+		if maximum, limited := videos.MaxItemsByMode["extend"]; limited && maximum < *option.RefMinVideos {
+			return false
+		}
+		return slices.Contains(ycapi.MediaContractIntents(current), "transform") && ycapi.ValidateMediaParameterConditions(current, map[string]any{"mode": "extend"}) == nil
+	}
+	return false
 }
 
 func reviewParameterRolloutExample(def model.ModelConfiguration, old, current ycapi.MediaContract, wrapper *model.ModelMediaPriceExamples, row model.ModelMediaPriceExample, previous, active map[string]jsplugin.UsageFieldSchema) bool {
