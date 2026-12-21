@@ -98,6 +98,11 @@ renders one program copy above the reviewed runtime base and preserves the
 reviewed public **image** metadata. Production container environments, database
 DSNs and authentication secrets must never enter the build context.
 
+An offline-imported OS image must match the pinned official platform manifest
+and all content digests. For a slow regional package route, a reviewed
+`DEBIAN_MIRROR` build argument may select the same signed Debian repositories;
+do not disable APT signature verification or change the host's package sources.
+
 Fresh release sources must explicitly set the API candidate's `json-file`
 logging to `max-size=50m`, `max-file=3`, `compress=true`, while retaining every
 other HostConfig field. Existing containers do not inherit new logging defaults.
