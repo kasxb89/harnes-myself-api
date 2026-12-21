@@ -35,16 +35,49 @@ class StorageReleaseSourcesTests(unittest.TestCase):
             'WorkingDir':'/app','User':'root','StopSignal':'SIGINT',
             'ExposedPorts':{'5432/tcp':{}},'Volumes':{'/var/lib/postgresql/data':{}},
             'Labels':{'org.opencontainers.image.revision':factory.OLD_SOURCE}}
+        cls.new_manifest=json.loads(cls.original['artifacts/SOURCE-MANIFEST.json'])
+        cls.new_manifest.update(source='c'*40,tree='d'*40)
+        logger=next(row for row in cls.new_manifest['tracked_files'] if row['path']=='common/sys_log.go')
+        logger.update(sha256='b'*64,bytes=logger['bytes']+1)
+        cls.new_manifest['tracked_files'].append({'path':'deploy/tools/new-logger-fixture.json',
+            'kind':'file','bytes':1,'sha256':'a'*64})
+        cls.new_build=json.loads(cls.original['artifacts/BUILD-CLOSURE.json'])
+        cls.new_build.update(source='c'*40,version='1221.2-cccccccc-logger',artifact_sha256='f'*64,
+            artifact_bytes=174462114,source_manifest_sha256=factory.sha(factory.canonical(cls.new_manifest)),
+            verifiedGnuBuildID='c'*40,source_tracked_count=len(cls.new_manifest['tracked_files']),
+            source_tracked_files=len(cls.new_manifest['tracked_files']))
+        cls.new_build['binary_identity']['st_size']=174462114
+        cls.new_build['normal_build'].update(source='c'*40,version='1221.2-cccccccc-logger')
+        cls.new_build['normal_build']['command']=[v.replace(factory.TEMPLATE_APP_SOURCE,'c'*40)
+            .replace('1221.1-f56a9431-avatar-audio30','1221.2-cccccccc-logger')
+            for v in cls.new_build['normal_build']['command']]
 
     def setUp(self):
         self.baseline=copy.deepcopy(type(self).baseline)
+        self.new_manifest=copy.deepcopy(type(self).new_manifest)
+        self.new_build=copy.deepcopy(type(self).new_build)
+        self.actual_frontend={name:json.loads(self.original['artifacts/'+name]) for name in factory.FRONTEND_ARTIFACTS}
+        for item in self.actual_frontend.values():
+            item['candidate_source']='c'*40
+            if 'source_frontend_baseline' in item:item['source_frontend_baseline']='c'*40
+        self.actual_frontend['FRONTEND-BASELINE.json']['source_tree']=self.new_manifest['tree']
+        physical=self.actual_frontend['FRONTEND-PHYSICAL-IDENTITY.json']
+        physical['supplements_manifest_sha256']=factory.sha(factory.canonical(self.actual_frontend['FRONTEND-MANIFEST.json']))
+        physical['frontend_baseline_manifest_sha256']=factory.sha(factory.canonical(self.actual_frontend['FRONTEND-BASELINE.json']))
+        self.actual_build=copy.deepcopy(self.new_build)
+        for key,name in [('frontend_manifest_sha256','FRONTEND-MANIFEST.json'),
+                         ('frontend_baseline_manifest_sha256','FRONTEND-BASELINE.json'),
+                         ('frontend_physical_identity_sha256','FRONTEND-PHYSICAL-IDENTITY.json')]:
+            self.actual_build[key]=factory.sha(factory.canonical(self.actual_frontend[name]))
 
     def config(self,phase='image-seeder'):
         return {'schema':1,'request_id':factory.REQUEST,'execution':False,'phase':phase,
             'new_backups':0,'production_db_copies':0,'stage':'/root/'+factory.PREFIX+'1'*32,
             'case_scopes':{case:factory.QUAL_PREFIX+str(i+2)*32 for i,case in enumerate(factory.CASES)},
-            'port_base':55720,'deployment_source':'a'*40,'app_source':factory.APP_SOURCE,
-            'elf_sha256':factory.APP_ELF,'elf_bytes':factory.APP_ELF_BYTES,
+            'port_base':55720,'deployment_source':'a'*40,'app_source':'c'*40,
+            'elf_sha256':'f'*64,'elf_bytes':174462114,
+            'source_manifest':{'path':'/synthetic/new-manifest','sha256':factory.sha(factory.canonical(self.new_manifest))},
+            'build_closure':{'path':'/synthetic/new-build','sha256':factory.sha(factory.canonical(self.new_build))},
             'template_directory':str(TEMPLATES),
             'template_receipt':{'path':str(TEMPLATES/'SOURCE-GENERATION-RECEIPT.json'),
                                 'sha256':factory.TEMPLATE_RECEIPT_SHA},
@@ -59,7 +92,9 @@ class StorageReleaseSourcesTests(unittest.TestCase):
     def prepare(self, config=None):
         config=config or self.config()
         docs={'/synthetic/image-config':self.image_config,'/synthetic/baseline':self.baseline,
-              '/synthetic/caps':self.caps}
+              '/synthetic/caps':self.caps,'/synthetic/new-manifest':self.new_manifest,
+              '/synthetic/new-build':self.new_build,'/synthetic/actual-five-build':self.actual_build}
+        docs.update({'/synthetic/'+name:value for name,value in self.actual_frontend.items()})
         original_ref=factory.reference
         def reference(row,*args):
             if row['path'] in docs:
@@ -69,6 +104,142 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         with patch.object(factory,'reference',side_effect=reference):
             return factory.prepare(config)
 
+    def new_app_config(self):
+        config=self.config()
+        config.update(app_source='c'*40,elf_sha256='f'*64,elf_bytes=174462114,
+            source_manifest={'path':'/synthetic/new-manifest','sha256':factory.sha(factory.canonical(self.new_manifest))},
+            build_closure={'path':'/synthetic/new-build','sha256':factory.sha(factory.canonical(self.new_build))})
+        return config
+
+    def actual_five_config(self):
+        config=self.config()
+        refs={'SOURCE-MANIFEST.json':config.pop('source_manifest'),
+              'BUILD-CLOSURE.json':{'path':'/synthetic/actual-five-build',
+                  'sha256':factory.sha(factory.canonical(self.actual_build))}}
+        config.pop('build_closure')
+        refs.update({name:{'path':'/synthetic/'+name,'sha256':factory.sha(factory.canonical(value))}
+                     for name,value in self.actual_frontend.items()})
+        config['actual_artifact_refs']=refs
+        return config
+
+    def test_actual_five_normal_artifacts_are_used_byte_exact(self):
+        out,report=self.prepare(self.actual_five_config())
+        self.assertEqual(report['artifact_mode'],'actual_five_normal_build')
+        self.assertEqual(json.loads(out['artifacts/BUILD-CLOSURE.json']),self.actual_build)
+        for name,value in self.actual_frontend.items():
+            self.assertEqual(out['artifacts/'+name],factory.canonical(value).decode())
+        self.assertNotIn('binding.FRONTEND_ARTIFACT_SOURCE',out['production-r01/PRODUCER.py'])
+        self.assertIn("frontend.get('candidate_source')==SOURCE",out['production-r01/PRODUCER.py'])
+
+    def test_actual_five_missing_ref_wrong_hash_and_inode_fail_closed(self):
+        config=self.actual_five_config()
+        config['actual_artifact_refs'].pop('FRONTEND-BASELINE.json')
+        with self.assertRaisesRegex(ValueError,'complete_five_actual'):
+            self.prepare(config)
+        self.actual_build['frontend_manifest_sha256']='0'*64
+        with self.assertRaisesRegex(ValueError,'selected_frontend'):
+            self.prepare(self.actual_five_config())
+        self.actual_build['frontend_manifest_sha256']=factory.sha(factory.canonical(self.actual_frontend['FRONTEND-MANIFEST.json']))
+        self.actual_frontend['FRONTEND-PHYSICAL-IDENTITY.json']['files'][0]['ino']+=1
+        self.actual_build['frontend_physical_identity_sha256']=factory.sha(factory.canonical(self.actual_frontend['FRONTEND-PHYSICAL-IDENTITY.json']))
+        with self.assertRaisesRegex(ValueError,'hash_dev_inode_changed'):
+            self.prepare(self.actual_five_config())
+
+    def test_actual_five_original_reuse_source_is_not_relabelled(self):
+        self.actual_build['frontend_reuse_source']='c'*40
+        with self.assertRaisesRegex(ValueError,'original_reuse_provenance'):
+            self.prepare(self.actual_five_config())
+
+    def test_new_normal_logger_build_is_derived_without_relabelling_frontend(self):
+        out,report=self.prepare(self.new_app_config())
+        self.assertEqual(report['app_source'],'c'*40)
+        binding=factory.constants(out['operator-r01/release_binding.py'])
+        self.assertEqual(binding['CANDIDATE_SOURCE'],'c'*40)
+        self.assertEqual(binding['CANDIDATE_ELF_SHA256'],'f'*64)
+        self.assertEqual(binding['CANDIDATE_ELF_BYTES'],174462114)
+        self.assertEqual(binding['SOURCE_TRACKED_COUNT'],len(self.new_manifest['tracked_files']))
+        self.assertEqual(json.loads(out['artifacts/SOURCE-MANIFEST.json']),self.new_manifest)
+        self.assertEqual(json.loads(out['artifacts/BUILD-CLOSURE.json']),self.new_build)
+        for name in ('FRONTEND-MANIFEST.json','FRONTEND-BASELINE.json','FRONTEND-PHYSICAL-IDENTITY.json'):
+            self.assertEqual(out['artifacts/'+name],self.original['artifacts/'+name])
+        prod_tree=ast.parse(out['production-r01/production_binding.py'])
+        namespace={'re':__import__('re'),'binding':types.SimpleNamespace(**binding)}
+        exec(compile(ast.Module(body=[n for n in prod_tree.body if not isinstance(n,(ast.Import,ast.ImportFrom))],
+                                type_ignores=[]),'<pure-production-binding>','exec'),namespace)
+        namespace['require_ready']('image')
+
+    def test_same_application_and_deployment_commit_and_derived_hints(self):
+        config=self.config()
+        config['deployment_source']='c'*40
+        for key in ('app_source','elf_sha256','elf_bytes'):
+            config.pop(key)
+        out,report=self.prepare(config)
+        self.assertEqual(report['deployment_source'],report['app_source'])
+        self.assertEqual(factory.constants(out['operator-r01/release_binding.py'])['CANDIDATE_ELF_BYTES'],174462114)
+
+    def test_build_mismatch_and_changed_protection_are_rejected(self):
+        self.new_build['artifact_bytes']+=1
+        with self.assertRaisesRegex(ValueError,'ELF_identity'):
+            self.prepare()
+        self.new_build=copy.deepcopy(type(self).new_build)
+        self.new_build['artifact_sha256']=json.loads(self.original['artifacts/BUILD-CLOSURE.json'])['artifact_sha256']
+        with self.assertRaisesRegex(ValueError,'ELF_identity'):
+            self.prepare()
+        self.new_build=copy.deepcopy(type(self).new_build)
+        self.new_build['source']='e'*40
+        with self.assertRaisesRegex(ValueError,'source_pair'):
+            self.prepare()
+        self.new_build=copy.deepcopy(type(self).new_build)
+        row=next(r for r in self.new_manifest['tracked_files'] if r['path']=='model/user.go')
+        row['sha256']='0'*64
+        self.new_build['source_manifest_sha256']=factory.sha(factory.canonical(self.new_manifest))
+        with self.assertRaisesRegex(ValueError,'protected_app_source_changed:model/user.go'):
+            self.prepare()
+
+    def producer(self,out):
+        fn=next(n for n in ast.parse(out['production-r01/PRODUCER.py']).body
+                if isinstance(n,ast.FunctionDef) and n.name=='validate_source_artifacts')
+        values=factory.constants(out['operator-r01/release_binding.py'])
+        prod=factory.constants(out['production-r01/production_binding.py'])
+        namespace={'need':factory.need,'Path':Path,'re':__import__('re'),
+                   'binding':types.SimpleNamespace(**values),'prod':types.SimpleNamespace(**prod),
+                   'SOURCE':'c'*40,'ELF':'f'*64}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'<pure-producer-validator>','exec'),namespace)
+        manifest=json.loads(out['artifacts/SOURCE-MANIFEST.json'])
+        closure=json.loads(out['artifacts/BUILD-CLOSURE.json'])
+        frontend=json.loads(out['artifacts/FRONTEND-MANIFEST.json'])
+        physical=json.loads(out['artifacts/FRONTEND-PHYSICAL-IDENTITY.json'])
+        b={'manifest_counts':{'files':len(manifest['tracked_files']),'web_dist':frontend['count']},
+           'source_manifest':{'sha256':factory.sha(out['artifacts/SOURCE-MANIFEST.json'].encode())},
+           'frontend_manifest':{'sha256':factory.sha(out['artifacts/FRONTEND-MANIFEST.json'].encode())},
+           'frontend_physical_identity':{'sha256':factory.sha(out['artifacts/FRONTEND-PHYSICAL-IDENTITY.json'].encode())}}
+        return namespace['validate_source_artifacts'],(manifest,frontend,closure,b,physical)
+
+    def test_pure_producer_accepts_old_frontend_provenance_but_not_changed_rows(self):
+        out,_=self.prepare()
+        validate,args=self.producer(out)
+        manifest,frontend,closure,b,physical=args
+        result=validate(*args)
+        self.assertTrue(result['original_frontend_manifest_unchanged'])
+        bad=copy.deepcopy(frontend);bad['candidate_source']='c'*40
+        with self.assertRaisesRegex(ValueError,'original_frontend_hash_baseline'):
+            validate(manifest,bad,closure,b,physical)
+        bad=copy.deepcopy(physical);bad['files'][0]['ino']+=1
+        with self.assertRaisesRegex(ValueError,'physical_identity'):
+            validate(manifest,frontend,closure,b,bad)
+
+    def test_pure_producer_actual_five_uses_original_strict_new_source_rules(self):
+        out,_=self.prepare(self.actual_five_config())
+        validate,args=self.producer(out)
+        manifest,frontend,closure,b,physical=args
+        self.assertTrue(validate(*args)['original_frontend_manifest_unchanged'])
+        bad=copy.deepcopy(frontend);bad['candidate_source']=factory.TEMPLATE_APP_SOURCE
+        with self.assertRaisesRegex(ValueError,'original_frontend_hash_baseline'):
+            validate(manifest,bad,closure,b,physical)
+        bad=copy.deepcopy(physical);bad['files'][0]['dev']+=1
+        with self.assertRaisesRegex(ValueError,'physical_identity'):
+            validate(manifest,frontend,closure,b,bad)
+
     def test_actual39_compile_and_original_artifact_provenance(self):
         before={n:factory.sha(v.encode()) for n,v in self.original.items()}
         out,report=self.prepare()
@@ -77,14 +248,14 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         for name,text in out.items():
             if name.endswith('.py'):
                 compile(text,name,'exec')
-            if name.startswith('artifacts/'):
+            if name in {'artifacts/'+n for n in factory.FRONTEND_ARTIFACTS}:
                 self.assertEqual(text,self.original[name])
-            else:
+            elif not name.startswith('artifacts/'):
                 self.assertNotIn(factory.OLD_REQUEST,text)
                 self.assertNotIn('205960a9',text)
                 self.assertNotIn(factory.OLD_STAGE,text)
         self.assertEqual(before,{n:factory.sha(v.encode()) for n,v in self.original.items()})
-        self.assertEqual(report['app_source'],factory.APP_SOURCE)
+        self.assertEqual(report['app_source'],'c'*40)
         self.assertEqual(report['deployment_source'],'a'*40)
         self.assertEqual(report['execution'],0)
 
@@ -108,7 +279,7 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         self.assertNotIn(factory.OLD_IMAGE.encode(),dockerfiles[0])
         values=factory.constants(image)
         expected=copy.deepcopy(self.image_config)
-        expected['Labels']['org.opencontainers.image.revision']=factory.APP_SOURCE
+        expected['Labels']['org.opencontainers.image.revision']='c'*40
         self.assertEqual(values['TARGET_IMAGE_CONFIG'],expected)
 
     def test_new_names_scopes_ports_and_seeder_source_binding(self):
@@ -162,7 +333,7 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         tree=ast.parse(out['production-r01/CREATE-ONLY.py'])
         fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='clone')
         namespace={'need':factory.need,'copy':copy,'VOLUME':'v'*64,'IMAGE':'new-image',
-                   'SOURCE':factory.APP_SOURCE}
+                   'SOURCE':'c'*40}
         exec(compile(ast.Module(body=[fn],type_ignores=[]),'<pure-clone>','exec'),namespace)
         target='/var/lib/postgresql/data'
         old={'Config':{'StopSignal':'SIGINT','StopTimeout':150,'Hostname':'same-host',
@@ -241,16 +412,16 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         candidate=copy.deepcopy(old)
         candidate['HostConfig']=policy.bounded_api_host_config(old['HostConfig'])
         candidate['HostConfig']['OomKillDisable']=False
-        candidate['Config'].update(Image='new',Labels={'revision':factory.APP_SOURCE})
+        candidate['Config'].update(Image='new',Labels={'revision':'c'*40})
         candidate.update(Id='a'*64,State={'Status':'created','Pid':0,'StartedAt':'0001-01-01T00:00:00Z'})
         warm=copy.deepcopy(candidate['Config'])
         phase={'schema':1,'expected_warm_config_sha256':ns['digest'](warm),
             'expected_warm_host_config_sha256':ns['digest'](policy.bounded_api_host_config(old['HostConfig'])),
             'witness':{'root':'/root/'+factory.QUAL_PREFIX+'b'*32,'container_id':'c'*64,
-                       'candidate_source':factory.APP_SOURCE,'docker_version':'28.0.1',
+                       'candidate_source':'c'*40,'docker_version':'28.0.1',
                        'intent_sha256':'d'*64,'actual_sha256':'e'*64}}
         config={'domain':'production','runtime':{'revision_label':'revision',
-                 'candidate':{'id':'a'*64,'image':'new','source':factory.APP_SOURCE,'startup_phase':phase}}}
+                 'candidate':{'id':'a'*64,'image':'new','source':'c'*40,'startup_phase':phase}}}
         self.assertEqual(ns['paired_configuration'](config,old,candidate)['expected_warm_HostConfig_sha256'],
                          phase['expected_warm_host_config_sha256'])
         for key,value in [('Memory',129),('Binds',['/other:/data']),('LogConfig',{'Type':'json-file','Config':{'max-size':'100m'}})]:

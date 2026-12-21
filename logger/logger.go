@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
 
@@ -24,14 +23,13 @@ const (
 	loggerDebug = "DEBUG"
 )
 
-const maxLogCount = 1000000
+const maxLogFileBytes int64 = 50 << 20
+const retainedLogFiles = 3
 
-var logCount int
 var setupLogLock sync.Mutex
-var setupLogWorking bool
 var currentLogPath string
 var currentLogPathMu sync.RWMutex
-var currentLogFile *os.File
+var currentLogFile *rotatingLogFile
 
 func GetCurrentLogPath() string {
 	currentLogPathMu.RLock()
@@ -40,37 +38,41 @@ func GetCurrentLogPath() string {
 }
 
 func SetupLogger() {
-	defer func() {
-		setupLogWorking = false
-	}()
-	if *common.LogDir != "" {
-		ok := setupLogLock.TryLock()
-		if !ok {
-			log.Println(common.LogText("setup log is already working"))
-			return
-		}
-		defer func() {
-			setupLogLock.Unlock()
-		}()
-		logPath := filepath.Join(*common.LogDir, fmt.Sprintf("oneapi-%s.log", time.Now().Format("20060102150405")))
-		fd, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
-			log.Fatal(common.LogText("failed to open log file"))
-		}
-		currentLogPathMu.Lock()
-		oldFile := currentLogFile
-		currentLogPath = logPath
-		currentLogFile = fd
-		currentLogPathMu.Unlock()
-
-		common.LogWriterMu.Lock()
-		gin.DefaultWriter = io.MultiWriter(os.Stdout, fd)
-		gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, fd)
-		if oldFile != nil {
-			_ = oldFile.Close()
-		}
-		common.LogWriterMu.Unlock()
+	if *common.LogDir == "" {
+		return
 	}
+	if err := setupLogger(*common.LogDir, maxLogFileBytes); err != nil {
+		log.Fatal(common.LogText("failed to open log file"))
+	}
+}
+
+func setupLogger(directory string, maxBytes int64) error {
+	setupLogLock.Lock()
+	defer setupLogLock.Unlock()
+	logPath := filepath.Join(directory, "oneapi-runtime.log")
+	currentLogPathMu.RLock()
+	alreadyOpen := currentLogFile != nil && currentLogPath == logPath
+	currentLogPathMu.RUnlock()
+	if alreadyOpen {
+		return nil
+	}
+
+	file, err := newRotatingLogFile(logPath, maxBytes, retainedLogFiles)
+	if err != nil {
+		return err
+	}
+	common.LogWriterMu.Lock()
+	defer common.LogWriterMu.Unlock()
+	currentLogPathMu.Lock()
+	oldFile := currentLogFile
+	currentLogPath, currentLogFile = logPath, file
+	currentLogPathMu.Unlock()
+	gin.DefaultWriter = io.MultiWriter(os.Stdout, file)
+	gin.DefaultErrorWriter = io.MultiWriter(os.Stderr, file)
+	if oldFile != nil {
+		_ = oldFile.Close()
+	}
+	return nil
 }
 
 func LogInfo(ctx context.Context, msg string) {
@@ -111,14 +113,6 @@ func logHelper(ctx context.Context, level string, msg string) {
 	}
 	_, _ = fmt.Fprintf(writer, "[%s] %v | %s | %s \n", level, now.Format("2006/01/02 - 15:04:05"), id, msg)
 	common.LogWriterMu.RUnlock()
-	logCount++ // we don't need accurate count, so no lock here
-	if logCount > maxLogCount && !setupLogWorking {
-		logCount = 0
-		setupLogWorking = true
-		gopool.Go(func() {
-			SetupLogger()
-		})
-	}
 }
 
 // LogQuota formats a quota for a server log line.
