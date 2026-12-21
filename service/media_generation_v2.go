@@ -854,20 +854,9 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	}
 	// The account quote is a free operation. It validates this exact native
 	// selection and its real material quantities before any task or wallet exists.
-	estimateParams := map[string]any{}
-	for key, value := range native.Params {
-		estimateParams[key] = value
-	}
-	var videoSeconds float64
-	for _, assets := range bindings {
-		for _, asset := range assets {
-			if asset.Kind == "video" {
-				videoSeconds += asset.DurationSeconds
-			}
-		}
-	}
-	if videoSeconds > 0 {
-		estimateParams["video_total_duration_sec"] = videoSeconds
+	estimateParams, err := mediaGenerationEstimateParameters(contract, native.Params, bindings, facts)
+	if err != nil {
+		return nil, err
 	}
 	estimateRequest := map[string]any{"model": contract.NativeID, "modality": contract.Kind, "params": estimateParams, "include_all_channels": true}
 	if !scheduler {
@@ -974,6 +963,44 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 		return store.RenewUnboundQuote(c.Request.Context(), MediaGenerationBinding(old), old.ExpiresAt, candidate, explicitRequote)
 	}
 	return store.SaveQuote(c.Request.Context(), candidate)
+}
+
+// mediaGenerationEstimateParameters projects verified material measurements for
+// the free pricing API without changing the native generation request.
+func mediaGenerationEstimateParameters(contract ycapi.MediaContract, params map[string]any, bindings map[string][]model.MediaGenerationAsset, facts map[string]any) (map[string]any, error) {
+	estimate := maps.Clone(params)
+	if estimate == nil {
+		estimate = map[string]any{}
+	}
+	var videoSeconds, audioSeconds float64
+	var videoCount, audioCount int
+	for _, assets := range bindings {
+		for _, asset := range assets {
+			switch asset.Kind {
+			case "video":
+				videoCount++
+				videoSeconds += asset.DurationSeconds
+			case "audio":
+				audioCount++
+				audioSeconds += asset.DurationSeconds
+			}
+		}
+	}
+	if videoSeconds > 0 {
+		estimate["video_total_duration_sec"] = videoSeconds
+	}
+	if contract.Kind == "video" && contract.NativeID == "kling-avatar" && params["mode"] == "avatar" && params["duration"] == nil && params["seconds"] == nil {
+		seconds, err := mediaGenerationVideoOutputSeconds(params, facts)
+		measured, measuredErr := mediaGenerationSemanticNumber(audioSeconds)
+		videoFact, videoErr := mediaGenerationSemanticNumber(facts["input_video_seconds"])
+		if err != nil || measuredErr != nil || videoErr != nil || !videoFact.IsZero() || videoCount != 0 || audioCount != 1 || !seconds.Equal(measured) {
+			return nil, errors.New("native parameters changed")
+		}
+		// Avatar output follows the verified audio. The free pricing API otherwise
+		// prices its default 5s; this hint must never enter native.Params.
+		estimate["duration"] = audioSeconds
+	}
+	return estimate, nil
 }
 
 // The quote must describe the same native selection that was sent. A supplier

@@ -66,6 +66,73 @@ func TestMediaGenerationReviewedSchedulerSelectsThenPinsExactHead(t *testing.T) 
 	require.Error(t, mediaGenerationVerifyPinnedEstimate(c, c.NativeID+"@unexpected:lane", pinned))
 }
 
+func TestMediaGenerationAvatarEstimateUsesMeasuredAudioWithoutChangingNative(t *testing.T) {
+	contract, ok := ycapi.LookupMediaContract("ycapi-kling-avatar")
+	require.True(t, ok)
+	for _, quality := range []string{"std", "pro"} {
+		for _, seconds := range []float64{2, 29.875, 30, 300} {
+			t.Run(fmt.Sprintf("%s-%g", quality, seconds), func(t *testing.T) {
+				params := map[string]any{"mode": "avatar", "quality": quality, "count": float64(1),
+					"images": []string{"https://media.invalid/original-image.png"},
+					"audios": []string{"https://media.invalid/original-audio.wav"}}
+				bindings := map[string][]model.MediaGenerationAsset{
+					"images": {{Kind: "image", SHA256: strings.Repeat("a", 64)}},
+					"audios": {{Kind: "audio", DurationSeconds: seconds, SHA256: strings.Repeat("b", 64)}},
+				}
+				facts := map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": seconds}
+				request := MediaGenerationRequest{ClientOperationID: "original-avatar-operation", Model: contract.ID,
+					Intent: ycapi.MediaIntentTransform, Parameters: map[string]any{"mode": "avatar", "quality": quality, "count": float64(1)},
+					Assets: map[string][]string{"images": {"original-image-id"}, "audios": {"original-audio-id"}}}
+				before := MediaGenerationDigest([]any{request, params, bindings, facts})
+				estimate, err := mediaGenerationEstimateParameters(contract, params, bindings, facts)
+				require.NoError(t, err)
+				assert.Equal(t, seconds, estimate["duration"], "the free price API receives measured audio length, never its 5s default or rounded length")
+				assert.NotContains(t, params, "duration", "the extra metering coordinate is not a generation parameter")
+				assert.Equal(t, before, MediaGenerationDigest([]any{request, params, bindings, facts}), "original UUID, parameters and ordered materials remain frozen")
+				require.NoError(t, validateMediaGenerationQuoteSemantics(contract, params, map[string]any{"price_basis": map[string]any{"output_duration_sec": seconds}}, facts))
+				for _, quoted := range []any{nil, float64(5), float64(15)} {
+					require.Error(t, validateMediaGenerationQuoteSemantics(contract, params, map[string]any{"price_basis": map[string]any{"output_duration_sec": quoted}}, facts), "the hint cannot replace supplier confirmation of the actual length")
+				}
+			})
+		}
+	}
+
+	params := map[string]any{"mode": "avatar", "quality": "std", "count": float64(1)}
+	for _, tc := range []struct {
+		name     string
+		bindings map[string][]model.MediaGenerationAsset
+		facts    map[string]any
+	}{
+		{"missing-source", nil, map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": float64(30)}},
+		{"two-audios", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: 15}, {Kind: "audio", DurationSeconds: 15}}}, map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": float64(30)}},
+		{"source-mismatch", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: 15}}}, map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": float64(30)}},
+		{"zero-audio", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: 0}}}, map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": float64(0)}},
+		{"negative-audio", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: -1}}}, map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": float64(-1)}},
+		{"unbounded-audio", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: common.MaxTaskDurationSeconds + 1}}}, map[string]any{"input_video_seconds": float64(0), "input_audio_seconds": float64(common.MaxTaskDurationSeconds + 1)}},
+		{"video-present", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: 30}}, "videos": {{Kind: "video", DurationSeconds: 30}}}, map[string]any{"input_video_seconds": float64(30), "input_audio_seconds": float64(30)}},
+		{"video-fact-mismatch", map[string][]model.MediaGenerationAsset{"audios": {{Kind: "audio", DurationSeconds: 30}}}, map[string]any{"input_video_seconds": float64(30), "input_audio_seconds": float64(30)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := mediaGenerationEstimateParameters(contract, params, tc.bindings, tc.facts)
+			require.ErrorContains(t, err, "native parameters changed")
+		})
+	}
+	for _, name := range []string{"ycapi-kling-lip-sync", "ycapi-seedance-2-5"} {
+		t.Run(name+"-unchanged", func(t *testing.T) {
+			other, ok := ycapi.LookupMediaContract(name)
+			require.True(t, ok)
+			original := map[string]any{"mode": "reference", "duration": "30", "audios": []string{"original-audio"}, "videos": []string{"video-first", "video-second"}}
+			bindings := map[string][]model.MediaGenerationAsset{"videos": {{Kind: "video", DurationSeconds: 12}, {Kind: "video", DurationSeconds: 18}}, "audios": {{Kind: "audio", DurationSeconds: 15}}}
+			before := MediaGenerationDigest([]any{original, bindings})
+			estimate, err := mediaGenerationEstimateParameters(other, original, bindings, nil)
+			require.NoError(t, err)
+			assert.Equal(t, "30", estimate["duration"], "a caller-selected duration is not replaced by audio metering")
+			assert.Equal(t, float64(30), estimate["video_total_duration_sec"], "existing summed video metering is unchanged")
+			assert.Equal(t, before, MediaGenerationDigest([]any{original, bindings}))
+		})
+	}
+}
+
 func TestMediaGenerationSourceDurationQuoteRequiresMeasuredOutput(t *testing.T) {
 	contract, ok := ycapi.LookupMediaContract("ycapi-kling-avatar")
 	require.True(t, ok)
@@ -492,6 +559,392 @@ func TestMediaGenerationRetainedActualAudio30QuoteProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, file.Sync())
 	t.Logf("retained actual free evidence: four complete Go quote projections, one exact30 price-only mapping block, three other blockers; new HTTP/task/funding=0, output=%s", output)
+}
+
+func TestMediaGenerationRetainedAudio30BlockerQuoteProjection(t *testing.T) {
+	output := os.Getenv("YC_AUDIO30_BLOCKERS_ACTUAL_GO_OUTPUT")
+	if output == "" {
+		t.Skip("Root explicitly enables this scope's retained free-HTTP projection")
+	}
+	const directory = "/Users/kasxbls/Documents/新科技/output/diagnostics/yc-audio30-blockers-20261220-205960a9"
+	const requestID = "205960a9-08da-4617-8e62-258626574793"
+	require.Equal(t, directory, filepath.Dir(output))
+	require.True(t, strings.HasPrefix(filepath.Base(output), "ACTUAL-GO-AUDIO30-BLOCKERS-") && strings.HasSuffix(output, ".json"))
+	inputs := map[string]string{
+		"FREE-METER-ROUTE-HTTP-R01.jsonl":           "6fbd8fd95933c17522f901d548d095218e27f6e278954129e517e0829e86aa30",
+		"FREE-QUOTE-MATRIX-HTTP-R01.jsonl":          "062008d8f9dfa40db2bca2704cb24d82aa134ef8153ee670f10ef5a5fcf78ae3",
+		"FREE-FLASH-AFTER-KEY-ROUTE-HTTP-R01.jsonl": "10f302db2554663c0053ee36defec2cc78fc6d63eadf23ed110d66f7d3b3e22d",
+		"FREE-FLASH-FINAL-ROUTE-HTTP-R01.jsonl":     "2dd5d338b73092f7b52d176c9884ba199ccd699e78c238f80988832058e2e765",
+		"FREE-CREDIT-UNIT-HTTP-R01.jsonl":           "4a12dbcfe353b88cc8371e32d46e783cd2745e402196ba9a2f578e05c1d76cb9",
+		"QUOTE-POLICY-INVENTORY-R01.json":           "8fb090cd138a824616da55f6fa7531174d72a5db47396d03ecc49a1640b9dfa8",
+		"OWNED-ASSET-PROVENANCE-R01.json":           "2b203de8badae42ec7a1d89b21236bcaf3c274164f4917e7ea9fee9bbebcdde8",
+	}
+	retained := map[string][]byte{}
+	for name, expected := range inputs {
+		path := filepath.Join(directory, name)
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		require.True(t, info.Mode().IsRegular() && info.Size() > 0 && info.Size() < 2<<20)
+		real, err := filepath.EvalSymlinks(path)
+		require.NoError(t, err)
+		require.Equal(t, path, real)
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, expected, fmt.Sprintf("%x", sha256.Sum256(raw)), name)
+		retained[name] = raw
+	}
+	var inventory struct {
+		RequestID string `json:"request_id"`
+		Data      struct {
+			Published map[string]model.PublishedModelConfiguration `json:"published"`
+			Options   map[string]string                            `json:"options"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(retained["QUOTE-POLICY-INVENTORY-R01.json"], &inventory))
+	require.Equal(t, requestID, inventory.RequestID)
+	require.Len(t, inventory.Data.Published, 3)
+	for _, key := range []string{"QuotaPerUnit", "USDExchangeRate", "console_setting.usd_exchange_rate", "GroupGroupRatio", "group_ratio_setting.group_group_ratio"} {
+		require.NotContains(t, inventory.Data.Options, key)
+	}
+	for _, key := range []string{"GroupRatio", "group_ratio_setting.group_ratio"} {
+		var groups map[string]float64
+		require.NoError(t, common.UnmarshalJsonStr(inventory.Data.Options[key], &groups))
+		require.Equal(t, float64(1), groups["product"])
+	}
+	require.Equal(t, float64(500000), common.QuotaPerUnit)
+	require.Equal(t, 7.3, operation_setting.USDExchangeRate)
+	type exchange struct {
+		Kind, State, Method, Path string
+		OperationID               string         `json:"operation_id"`
+		Ordinal                   int            `json:"ordinal"`
+		Request                   map[string]any `json:"request"`
+		RequestSHA256             string         `json:"request_sha256"`
+		At                        float64
+		Response                  struct {
+			Status        int            `json:"status"`
+			Body          map[string]any `json:"body"`
+			RawBodySHA256 string         `json:"raw_body_sha256"`
+		} `json:"response"`
+		Counts                map[string]int `json:"counts"`
+		GenerationSubmissions int            `json:"generation_submissions"`
+	}
+	byFile, counts := map[string][]exchange{}, map[string]map[string]int{}
+	var balance map[string]any
+	for _, name := range []string{"FREE-METER-ROUTE-HTTP-R01.jsonl", "FREE-QUOTE-MATRIX-HTTP-R01.jsonl", "FREE-FLASH-AFTER-KEY-ROUTE-HTTP-R01.jsonl", "FREE-FLASH-FINAL-ROUTE-HTTP-R01.jsonl", "FREE-CREDIT-UNIT-HTTP-R01.jsonl"} {
+		sent, received, actual := map[string]string{}, map[string]bool{}, map[string]int{}
+		var final exchange
+		for line := range strings.SplitSeq(strings.TrimSpace(string(retained[name])), "\n") {
+			var row exchange
+			require.NoError(t, common.UnmarshalJsonStr(line, &row))
+			if row.State == "FINISHED" {
+				final = row
+				continue
+			}
+			if row.State == "READY" || row.State == "CASE_OBSERVED" || row.State == "ESTIMATE_REJECTED" {
+				require.Empty(t, row.Kind)
+				require.Empty(t, row.Method)
+				continue
+			}
+			kind := row.Kind
+			if kind == "" {
+				kind = row.Method
+			}
+			key := fmt.Sprintf("%s/%d", kind, row.Ordinal)
+			if row.State == "SENDING" {
+				require.NotContains(t, sent, key)
+				sent[key] = row.RequestSHA256
+				continue
+			}
+			require.Equal(t, "RECEIVED", row.State)
+			require.False(t, received[key], "one retained receipt per original HTTP")
+			received[key] = true
+			if row.Request != nil {
+				require.Equal(t, row.RequestSHA256, MediaGenerationDigest(row.Request))
+				require.Equal(t, row.RequestSHA256, sent[key])
+			}
+			require.Regexp(t, "^[0-9a-f]{64}$", row.Response.RawBodySHA256)
+			require.NotNil(t, row.Response.Body)
+			counter := kind
+			if counter == "estimate" {
+				counter = "pricing_estimate"
+			}
+			actual[counter]++
+			byFile[name] = append(byFile[name], row)
+			if row.Method == "GET" {
+				require.Equal(t, "/v1/skills/balance", row.Path)
+				require.Equal(t, 200, row.Response.Status)
+				balance = row.Response.Body
+			}
+		}
+		require.Equal(t, "FINISHED", final.State)
+		for kind, count := range actual {
+			require.Equal(t, count, final.Counts[kind], name+":"+kind)
+		}
+		for _, kind := range []string{"generation", "invoke", "paid", "retry"} {
+			require.Zero(t, final.Counts[kind])
+		}
+		require.Zero(t, final.GenerationSubmissions)
+		counts[name] = actual
+	}
+	require.Equal(t, map[string]int{"batch": 1, "pricing_estimate": 2, "dry_run": 2}, counts["FREE-METER-ROUTE-HTTP-R01.jsonl"])
+	require.Equal(t, map[string]int{"pricing_estimate": 9, "dry_run": 4}, counts["FREE-QUOTE-MATRIX-HTTP-R01.jsonl"])
+	require.Equal(t, map[string]int{"pricing_estimate": 4, "dry_run": 2}, counts["FREE-FLASH-AFTER-KEY-ROUTE-HTTP-R01.jsonl"])
+	require.Equal(t, map[string]int{"pricing_estimate": 4, "dry_run": 2}, counts["FREE-FLASH-FINAL-ROUTE-HTTP-R01.jsonl"])
+	require.Equal(t, map[string]int{"GET": 1}, counts["FREE-CREDIT-UNIT-HTTP-R01.jsonl"])
+	perUSD, err := mediaGenerationVendorRate(balance)
+	require.NoError(t, err)
+	require.Equal(t, "7.2", perUSD)
+	var provenance struct {
+		RequestID string `json:"request_id"`
+		Assets    []struct {
+			Path, SHA256 string
+			Bytes        int64
+			Probe        struct {
+				Streams []struct{ Width, Height int }
+				Format  struct{ Duration string }
+			}
+		}
+		Ready []struct {
+			Asset, State, URL string
+			OperationID       string `json:"operation_id"`
+			SourceSHA256      string `json:"source_sha256"`
+			SourceBytes       int64  `json:"source_bytes"`
+		} `json:"owned_upload_ready"`
+	}
+	require.NoError(t, common.Unmarshal(retained["OWNED-ASSET-PROVENANCE-R01.json"], &provenance))
+	require.Equal(t, requestID, provenance.RequestID)
+	require.Len(t, provenance.Assets, 3)
+	require.Len(t, provenance.Ready, 3)
+	metadata, assets := map[string]ycapi.MediaAssetMetadata{}, map[string]model.MediaGenerationAsset{}
+	for _, original := range provenance.Assets {
+		name := filepath.Base(original.Path)
+		for _, ready := range provenance.Ready {
+			if ready.Asset != name {
+				continue
+			}
+			require.Equal(t, "OWNED_UPLOAD_READY", ready.State)
+			require.Equal(t, original.SHA256, ready.SourceSHA256)
+			require.Equal(t, original.Bytes, ready.SourceBytes)
+			meta := ycapi.MediaAssetMetadata{Bytes: original.Bytes}
+			switch name {
+			case "audio30.wav":
+				meta.Kind, meta.MIMEType, meta.Format = "audio", "audio/wav", "wav"
+			case "video30.mp4":
+				meta.Kind, meta.MIMEType, meta.Format = "video", "video/mp4", "mp4"
+			case "image.png":
+				meta.Kind, meta.MIMEType, meta.Format = "image", "image/png", "png"
+			default:
+				t.Fatalf("unexpected owned asset %q", name)
+			}
+			_, digest, valid := mediaNativeAssetIdentity(ready.URL, meta.MIMEType)
+			require.True(t, valid)
+			require.Equal(t, original.SHA256, digest)
+			if meta.Kind != "image" {
+				seconds, err := decimal.NewFromString(original.Probe.Format.Duration)
+				require.NoError(t, err)
+				require.True(t, seconds.Equal(decimal.NewFromInt(30)))
+				meta.DurationSeconds = seconds.InexactFloat64()
+			}
+			require.Len(t, original.Probe.Streams, 1)
+			meta.Width, meta.Height = original.Probe.Streams[0].Width, original.Probe.Streams[0].Height
+			metadata[ready.URL] = meta
+			assets[ready.URL] = model.MediaGenerationAsset{ID: "ma2_" + ready.OperationID, Kind: meta.Kind, DurationSeconds: meta.DurationSeconds}
+		}
+	}
+	require.Len(t, metadata, 3)
+	type sample struct {
+		Name                           string
+		Discovery, Pinned, Dry, Native exchange
+	}
+	samples := []sample{}
+	meter := byFile["FREE-METER-ROUTE-HTTP-R01.jsonl"]
+	batch := meter[0]
+	require.Equal(t, "batch", batch.Kind)
+	batchResults := batch.Response.Body["results"].([]any)
+	require.Len(t, batchResults, 5)
+	for index, operation := range []string{"bc9e6c43-148c-4d6e-90e9-86683ce7b9ff", "a32a92c8-0f45-41a2-8448-6c11d4daf2a7"} {
+		var dry, original exchange
+		for _, row := range byFile["FREE-QUOTE-MATRIX-HTTP-R01.jsonl"] {
+			if row.OperationID == operation {
+				if row.Kind == "dry_run" {
+					dry = row
+				} else if row.Request["pinned_lane_id"] == nil {
+					original = row
+				}
+			}
+		}
+		discovery := batch
+		discovery.Response.Body = batchResults[index+2].(map[string]any)["estimate"].(map[string]any)
+		samples = append(samples, sample{Name: fmt.Sprintf("avatar-%s", dry.Request["params"].(map[string]any)["quality"]), Discovery: discovery, Pinned: meter[index+1], Dry: dry, Native: original})
+	}
+	flash := byFile["FREE-FLASH-FINAL-ROUTE-HTTP-R01.jsonl"]
+	require.Len(t, flash, 6)
+	for index := 0; index < 6; index += 3 {
+		samples = append(samples, sample{Name: "flash-" + flash[index].Request["params"].(map[string]any)["resolution"].(string), Discovery: flash[index], Pinned: flash[index+1], Dry: flash[index+2], Native: flash[index]})
+	}
+	lip := byFile["FREE-QUOTE-MATRIX-HTTP-R01.jsonl"]
+	for _, row := range lip {
+		if row.Kind == "dry_run" && row.Request["model_id"] == "kling-lip-sync" {
+			var discovery, pinned exchange
+			for _, estimate := range lip {
+				if estimate.Kind == "estimate" && estimate.OperationID == row.OperationID {
+					if estimate.Request["pinned_lane_id"] == nil {
+						discovery = estimate
+					} else if estimate.Request["pinned_lane_id"] == row.Request["lane_id"] {
+						pinned = estimate
+					}
+				}
+			}
+			samples = append(samples, sample{Name: row.Request["lane_id"].(string), Discovery: discovery, Pinned: pinned, Dry: row, Native: discovery})
+		}
+	}
+	require.Len(t, samples, 6)
+	quotes, blocked, negatives, mappingFailures := []map[string]any{}, []map[string]any{}, []map[string]any{}, []map[string]any{}
+	for _, sample := range samples {
+		modelID := sample.Dry.Request["model_id"].(string)
+		contract, ok := ycapi.LookupMediaContract(modelID)
+		require.True(t, ok)
+		params := maps.Clone(sample.Dry.Request["params"].(map[string]any))
+		userParams := maps.Clone(params)
+		bindings, selectedMetadata := map[string][]model.MediaGenerationAsset{}, map[string]ycapi.MediaAssetMetadata{}
+		assetIDs := map[string][]string{}
+		for _, field := range []string{"images", "audios", "videos"} {
+			delete(userParams, field)
+			if values, present := params[field].([]any); present {
+				for _, value := range values {
+					url := value.(string)
+					require.Contains(t, metadata, url)
+					selectedMetadata[url] = metadata[url]
+					bindings[field] = append(bindings[field], assets[url])
+					assetIDs[field] = append(assetIDs[field], assets[url].ID)
+				}
+			}
+		}
+		normalized, err := ycapi.ValidateMediaContractParamsFor(contract, params, selectedMetadata)
+		require.NoError(t, err, sample.Name)
+		intent := ycapi.MediaIntentTransform
+		if normalized["mode"] == "reference" {
+			intent = ycapi.MediaIntentReference
+		}
+		facts := mediaGenerationUsage(contract, normalized, selectedMetadata, intent)
+		require.Equal(t, float64(30), facts["seconds"])
+		before := MediaGenerationDigest(normalized)
+		if sample.Name == "flash-720p" {
+			previous := byFile["FREE-FLASH-AFTER-KEY-ROUTE-HTTP-R01.jsonl"][5]
+			require.Equal(t, "seedance-2-5@TPFL:default", previous.Request["lane_id"])
+			previousNative, err := ycapi.BuildMediaRuntimeRequestFor(contract, normalized, previous.Request["lane_id"].(string), previous.Request["client_request_id"].(string), intent)
+			require.NoError(t, err)
+			_, err = verifyMediaNativeDryRunResult(previousNative, selectedMetadata, previous.Response.Body, contract)
+			require.ErrorContains(t, err, "native reference mapping changed")
+			mappingFailures = append(mappingFailures, map[string]any{"operation_id": previous.OperationID, "lane": previous.Request["lane_id"], "reason": "native reference mapping changed", "original_http_body_sha256": previous.Response.RawBodySHA256, "retained_decoded_body_sha256": MediaGenerationDigest(previous.Response.Body), "retained_without_rewrite": true})
+		}
+		estimateParams, err := mediaGenerationEstimateParameters(contract, normalized, bindings, facts)
+		require.NoError(t, err)
+		require.Equal(t, before, MediaGenerationDigest(normalized))
+		require.Equal(t, MediaGenerationDigest(estimateParams), MediaGenerationDigest(sample.Pinned.Request["params"]))
+		lane, err := mediaGenerationSchedulerLane(contract, sample.Discovery.Response.Body)
+		require.NoError(t, err)
+		if modelID == "kling-lip-sync" {
+			lane = sample.Pinned.Request["pinned_lane_id"].(string) // Both observed candidates remain mapping-blocked.
+		}
+		require.Equal(t, lane, sample.Pinned.Request["pinned_lane_id"])
+		for _, exchange := range []exchange{sample.Pinned, sample.Dry} {
+			require.Equal(t, 200, exchange.Response.Status)
+		}
+		require.NoError(t, validateMediaGenerationQuoteSemantics(contract, normalized, sample.Pinned.Response.Body, facts))
+		require.NoError(t, mediaGenerationVerifyPinnedEstimate(contract, lane, sample.Pinned.Response.Body))
+		native, err := ycapi.BuildMediaRuntimeRequestFor(contract, normalized, lane, sample.Dry.Request["client_request_id"].(string), intent)
+		require.NoError(t, err)
+		nativeWire, err := common.Marshal(native)
+		require.NoError(t, err)
+		var nativeObject map[string]any
+		require.NoError(t, common.Unmarshal(nativeWire, &nativeObject))
+		require.Equal(t, sample.Dry.Request, nativeObject)
+		if modelID == "kling-avatar" {
+			require.NotContains(t, native.Params, "duration")
+			require.Equal(t, float64(30), estimateParams["duration"])
+			require.ErrorContains(t, validateMediaGenerationQuoteSemantics(contract, normalized, sample.Native.Response.Body, facts), "native parameters changed")
+			negative15 := batchResults[4].(map[string]any)["estimate"].(map[string]any)
+			require.ErrorContains(t, validateMediaGenerationQuoteSemantics(contract, normalized, negative15, facts), "native parameters changed")
+			negatives = append(negatives, map[string]any{"spec": sample.Name, "missing_duration_response_sha256": MediaGenerationDigest(sample.Native.Response.Body), "fifteen_second_response_sha256": MediaGenerationDigest(negative15), "reason": "measured30_output_not_confirmed"})
+		}
+		drySHA, dryErr := verifyMediaNativeDryRunResult(native, selectedMetadata, sample.Dry.Response.Body, contract)
+		vendor, err := mediaGenerationVendorQuote(sample.Pinned.Response.Body, lane, perUSD)
+		require.NoError(t, err)
+		maximum, err := decimal.NewFromString(vendor.MaximumCredits)
+		require.NoError(t, err)
+		facts["vendor_credits"] = maximum.InexactFloat64()
+		record := inventory.Data.Published[contract.ID]
+		require.Equal(t, contract.ID, record.Definition.ModelName)
+		expression := record.Definition.Pricing["billing_setting.billing_expr"].(string)
+		batch, err := mediaGenerationBatchUsage(record.Definition, contract, normalized, facts, expression)
+		require.NoError(t, err)
+		policy, quota, retail, err := buildMediaGenerationStrictMargin(expression, facts, 1, vendor)
+		require.NoError(t, err)
+		evidence := map[string]any{"spec": sample.Name, "original_operation_id": sample.Dry.OperationID, "lane": lane, "supplier_maximum_credits": vendor.MaximumCredits,
+			"supplier_credit_per_usd": perUSD, "retail_cny": retail.String(), "reserve_quota": quota, "strict_policy": policy.Policy,
+			"pinned_request_sha256": sample.Pinned.RequestSHA256, "pinned_original_http_body_sha256": sample.Pinned.Response.RawBodySHA256, "pinned_retained_decoded_body_sha256": MediaGenerationDigest(sample.Pinned.Response.Body),
+			"dry_request_sha256": sample.Dry.RequestSHA256, "dry_original_http_body_sha256": sample.Dry.Response.RawBodySHA256, "dry_retained_redacted_body_sha256": MediaGenerationDigest(sample.Dry.Response.Body),
+			"normal_native_struct_wire_sha256": fmt.Sprintf("%x", sha256.Sum256(nativeWire)), "normal_native_object_sha256": MediaGenerationDigest(nativeObject), "estimate_parameters": estimateParams}
+		if modelID == "kling-lip-sync" {
+			require.ErrorContains(t, dryErr, "native reference mapping changed")
+			require.Equal(t, true, sample.Dry.Response.Body["reference_prep_skipped"])
+			evidence["price_evaluation_only"], evidence["admission_ready"], evidence["reason"] = true, false, "reference_preparation_mapping_unconfirmed"
+			blocked = append(blocked, evidence)
+			continue
+		}
+		require.NoError(t, dryErr, sample.Name)
+		fx, err := decimal.NewFromString(policy.CNYPerUSD)
+		require.NoError(t, err)
+		rate, err := decimal.NewFromString(vendor.PerUSD)
+		require.NoError(t, err)
+		cost := maximum.Mul(fx).DivRound(rate, 24)
+		request := MediaGenerationRequest{ClientOperationID: sample.Dry.OperationID, Model: contract.ID, ModelVersion: record.Version, Intent: intent, Parameters: userParams, Assets: assetIDs}
+		requestSHA := MediaGenerationRequestDigest(request)
+		proof := ""
+		if normalized["duration"] == nil && normalized["seconds"] == nil {
+			seconds, err := mediaGenerationVideoOutputSeconds(normalized, facts)
+			require.NoError(t, err)
+			proof = seconds.String()
+		}
+		frozen := MediaGenerationFrozen{Request: request, Parameters: normalized, Facts: facts, CostCNY: cost.String(), DryRunSHA256: drySHA, StrictMargin: policy, VendorCost: vendor, Batch: batch,
+			QuotedOutputSeconds: proof, RetailPolicySHA256: MediaGenerationDigest(policy), SupplierQuoteCount: 2, LaneSelectionSHA256: MediaGenerationDigest(sample.Discovery.Response.Body),
+			NativeSpecificationSHA256: mediaGenerationNativeSpecificationSHA(contract, lane, normalized, facts, cost.String(), proof, vendor)}
+		rawFrozen, err := common.Marshal(frozen)
+		require.NoError(t, err)
+		rawParams, err := common.Marshal(normalized)
+		require.NoError(t, err)
+		quote := model.MediaGenerationQuote{QuoteID: "mgq_" + request.ClientOperationID, Model: contract.ID, ModelConfigVersion: record.Version, ClientOpID: request.ClientOperationID, RequestSHA256: requestSHA,
+			CostCNY: cost.String(), RetailCNY: retail.String(), ReserveQuota: int64(quota), SupplierLane: lane, PricingVersion: mediaGenerationStrictPricingVersion(policy), UsageFactsJSON: model.LongText(rawFrozen), NativeParamsJSON: model.LongText(rawParams), ExpiresAt: int64(sample.Pinned.At) + 120}
+		require.NoError(t, validateMediaGenerationFrozenSemantics(&quote, contract, frozen))
+		require.NoError(t, validateMediaGenerationVendorCost(frozen, expression))
+		require.NoError(t, validateMediaGenerationStrictQuote(&quote, frozen, expression))
+		projection, err := MediaGenerationQuoteProjection(&quote)
+		require.NoError(t, err)
+		require.Equal(t, requestSHA, MediaGenerationRequestDigest(request))
+		evidence["quote_response"], evidence["request"], evidence["admission_ready"] = map[string]any{"success": true, "data": projection}, request, true
+		evidence["quoted_output_seconds"], evidence["verified_compiled_wire_sha256"] = proof, drySHA
+		quotes = append(quotes, evidence)
+	}
+	require.Len(t, quotes, 4)
+	require.Len(t, blocked, 2)
+	require.Len(t, negatives, 2)
+	require.Len(t, mappingFailures, 1)
+	result := map[string]any{"request_id": requestID, "classification": "ACTUAL_GO_PURE_FUNCTIONS_OVER_RETAINED_REAL_FREE_HTTP_NOT_CONTINUOUS_CONTROLLER_OR_GENERATION", "input_file_sha256": inputs,
+		"quotes": quotes, "blocked": blocked, "negative_duration_proofs": negatives, "retained_mapping_failures": mappingFailures, "retained_original_http_counts": counts, "admission_ready_count": 4, "price_only_blocked_count": 2,
+		"new_http": 0, "new_uploads": 0, "new_quotes": 0, "generation_submissions": 0, "product_quote_DB_writes": 0, "funding_writes": 0, "paid_qualification": false,
+		"pricing_basis":      map[string]any{"using_group": "product", "group_ratio": 1, "vendor_credit_per_usd": perUSD, "quota_per_usd": common.QuotaPerUnit, "CNY_per_usd": operation_setting.USDExchangeRate},
+		"body_hash_boundary": "Original HTTP raw-body SHA values are immutable runner receipts; decoded/sanitized bodies have separate hashes. No HTTP was repeated by this test.",
+		"projection_scope":   "Normal Go normalization, estimate-only metering, pinned semantic/cost/strict-margin/dry-run checks and public quote projection; no controller/DB, live funding or paid output qualification.", "final_commit_binding": "Root binds the normal final source separately"}
+	raw, err := common.Marshal(result)
+	require.NoError(t, err)
+	file, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	defer file.Close()
+	_, err = file.Write(raw)
+	require.NoError(t, err)
+	require.NoError(t, file.Sync())
+	t.Logf("retained free evidence: four normal quote projections, two price-only mapping blocks; HTTP/generation/funding=0; output=%s", output)
 }
 
 func TestMediaGenerationReviewedWholeOrderBatchKeepsOneMonetaryFact(t *testing.T) {

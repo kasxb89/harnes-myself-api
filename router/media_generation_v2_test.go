@@ -2020,6 +2020,220 @@ func TestMediaGenerationV2ActualRouterQuoteReferenceAndReceiptRecovery(t *testin
 	t.Run("single native URL image", func(t *testing.T) { testMediaGenerationV2RouterReferenceReceipt(t, "image", "single-url") })
 }
 
+func TestMediaGenerationV2AvatarMeasuredAudioQuoteOnly(t *testing.T) {
+	f := newH3RouterFixture(t, 0)
+	isolateNativeMediaFixtureOptions(t)
+	isolateNativeMediaFixtureTables(t, f)
+	root := t.TempDir()
+	t.Setenv("MEDIA_ASSET_STORAGE_DIR", root)
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", strconv.Itoa(50<<20))
+	previousFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7.3
+	t.Cleanup(func() { operation_setting.USDExchangeRate = previousFX })
+	source, err := plugins.CurrentMediaSource()
+	require.NoError(t, err)
+	_, err = jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
+	contract, ok := ycapi.LookupMediaContract("ycapi-kling-avatar")
+	require.True(t, ok)
+	publishSyntheticNativeMediaContracts(t, []ycapi.MediaContract{contract})
+	snapshot, err := model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	definition := snapshot.Entries[0].Definition
+	definition.MediaExecution.ParameterPolicy = "reviewed_contract"
+	require.NoError(t, model.SaveModelConfigurationDraft(snapshot.Revision, snapshot.Entries[0].BaseVersion, definition))
+	snapshot, err = model.GetModelConfigurationSnapshot(contract.ID)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishModelConfigurations(snapshot.Revision, []string{contract.ID}, ""))
+
+	// Trusted synthetic receipts isolate quote integration from the separately
+	// tested media probe. Both owned files still undergo the normal SHA reread
+	// and multipart upload; no caller-supplied measurement enters the request.
+	assets, nativeURLs := map[string][]string{}, map[string][]any{}
+	for _, sample := range []struct{ field, kind, mime, format string }{
+		{"images", "image", "image/png", "png"}, {"audios", "audio", "audio/wav", "wav"},
+	} {
+		data := []byte("trusted synthetic avatar source: " + sample.kind)
+		key := "asset-" + uuid.NewString()
+		require.NoError(t, os.WriteFile(filepath.Join(root, key), data, 0600))
+		asset := model.MediaGenerationAsset{UserID: 792, TokenID: 792, OwnerDigest: common.GenerateHMAC("media-generation-owner:h3routermember"),
+			Model: contract.ID, ClientAssetID: uuid.NewString(), State: "ready", Kind: sample.kind, MIMEType: sample.mime,
+			Bytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), ObjectKey: key, Format: sample.format}
+		if sample.kind == "image" {
+			asset.Width, asset.Height = 512, 512
+		} else {
+			asset.DurationSeconds = 30
+		}
+		stored, e := model.InsertMediaGenerationAsset(f.db, asset)
+		require.NoError(t, e)
+		assets[sample.field] = []string{stored.ID}
+		nativeURLs[sample.field] = []any{"https://assets.token6688.com/sha256/" + asset.SHA256 + "." + sample.format}
+	}
+	var estimates, dryRuns, uploads, balances, forbidden atomic.Int64
+	var outputSeconds atomic.Int64
+	outputSeconds.Store(30)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var reply map[string]any
+		switch r.URL.Path {
+		case "/v1/files":
+			uploads.Add(1)
+			if !assert.NoError(t, r.ParseMultipartForm(1<<20)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer r.MultipartForm.RemoveAll()
+			file, header, e := r.FormFile("file")
+			if !assert.NoError(t, e) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			data, e := io.ReadAll(file)
+			assert.NoError(t, e)
+			reply = map[string]any{"id": "synthetic-" + header.Filename, "object": "file", "url": fmt.Sprintf("https://assets.token6688.com/sha256/%x%s", sha256.Sum256(data), filepath.Ext(header.Filename)), "content_type": header.Header.Get("Content-Type"), "bytes": len(data)}
+			w.WriteHeader(http.StatusCreated)
+		case "/v1/skills/balance":
+			balances.Add(1)
+			assert.Equal(t, http.MethodGet, r.Method)
+			reply = map[string]any{"credits": map[string]any{"unit": "CREDIT", "per_usd": 7.2}}
+		case "/v1/pricing-estimate", "/api/v1/model-runtime/dry-run":
+			var request map[string]any
+			if !assert.NoError(t, common.DecodeJson(r.Body, &request)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			params, valid := request["params"].(map[string]any)
+			if !assert.True(t, valid) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			assert.Equal(t, nativeURLs["images"], params["images"])
+			assert.Equal(t, nativeURLs["audios"], params["audios"])
+			assert.Equal(t, "avatar", params["mode"])
+			assert.Equal(t, "std", params["quality"])
+			assert.Equal(t, float64(1), params["count"])
+			assert.NotContains(t, params, "seconds")
+			if r.URL.Path == "/v1/pricing-estimate" {
+				estimates.Add(1)
+				assert.Equal(t, float64(30), params["duration"], "only the free estimate receives the verified audio meter")
+				assert.Equal(t, contract.NativeID, request["model"])
+				assert.Equal(t, definition.MediaExecution.LaneID, request["pinned_lane_id"])
+				reply = map[string]any{"effective_total_rmb": 0.02, "required_freeze_rmb": 0.02, "billing_mode": "fixed_amount", "param_adjustments": []any{}, "channels": []any{map[string]any{"lane": request["pinned_lane_id"], "is_delivery_head": true}}}
+				if seconds := outputSeconds.Load(); seconds != 0 {
+					reply["price_basis"] = map[string]any{"output_duration_sec": seconds}
+				}
+			} else {
+				dryRuns.Add(1)
+				assert.NotContains(t, params, "duration", "the native generation body never acquires the estimate-only hint")
+				reply = map[string]any{"object": "model_runtime.dry_run", "would_call_vendor": false, "pinned_lane": request["lane_id"], "modality": "video", "wire": map[string]any{"channel_id": request["lane_id"], "method": "POST", "body": params}}
+			}
+		default:
+			forbidden.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		data, e := common.Marshal(reply)
+		assert.NoError(t, e)
+		_, e = w.Write(data)
+		assert.NoError(t, e)
+	}))
+	t.Cleanup(provider.Close)
+	client, previousTransport := service.GetHttpClient(), service.GetHttpClient().Transport
+	client.Transport = imageUploadRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme != "https" || r.URL.Host != "ycapi.token6688.com" {
+			forbidden.Add(1)
+			return nil, fmt.Errorf("avatar fixture blocked an external target")
+		}
+		local := r.Clone(r.Context())
+		localURL := *r.URL
+		localURL.Scheme, localURL.Host = "http", strings.TrimPrefix(provider.URL, "http://")
+		local.URL, local.Host = &localURL, localURL.Host
+		return http.DefaultTransport.RoundTrip(local)
+	})
+	t.Cleanup(func() { client.Transport = previousTransport })
+	catalog := f.request(t, http.MethodGet, "/v1/media-v2/models", "", "h3routermember")
+	require.Equal(t, http.StatusOK, catalog.Code, catalog.Body.String())
+	var projected struct {
+		Data struct {
+			Models []struct {
+				Version string `json:"model_version"`
+			} `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(catalog.Body.Bytes(), &projected))
+	require.Len(t, projected.Data.Models, 1)
+	request := service.MediaGenerationRequest{ClientOperationID: uuid.NewString(), Model: contract.ID, ModelVersion: projected.Data.Models[0].Version,
+		Intent: ycapi.MediaIntentTransform, Parameters: map[string]any{"mode": "avatar", "quality": "std", "count": float64(1)}, Assets: assets}
+	body, err := common.Marshal(request)
+	require.NoError(t, err)
+	walletBefore, tokenBefore := mediaGenerationMemberBalance(t, f)
+	response := f.request(t, http.MethodPost, "/v1/media-v2/quotes", string(body), "h3routermember")
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var quoted struct {
+		Data service.MediaGenerationQuoteReply `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &quoted))
+	assert.Equal(t, request.ClientOperationID, quoted.Data.ClientOperationID)
+	assert.Equal(t, service.MediaGenerationRequestDigest(request), quoted.Data.RequestSHA256)
+	assert.Equal(t, assets, quoted.Data.Assets)
+	assert.NotContains(t, quoted.Data.Parameters, "duration")
+	var stored model.MediaGenerationQuote
+	require.NoError(t, f.db.Where("quote_id = ?", quoted.Data.QuoteID).Take(&stored).Error)
+	var frozen service.MediaGenerationFrozen
+	require.NoError(t, common.UnmarshalJsonStr(string(stored.UsageFactsJSON), &frozen))
+	assert.Equal(t, request, frozen.Request)
+	assert.Equal(t, "30", frozen.QuotedOutputSeconds)
+	assert.Equal(t, float64(30), frozen.Facts["input_audio_seconds"])
+	assert.Equal(t, float64(30), frozen.Facts["seconds"])
+	require.NotNil(t, frozen.VendorCost)
+	assert.Equal(t, "0.02", frozen.VendorCost.MaximumCredits, "whole-order supplier liability is not multiplied by the duration")
+	assert.NotContains(t, frozen.Parameters, "duration")
+	assert.Equal(t, quoted.Data.RetailCNY, stored.RetailCNY)
+	price, err := strconv.ParseFloat(stored.RetailCNY, 64)
+	require.NoError(t, err)
+	assert.InDelta(t, 6, price, 7.3/common.QuotaPerUnit, "normal synthetic per-second pricing uses the measured30 exactly once")
+	cached := f.request(t, http.MethodPost, "/v1/media-v2/quotes", string(body), "h3routermember")
+	require.Equal(t, http.StatusOK, cached.Code, cached.Body.String())
+	var cachedQuote struct {
+		Data service.MediaGenerationQuoteReply `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(cached.Body.Bytes(), &cachedQuote))
+	assert.Equal(t, quoted.Data, cachedQuote.Data, "same UUID returns the original quote, amount and ordered materials")
+	assert.EqualValues(t, 1, estimates.Load())
+	assert.EqualValues(t, 1, dryRuns.Load())
+	assert.EqualValues(t, 1, balances.Load())
+	assert.EqualValues(t, 2, uploads.Load())
+	for _, seconds := range []int64{0, 5, 15} {
+		t.Run(fmt.Sprintf("supplier-proof-%d", seconds), func(t *testing.T) {
+			outputSeconds.Store(seconds)
+			invalid := request
+			invalid.ClientOperationID = uuid.NewString()
+			encoded, e := common.Marshal(invalid)
+			require.NoError(t, e)
+			rejected := f.request(t, http.MethodPost, "/v1/media-v2/quotes", string(encoded), "h3routermember")
+			require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, rejected.Body.String())
+			assert.EqualValues(t, 1, dryRuns.Load(), "missing/default5/15 proof rejects before native validation or funding")
+			assert.EqualValues(t, 1, balances.Load())
+		})
+	}
+	assert.EqualValues(t, 4, estimates.Load())
+	assert.EqualValues(t, 2, uploads.Load(), "new rejected operations reuse the original durable upload receipts")
+	assert.Zero(t, forbidden.Load(), "no invoke, task query or external vendor call is permitted")
+	for _, table := range []any{&model.Task{}, &model.WalletFundingRequest{}, &model.WalletFundingEvent{}} {
+		var count int64
+		require.NoError(t, f.db.Model(table).Count(&count).Error)
+		assert.Zero(t, count, "quote-only integration cannot create a task or funding")
+	}
+	var quoteCount int64
+	require.NoError(t, f.db.Model(&model.MediaGenerationQuote{}).Count(&quoteCount).Error)
+	assert.EqualValues(t, 1, quoteCount, "failed supplier proofs never persist an admissible quote")
+	walletAfter, tokenAfter := mediaGenerationMemberBalance(t, f)
+	assert.Equal(t, walletBefore, walletAfter)
+	assert.Equal(t, tokenBefore, tokenAfter)
+}
+
 func TestMediaGenerationV2SemanticQuoteDriftNeverBillsOrSends(t *testing.T) {
 	f := newH3RouterFixture(t, 0)
 	isolateNativeMediaFixtureOptions(t)
