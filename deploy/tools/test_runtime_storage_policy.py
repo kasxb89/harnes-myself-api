@@ -125,6 +125,23 @@ class RuntimeStoragePolicyTests(unittest.TestCase):
             with self.subTest(value=repr(value)), self.assertRaisesRegex(ValueError, 'single_line'):
                 self.render()
 
+    def test_environment_horizontal_tabs_preserve_exact_old_value(self):
+        value='llvm21-dev \t\tclang21'
+        original=copy.deepcopy(self.config)
+        self.config['Env']=['DOCKER_PG_LLVM_DEPS='+value]
+        before=copy.deepcopy(self.config)
+        text=self.render()
+        self.assertIn('ENV DOCKER_PG_LLVM_DEPS="'+value+'"\n',text)
+        self.assertEqual(self.config,before)
+        self.assertNotIn('ENV DOCKER_PG_LLVM_DEPS="llvm21-dev   clang21"',text)
+        with self.assertRaisesRegex(ValueError,'single_line'):
+            subject.docker_quote(value)
+        for code in [*range(9),*range(10,32),127]:
+            config=copy.deepcopy(original)
+            config['Env']=['DOCKER_PG_LLVM_DEPS=a'+chr(code)+'b']
+            with self.subTest(control=code),self.assertRaisesRegex(ValueError,'single_line'):
+                self.render(config)
+
     def test_unsupported_or_malformed_metadata_is_not_silently_discarded(self):
         for field, value in [('UnknownRuntimeSetting', 'value'), ('AttachStdout', True),
                              ('OnBuild', ['RUN injected']), ('Env', False),

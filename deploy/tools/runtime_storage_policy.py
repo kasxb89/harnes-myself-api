@@ -56,9 +56,10 @@ def image_config_sha256(image_config):
     return hashlib.sha256(raw).hexdigest()
 
 
-def docker_quote(value):
+def docker_quote(value, *, allow_horizontal_tab=False):
     """Quote one Dockerfile expansion-aware string without changing its value."""
-    if type(value) is not str or any(ord(c) < 32 or ord(c) == 127 for c in value):
+    if type(value) is not str or any((ord(c) < 32 and not (allow_horizontal_tab and c == '\t'))
+                                     or ord(c) == 127 for c in value):
         raise ValueError('single_line_dockerfile_string_required')
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$') + '"'
 
@@ -141,7 +142,7 @@ def render_candidate_dockerfile(*, runtime_base, approved_runtime_base,
         upper = key.upper()
         if upper in SECRET_ENV_NAMES or upper.endswith(SECRET_ENV_SUFFIXES):
             raise ValueError('runtime_secret_must_not_be_baked_into_image:' + key)
-        lines.append('ENV ' + key + '=' + docker_quote(value))
+        lines.append('ENV ' + key + '=' + docker_quote(value, allow_horizontal_tab=True))
 
     for field, instruction in [('WorkingDir', 'WORKDIR'), ('User', 'USER'), ('StopSignal', 'STOPSIGNAL')]:
         value = image_config.get(field)
