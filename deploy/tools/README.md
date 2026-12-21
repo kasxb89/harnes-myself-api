@@ -87,3 +87,29 @@ Security basis: keep usable tokens/credentials and session identifiers out of
 logs, retain only scope-keyed identity digests, and fail closed on unverified
 changes (OWASP Authentication and Session Management Cheat Sheets). This offline
 change does not alter authentication flows or claim a new ASVS certification.
+
+## Bounded runtime storage
+
+Build a dedicated runtime-only base with `deploy/Dockerfile.runtime`, bind its
+actual immutable digest, and qualify its dependencies before adding the API
+program. Do not use the previous API image as the next image's `FROM`: that
+retains every overwritten historical program layer. `runtime_storage_policy.py`
+renders one program copy above the reviewed runtime base and preserves the
+reviewed public **image** metadata. Production container environments, database
+DSNs and authentication secrets must never enter the build context.
+
+Fresh release sources must explicitly set the API candidate's `json-file`
+logging to `max-size=50m`, `max-file=3`, `compress=true`, while retaining every
+other HostConfig field. Existing containers do not inherit new logging defaults.
+Do not restart Docker to apply this policy; use the normal qualified API
+replacement and keep the database/cache processes unchanged.
+
+`storage_release_sources.py` binds the current storage-policy rollout's fresh
+namespace, source manifests and four-case qualification. Its default command is
+inert. Generated controls are single-use; a future rollout needs its own fresh
+bindings, and must not replay this rollout or historical controls. An emitted
+source bundle or a successful image build is not a deployment qualification.
+
+Retire only individually verified unused artifacts. Preserve the required
+backup chain, live data, credentials and original diagnostic records. Do not use
+image/container/volume prune or infer physical reclaim from virtual image sizes.
