@@ -281,6 +281,14 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         expected=copy.deepcopy(self.image_config)
         expected['Labels']['org.opencontainers.image.revision']='c'*40
         self.assertEqual(values['TARGET_IMAGE_CONFIG'],expected)
+        prod_source=out['production-r01/production_binding.py']
+        prod_constants=factory.constants(prod_source)
+        exports={'__file__'}|set(prod_constants)|{n.name for n in ast.parse(prod_source).body if isinstance(n,ast.FunctionDef)}
+        used={n.attr for n in ast.walk(ast.parse(image)) if isinstance(n,ast.Attribute)
+              and isinstance(n.value,ast.Name) and n.value.id=='prod'}
+        self.assertLessEqual(used,exports)
+        self.assertEqual(prod_constants['REMOTE_GUARD_SHA256'],factory.sha(out['image/remote_guard.py'].encode()))
+        self.assertEqual(prod_constants['BASELINE_SHA256'],factory.sha(out['baseline.json'].encode()))
 
     def test_new_names_scopes_ports_and_seeder_source_binding(self):
         config=self.config()

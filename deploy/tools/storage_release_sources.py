@@ -513,6 +513,11 @@ def prepare(config):
                            ('SUPERVISOR_SHA256','SUPERVISOR.py'),('LAUNCHER_SHA256','LAUNCH.py')]:
         pb[constant] = sha(out['production-r01/'+file].encode())
     out['production-r01/production_binding.py'] = assignments(out['production-r01/production_binding.py'],pb)
+    need(not {'REMOTE_GUARD_SHA256','BASELINE_SHA256'} &
+         set(constants(out['production-r01/production_binding.py'])), 'image_bindings_already_present')
+    out['production-r01/production_binding.py'] += (
+        '\nREMOTE_GUARD_SHA256 = '+repr(sha(out['image/remote_guard.py'].encode()))+
+        '\nBASELINE_SHA256 = '+repr(sha(baseline_raw.encode()))+'\n')
     out['baseline.json'] = baseline_raw
     out['service-caps.json'] = canonical(caps).decode() + '\n'
     out['binding.json'] = canonical({'files':op_hashes,'bundle':bundle,'stage':config['stage'],
