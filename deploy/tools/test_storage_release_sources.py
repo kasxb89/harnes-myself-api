@@ -289,6 +289,8 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         self.assertEqual([r['api_port'] for r in plan['cases']],[55720,55724,55728,55732])
         self.assertEqual({r['case']:r['scope_name'] for r in plan['cases']},config['case_scopes'])
         self.assertIn('55721|55725|55729|55733',first['seeder/main.go'])
+        self.assertIn('\tproductSource       = "'+'c'*40+'"',first['seeder/main.go'])
+        self.assertNotIn('\tproductSource       = "'+factory.TEMPLATE_APP_SOURCE+'"',first['seeder/main.go'])
         config['phase']='whole'
         config['seeder']={'source_sha256':factory.sha(first['seeder/main.go'].encode()),
                           'sha256':'8'*64,'bytes':123456}

@@ -434,6 +434,9 @@ def prepare(config):
     old_plan = decode(original['templates-r09/FOUR-CASE-PLAN-R09.json'])
     out = {name: text if name.startswith('artifacts/') else rebind_text(text, config, old_plan)
            for name, text in original.items()}
+    out['seeder/main.go']=once(out['seeder/main.go'],
+        '\tproductSource       = "'+TEMPLATE_APP_SOURCE+'"',
+        '\tproductSource       = "'+app['source']+'"')
     out.update({'artifacts/'+name:raw for name,raw in artifact_raws.items()})
     patch_log_policy(out)
     name='production-r01/PRODUCER.py'
