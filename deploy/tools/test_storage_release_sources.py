@@ -296,6 +296,12 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         plan=json.loads(first['templates-r09/FOUR-CASE-PLAN-R09.json'])
         self.assertEqual([r['api_port'] for r in plan['cases']],[55720,55724,55728,55732])
         self.assertEqual({r['case']:r['scope_name'] for r in plan['cases']},config['case_scopes'])
+        for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
+            nodes=[n for n in ast.parse(first['case-runner-r09/'+name]).body
+                   if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name)and t.id=='SCOPES'for t in n.targets)]
+            namespace={'CASES':factory.CASES}
+            exec(compile(ast.Module(body=nodes,type_ignores=[]),'<pure-scope-dict>','exec'),namespace)
+            self.assertEqual(namespace['SCOPES'],config['case_scopes'],msg=name)
         self.assertIn('55721|55725|55729|55733',first['seeder/main.go'])
         self.assertIn('\tproductSource       = "'+'c'*40+'"',first['seeder/main.go'])
         self.assertNotIn('\tproductSource       = "'+factory.TEMPLATE_APP_SOURCE+'"',first['seeder/main.go'])

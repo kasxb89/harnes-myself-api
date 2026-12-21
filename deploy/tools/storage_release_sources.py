@@ -437,6 +437,9 @@ def prepare(config):
     out['seeder/main.go']=once(out['seeder/main.go'],
         '\tproductSource       = "'+TEMPLATE_APP_SOURCE+'"',
         '\tproductSource       = "'+app['source']+'"')
+    for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
+        path='case-runner-r09/'+name
+        out[path]=assignments(out[path],{'SCOPES':dict(config['case_scopes'])})
     out.update({'artifacts/'+name:raw for name,raw in artifact_raws.items()})
     patch_log_policy(out)
     name='production-r01/PRODUCER.py'
