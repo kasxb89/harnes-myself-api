@@ -172,6 +172,20 @@ def patch_log_policy(out):
     out[name] = text
 
 
+def patch_old_recovery_receipts(out):
+    name='operator-r01/cutover_driver.py';text=out[name]
+    before='and self.degraded_old_health is not None and self.resumed)'
+    need(text.count(before)==2,'exact_two_postOPEN_receipt_branches_required')
+    text=text.replace(before,'and self.recovered_old and self.resumed)')
+    text=once(text,
+        '        if self.degraded_old_health is not None:\n            self.postopen_health_deadline=time.monotonic()+30',
+        '        self.postopen_health_deadline=time.monotonic()+30')
+    text=once(text,"self.j.event('DEGRADED_OLD_HEALTH_LATER_200',{" ,
+        "self.j.event('DEGRADED_OLD_HEALTH_LATER_200' if self.degraded_old_health is not None "
+        "else 'RECOVERED_OLD_HEALTH_ACTUAL_200', {")
+    out[name]=text
+
+
 def validate_config(config):
     need(config.get('schema') == 1 and config.get('request_id') == REQUEST
          and config.get('execution') is False and config.get('phase') in ('image-seeder', 'whole'),
@@ -442,6 +456,7 @@ def prepare(config):
         out[path]=assignments(out[path],{'SCOPES':dict(config['case_scopes'])})
     out.update({'artifacts/'+name:raw for name,raw in artifact_raws.items()})
     patch_log_policy(out)
+    patch_old_recovery_receipts(out)
     name='production-r01/PRODUCER.py'
     if artifact_mode=='retained_f56_frontend':
         out[name]=once(out[name],

@@ -420,6 +420,87 @@ class StorageReleaseSourcesTests(unittest.TestCase):
         exec(compile(ast.Module(body=functions,type_ignores=[]),'<pure-selected-functions>','exec'),namespace)
         return namespace
 
+    def recover_with_responses(self, responses):
+        out,_=self.prepare()
+        tree=ast.parse(out['operator-r01/cutover_driver.py'])
+        driver=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='Driver')
+        names={'known_cpu503','old_degraded_restore_allowed','compare_recovered_receipts','postopen_old_health_get'}
+        nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name in names]
+        nodes += [n for n in driver.body if isinstance(n,ast.FunctionDef)and n.name in {'receipts','recover_before_start'}]
+        clock={'t':100.0};records=[];calls=[]
+        def get(base,path,headers,timeout):
+            calls.append((base,path,timeout))
+            response=responses[len(calls)-1]
+            if isinstance(response,Exception):raise response
+            return response
+        fake_time=types.SimpleNamespace(monotonic=lambda:clock['t'],
+            sleep=lambda seconds:clock.update(t=clock['t']+seconds),time=lambda:clock['t'])
+        namespace={'time':fake_time,'need':factory.need,'GateError':ValueError,'decode':json.loads,
+            'hashlib':__import__('hashlib'),'base64':__import__('base64'),'quote':lambda v,**kw:v,
+            'environment':lambda value:{},'service_receipts':lambda:[],
+            'get_url':get,'pointer':lambda body,path:body['ok'],
+            'OLD_RECOVERY_HEALTH_CONTRACT':'old_only_known_cpu_503_v1',
+            'binding':types.SimpleNamespace(OLD_SOURCE=factory.OLD_SOURCE)}
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),'<pure-recovery>','exec'),namespace)
+        old={'Id':'old','Name':'/old','Image':'old-image','State':{'Running':False}}
+        candidate={'Id':'candidate','Name':'/candidate','State':{'Status':'created','Running':False,'StartedAt':'0001-01-01T00:00:00Z'}}
+        journal=types.SimpleNamespace(event=lambda name,detail=None,**kw:records.append((name,detail)),
+             snapshot=lambda name,value:(records.append((name,value)) or value))
+        noop=lambda *a,**kw:None
+        obj=types.SimpleNamespace(old_exited=True,candidate_may_write=False,inflight=None,resumed=False,
+             recovering=False,recovered_old=False,old_recovery_start_confirmed=False,
+             recovery_entry=None,recovery_deadline=None,postopen_health_deadline=None,
+             degraded_old_health=None,hold_start=99.5,deadline=None,commit_epoch=2,
+             old=old,env={},cold={},prehold={},nginx_master=False,j=journal,
+             c={'domain':'synthetic','recovery_health_contract':'old_only_known_cpu_503_v1',
+                'recovery':{'enabled':True,'maximum_ms':7500},
+                'timing':{'hold_ms':11000,'resume_margin_ms':750},
+                'runtime':{'old':{'id':'old','image':'old-image','source':factory.OLD_SOURCE,'version':'old'},
+                           'candidate':{'id':'candidate','name':'candidate'}},
+                'bridge':{'backend':'127.0.0.1:1'},'public_base':'http://localhost',
+                'receipts':[{'name':'performance','path':'/v1/media-v2/models','stable_pointers':['/ok']}]},
+             before_receipts={'performance':{'/ok':True}},header_cache={'performance':{}},
+             remaining=lambda:10,timeout=lambda:3,held=noop,one_writer=noop,no_pg_activity=noop,
+             ready=noop,protected=noop,assert_bindings=noop,capture=lambda *a:{},compare=noop,
+             nginx_switch=noop,close_idle_bridge=noop,
+             mutate=lambda *a,**kw:{'mode':'forwarding','epoch':3,'deadline_unix_nano':0},
+             bridge_raw=noop,docker_mutate=noop,
+             docker=types.SimpleNamespace(inspect=lambda name:candidate if name=='candidate'else old))
+        obj.receipts=types.MethodType(namespace['receipts'],obj)
+        obj.recover=types.MethodType(namespace['recover_before_start'],obj)
+        return obj,records,calls
+
+    def test_generated_recovery_postopen_known_cpu503_then_actual200(self):
+        good=(200,b'{"ok":true}')
+        cpu=(503,b'{"error":{"code":"system_cpu_overloaded"}}')
+        obj,records,calls=self.recover_with_responses([good,cpu,good])
+        obj.recover()
+        self.assertEqual(len(calls),3)
+        self.assertTrue(obj.recovered_old and obj.resumed)
+        self.assertIsNone(obj.degraded_old_health)
+        statuses=[value['http_status']for name,value in records if name.startswith('POSTOPEN-OLD-HEALTH-ATTEMPT-')]
+        self.assertEqual(statuses,[503,200])
+        opened=next(value for name,value in records if name=='DEFINITE-PRESTART-RECOVERED-OLD-CURRENT-DB')
+        self.assertEqual(opened['old_performance_at_OPEN'],'ACTUAL_200')
+        self.assertTrue(all(value['not_preOPEN_timing_proof']for name,value in records if name.startswith('POSTOPEN-OLD-HEALTH-ATTEMPT-')))
+
+    def test_generated_recovery_unknown503_not_retried(self):
+        for bad in [b'{"error":{"code":"unclassified"}}',b'not-json']:
+            obj,records,calls=self.recover_with_responses([(200,b'{"ok":true}'),(503,bad)])
+            with self.subTest(body=bad),self.assertRaisesRegex(ValueError,'original_receipt_GET_failed'):
+                obj.recover()
+            self.assertEqual(len(calls),2)
+            self.assertTrue(obj.resumed)
+
+    def test_generated_recovery_auth_and_transport_remain_terminal(self):
+        for response,error in [((401,b'{"error":"unauthorized"}'),ValueError),
+                               (TimeoutError('synthetic transport timeout'),TimeoutError)]:
+            obj,records,calls=self.recover_with_responses([(200,b'{"ok":true}'),response])
+            with self.subTest(response=response),self.assertRaises(error):
+                obj.recover()
+            self.assertEqual(len(calls),2)
+            self.assertTrue(obj.resumed)
+
     def test_generated_pair_allows_only_log_delta_and_exact_lifecycle(self):
         ns=self.paired()
         old={'Config':{'Image':'old','Labels':{},'Hostname':'host'},
