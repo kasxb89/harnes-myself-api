@@ -1,0 +1,564 @@
+"""Pure source-only rebinding of the reviewed 39-file release text library.
+
+The library is pinned and never imported or executed. Every request supplies new
+scope names, current read-only facts and a normal application build. Application
+and deployment-tool revisions have separate roles. Default CLI is inert; rendering
+creates no approval, nonce, runtime process, network request or database.
+"""
+import argparse
+import ast
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import uuid
+
+import runtime_storage_policy as policy
+
+
+TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d616a76b70e'
+CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
+OPS = ('cutover_driver.py', 'runtime_io.py', 'protection.py', 'auth_capture.py',
+       'auth_session_evidence.py', 'prepare_cas.py', 'shutdown_tail.py',
+       'reference_protection.py', 'release_binding.py')
+QUAL = ('close_only.py', 'fault_wrapper.py', 'harness.py', 'qualifier_binding.py', 'supplier_stub.py')
+RUN = ('CASE-RUNNER-R09.py', 'run_native_case_r09.py', 'EXACT-CASE-TEARDOWN-R09.py',
+       'TEARDOWN-GRAMMAR-R09.json', 'case_chain.py')
+ARTIFACTS = ('SOURCE-MANIFEST.json', 'BUILD-CLOSURE.json', 'FRONTEND-MANIFEST.json',
+             'FRONTEND-BASELINE.json', 'FRONTEND-PHYSICAL-IDENTITY.json')
+FRONTEND_ARTIFACTS = ARTIFACTS[2:]
+HEX64 = re.compile(r'[0-9a-f]{64}\Z')
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+def decode(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            need(key not in result, 'duplicate_json_key')
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=unique,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError('nonfinite_json')))
+
+def read(path, expected=None, maximum=8 << 20):
+    path = Path(path).absolute()
+    need(path == path.resolve(strict=True), 'direct_regular_source_required')
+    info = path.lstat()
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= maximum,
+         'bounded_unique_regular_source_required')
+    raw = path.read_bytes()
+    need(len(raw) == info.st_size and (expected is None or sha(raw) == expected), 'source_hash_mismatch')
+    return raw
+
+def reference(row, expected=None):
+    need(type(row) is dict and set(row) == {'path', 'sha256'}
+         and HEX64.fullmatch(row['sha256'] or '')
+         and (expected is None or row['sha256'] == expected), 'exact_source_reference_required')
+    raw = read(row['path'], row['sha256'])
+    return raw, decode(raw)
+
+def once(text, before, after):
+    need(text.count(before) == 1, 'pinned_fragment_changed:' + before[:90])
+    return text.replace(before, after, 1)
+
+def constants(text):
+    result = {}
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    try:
+                        result[target.id] = ast.literal_eval(node.value)
+                    except (ValueError, TypeError):
+                        pass
+    return result
+
+def assignments(text, values):
+    lines = text.splitlines(keepends=True)
+    spans = []
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in values:
+                    spans.append((node.lineno - 1, node.end_lineno, target.id))
+    need({name for _, _, name in spans} == set(values), 'missing_unique_bound_assignment')
+    need(len(spans) == len(values), 'duplicate_bound_assignment')
+    for start, end, name in reversed(spans):
+        lines[start:end] = [name + ' = ' + repr(values[name]) + '\n']
+    return ''.join(lines)
+
+def manifest_files(manifest):
+    need(manifest.get('git_status') == 'clean' and re.fullmatch('[0-9a-f]{40}',manifest.get('tree','')),
+         'clean_complete_source_manifest_required')
+    rows=manifest.get('tracked_files')
+    need(type(rows) is list and rows,'full_tracked_source_rows_required')
+    files={}
+    for row in rows:
+        need(type(row) is dict and set(row)=={'path','kind','bytes','sha256'},'exact_tracked_row_required')
+        name=row['path'];path=PurePosixPath(name) if type(name) is str else None
+        need(path is not None and name and not path.is_absolute() and '..' not in path.parts
+             and str(path)==name and '\\' not in name and '\x00' not in name and name not in files
+             and row['kind']=='file' and type(row['bytes']) is int and row['bytes']>=0
+             and HEX64.fullmatch(row['sha256'] or ''),'unique_valid_tracked_source_row_required')
+        files[name]=row['sha256']
+    return files
+
+def validate_normal_frontend(raws, source, tree, closure, parent):
+    front=decode(raws['FRONTEND-MANIFEST.json'])
+    baseline=decode(raws['FRONTEND-BASELINE.json'])
+    physical=decode(raws['FRONTEND-PHYSICAL-IDENTITY.json'])
+    count=front.get('count')
+    need(type(count) is int and count>0 and front.get('candidate_source')==source
+         and front.get('source_frontend_baseline')==source and front.get('all_baseline_hashes_match') is True,
+         'actual_frontend_source_and_count_required')
+    need(baseline.get('candidate_source')==source and baseline.get('source_tree')==tree
+         and baseline.get('count')==count and physical.get('candidate_source')==source
+         and physical.get('source_frontend_baseline')==source and physical.get('count')==count
+         and all(physical.get(k) is True for k in ('all_baseline_hashes_match',
+                 'all_build_device_inode_match','read_only_operation')),
+         'actual_frontend_baseline_physical_binding_required')
+    need(physical.get('supplements_manifest_sha256')==sha(raws['FRONTEND-MANIFEST.json'].encode())
+         and physical.get('frontend_baseline_manifest_sha256')==sha(raws['FRONTEND-BASELINE.json'].encode()),
+         'actual_frontend_document_hash_pair_required')
+    need(all(type(doc.get('files')) is list and len(doc['files'])==count for doc in (front,baseline,physical)),
+         'complete_actual_frontend_rows_required')
+    maps=[]
+    for doc,extra in [(front,set()),(baseline,{'mode','mtime_ns'}),
+                      (physical,{'mode','mtime_ns','same_build_identity'})]:
+        rows={}
+        for row in doc['files']:
+            need(type(row) is dict and set(row)=={'path','bytes','sha256','dev','ino'}|extra,
+                 'exact_actual_frontend_row_shape')
+            name=row['path'];path=PurePosixPath(name) if type(name) is str else None
+            need(path is not None and name.startswith('web/dist/') and '..' not in path.parts
+                 and str(path)==name and name not in rows and type(row['bytes']) is int and row['bytes']>=0
+                 and type(row['sha256']) is str and HEX64.fullmatch(row['sha256'])
+                 and all(type(row[k]) is int and row[k]>0 for k in ('dev','ino')),
+                 'actual_frontend_row_value_or_duplicate')
+            if extra:
+                need(row['mode'] in ('0o600','0o644') and type(row['mtime_ns']) is int and row['mtime_ns']>=0,
+                     'actual_frontend_mode_mtime_required')
+            if 'same_build_identity' in extra:
+                need(row['same_build_identity'] is True,'actual_same_build_identity_required')
+            rows[name]=row
+        maps.append(rows)
+    front_rows,base_rows,physical_rows=maps
+    need(set(front_rows)==set(base_rows)==set(physical_rows),'actual_frontend_path_sets_differ')
+    for name,row in front_rows.items():
+        need(all(base_rows[name][k]==row[k]==physical_rows[name][k] for k in row)
+             and all(base_rows[name][k]==physical_rows[name][k] for k in ('mode','mtime_ns')),
+             'actual_frontend_file_hash_dev_inode_changed')
+    modes={r['mode'] for r in base_rows.values()}
+    total=sum(r['bytes'] for r in front_rows.values())
+    need(len(modes)==1 and all(doc.get('total_bytes')==total for doc in (front,baseline,physical)),
+         'actual_frontend_total_or_uniform_mode_changed')
+    old_front=decode(parent['artifacts/FRONTEND-MANIFEST.json'])
+    projection=lambda rows:{r['path']:(r['bytes'],r['sha256']) for r in rows}
+    need(projection(front['files'])==projection(old_front['files']),
+         'actual_frontend_reuse_content_changed')
+    old_build=decode(parent['artifacts/BUILD-CLOSURE.json'])
+    reuse_hash=old_build['frontend_reuse_baseline_sha256']
+    proof=baseline.get('frontend_build_result',{})
+    need(closure.get('frontend_origin')=='verified_existing_same_worktree_normal_frontend_output'
+         and closure.get('frontend_reuse_source')==old_build['frontend_reuse_source']
+         and closure.get('frontend_reuse_baseline_sha256')==reuse_hash
+         and proof.get('origin')=='verified_prior_normal_build_not_new_frontend_build'
+         and proof.get('source')==old_build['frontend_reuse_source'] and proof.get('baseline_sha256')==reuse_hash,
+         'actual_frontend_original_reuse_provenance_required')
+
+def application_build(config, original, raws, artifact_mode):
+    manifest_raw=raws['SOURCE-MANIFEST.json'];manifest=decode(manifest_raw)
+    closure_raw=raws['BUILD-CLOSURE.json'];closure=decode(closure_raw)
+    files=manifest_files(manifest)
+    parent=decode(original['artifacts/SOURCE-MANIFEST.json'])
+    parent_build=decode(original['artifacts/BUILD-CLOSURE.json'])
+    parent_files=manifest_files(parent)
+    source=manifest.get('source');version=closure.get('version')
+    need(type(source) is str and re.fullmatch('[0-9a-f]{40}',source)
+         and source != parent.get('source')
+         and closure.get('source')==source,'new_app_build_source_pair_required')
+    need(type(version) is str and 0<len(version)<=128 and version!=
+         parent_build['version'],'new_normal_build_version_required')
+    need(type(closure.get('exit')) is int and closure['exit']==0
+         and all(closure.get(k) is True for k in ('source_unchanged','source_tree_clean',
+             'all_tracked_source_unchanged_after_build','nativeVcsPresent'))
+         and closure.get('verifiedGnuBuildID')==source and closure.get('goos')=='linux'
+         and closure.get('goarch')=='amd64' and type(closure.get('elf_machine')) is int
+         and closure['elf_machine']==62,
+         'normal_clean_native_build_required')
+    normal=closure.get('normal_build')
+    need(type(normal) is dict and normal.get('source')==source and normal.get('version')==version
+         and type(normal.get('exit')) is int and normal['exit']==0
+         and type(normal.get('command')) is list and '-buildvcs=true' in normal['command'],
+         'normal_build_command_source_version_required')
+    elf=closure.get('artifact_sha256');size=closure.get('artifact_bytes')
+    need(type(elf) is str and HEX64.fullmatch(elf) and elf!=parent_build['artifact_sha256']
+         and type(size) is int and 0<size<200<<20
+         and closure.get('binary_identity',{}).get('st_size')==size,
+         'new_exact_normal_ELF_identity_required')
+    need(closure.get('source_manifest_sha256')==config['source_manifest']['sha256']
+         and type(closure.get('source_tracked_count')) is int
+         and type(closure.get('source_tracked_files')) is int
+         and closure.get('source_tracked_count')==closure.get('source_tracked_files')==len(files),
+         'new_source_manifest_count_and_hash_required')
+    for key,value in (('app_source',source),('elf_sha256',elf),('elf_bytes',size)):
+        need(key not in config or config[key]==value,'caller_app_hint_disagrees_with_build:'+key)
+    need(files.get('main.go')==parent_files.get('main.go'),'main_signal_source_changed')
+    for file,key in [('operator-r01/auth_capture.py','AUTH_SOURCE_CLOSURE'),
+                     ('operator-r01/reference_protection.py','ASSET_SOURCE_CLOSURE')]:
+        for name,digest in constants(original[file])[key]['candidate'].items():
+            need(files.get(name)==digest,'protected_app_source_changed:'+name)
+    need({k:v for k,v in files.items() if k.startswith('web/')}==
+         {k:v for k,v in parent_files.items() if k.startswith('web/')},'frontend_source_changed')
+    frontend=decode(raws['FRONTEND-MANIFEST.json'])
+    for key,name in [('frontend_manifest_sha256','FRONTEND-MANIFEST.json'),
+                     ('frontend_baseline_manifest_sha256','FRONTEND-BASELINE.json'),
+                     ('frontend_physical_identity_sha256','FRONTEND-PHYSICAL-IDENTITY.json')]:
+        need(closure.get(key)==sha(raws[name].encode()),
+             'normal_build_must_reference_selected_frontend:'+key)
+    need(closure.get('frontend_files')==frontend['count'] and closure.get('frontend_bytes')==frontend['total_bytes']
+         and closure.get('old_frontend_reused') is True,'normal_build_reused_frontend_facts_required')
+    if artifact_mode=='actual_five_normal_build':
+        validate_normal_frontend(raws,source,manifest['tree'],closure,original)
+    changed=[{'path':name,'before_sha256':parent_files.get(name),'after_sha256':files.get(name)}
+             for name in sorted(set(parent_files)|set(files)) if parent_files.get(name)!=files.get(name)]
+    need(changed,'new_application_source_difference_required')
+    return {'source':source,'version':version,'elf':elf,'bytes':size,'count':len(files),
+            'main':files['main.go'],'frontend_count':frontend['count'],'changed_files':changed,
+            'manifest_raw':manifest_raw,'closure_raw':closure_raw,'artifacts':raws,
+            'frontend_source':source}
+
+def validate_config(config):
+    need(config.get('schema') == 1 and config.get('execution') is False
+         and config.get('phase') in ('image-seeder', 'whole'), 'source_only_phase_required')
+    request = config.get('request_id')
+    need(type(request) is str and str(uuid.UUID(request)) == request, 'canonical_new_request_required')
+    need(config.get('new_backups') == config.get('production_db_copies') == 0,
+         'no_database_copy_or_backup')
+    short = request[:8]
+    prefix, qual_prefix = 'harnes-release-'+short+'-', 'harnes-qual-'+short+'-'
+    need(re.fullmatch('/root/'+prefix+'[0-9a-f]{32}', config.get('stage', '')), 'new_stage_required')
+    scopes = config.get('case_scopes')
+    need(type(scopes) is dict and set(scopes) == set(CASES)
+         and all(type(v) is str and re.fullmatch(qual_prefix+'[0-9a-f]{32}', v) for v in scopes.values())
+         and len({v[-32:-20] for v in scopes.values()}) == 4, 'four_distinct_new_scopes_required')
+    port = config.get('port_base')
+    need(type(port) is int and 20000 <= port <= 64985, 'sixteen_usable_ports_required')
+    need(type(config.get('deployment_source')) is str
+         and re.fullmatch('[0-9a-f]{40}', config['deployment_source']), 'deployment_source_role_required')
+    refs = config.get('actual_artifact_refs')
+    need(type(refs) is dict and set(refs) == set(ARTIFACTS), 'five_actual_normal_artifact_refs_required')
+    return prefix, qual_prefix
+
+
+def load_templates(config):
+    _, receipt = reference(config['template_receipt'], TEMPLATE_RECEIPT_SHA)
+    names = ({'image/PREPARE-IMAGE.py', 'image/remote_guard.py', 'seeder/main.go',
+              'templates-r09/FOUR-CASE-PLAN-R09.json', 'templates-r09/PREPARE-INPUT.UNARMED.template.json',
+              'templates-r09/verify_aggregate.py', 'production-r01/CREATE-ONLY.py',
+              'production-r01/LAUNCH.py', 'production-r01/PRODUCER.py', 'production-r01/SUPERVISOR.py',
+              'production-r01/production_binding.py', 'baseline.json', 'service-caps.json', 'binding.json', 'spec.json'}
+             | {'operator-r01/'+n for n in OPS} | {'qualifier-r05/'+n for n in QUAL}
+             | {'case-runner-r09/'+n for n in RUN} | {'artifacts/'+n for n in ARTIFACTS})
+    need(receipt.get('status') == 'SOURCE_ONLY_NOT_RUNTIME_QUALIFIED' and receipt.get('phase') == 'whole'
+         and set(receipt.get('sources', {})) == names and len(names) == 39
+         and all(receipt.get(k) == 0 for k in ('execution','approvals','operation_nonces',
+             'database_creations','network','production_changes')), 'pinned_source_only_library_required')
+    need(config['request_id'] != receipt['request_id'], 'historical_request_must_not_replay')
+    root = Path(config['template_directory']).absolute()
+    need(root == root.resolve(strict=True), 'direct_template_directory_required')
+    original = {name:read(root/name, digest).decode() for name,digest in receipt['sources'].items()}
+    for name in ('bounded_api_host_config','validate_api_host_config_transition'):
+        pinned = next(n for n in ast.parse(original['operator-r01/runtime_io.py']).body
+                      if isinstance(n, ast.FunctionDef) and n.name == name)
+        current = next(n for n in ast.parse(read(policy.__file__)).body
+                       if isinstance(n, ast.FunctionDef) and n.name == name)
+        need(ast.dump(pinned, include_attributes=False) == ast.dump(current, include_attributes=False),
+             'reviewed_runtime_policy_body_changed:'+name)
+    return original, receipt
+
+
+def fresh_baseline(config, receipt, original):
+    raw, baseline = reference(config['baseline'])
+    _, caps = reference(config['service_caps'])
+    live = baseline['live']
+    previous_build = decode(original['artifacts/BUILD-CLOSURE.json'])
+    need(baseline.get('request_id') == config['request_id'] and baseline.get('read_only') is True
+         and live.get('source') == receipt['app_source'] == previous_build['source']
+         and live.get('elf') == previous_build['artifact_sha256'], 'fresh_current_application_identity_required')
+    need(HEX64.fullmatch(live.get('cid','')) and type(live.get('pid')) is int and live['pid'] > 0
+         and type(live.get('birth')) is int and live['birth'] > 0 and live.get('stop') == 'SIGINT'
+         and live.get('port3011open') is False and live.get('strictSpacePass') is True,
+         'current_process_no_bridge_and_native_stop_required')
+    need(all(type(live.get(k)) is str and HEX64.fullmatch(live[k])
+             for k in ('config','hostconfig','env','nginxall','snippet_hash'))
+         and type(live.get('lock')) is list and len(live['lock']) == 2
+         and all(type(v) is int and v > 0 for v in live['lock']), 'complete_current_hash_and_lock_facts_required')
+    used, free = live.get('used'), live.get('available')
+    need(type(used) is int and type(free) is int and used >= 0 and free >= 0
+         and 100*(used+(1<<30)) < 93*(used+free) and free-(1<<30) >= 3<<30,
+         'strict93_positive1GiB_growth_floor3GiB_required')
+    need(set(baseline['services']) == {'api','pg','redis'}, 'exact_three_services_required')
+    for service in baseline['services'].values():
+        mounts = service['mounts_full_entries']
+        need(type(mounts) is list and sha(canonical(sorted(canonical(x).decode() for x in mounts))) ==
+             service['mounts_full_entry_signature_sha256'], 'full_mount_multiset_required')
+        name = service['name'].lstrip('/')
+        need(caps[name]['id'] == service['id'] and caps[name]['image'] == service['image']
+             and caps[name]['pid'] == service['pid'] and caps[name]['config'] == service['config_sha256']
+             and caps[name]['hostconfig'] == service['host_config_sha256'], 'current_service_caps_mismatch')
+    api = baseline['services']['api']
+    need(api['id'] == live['cid'] and api['pid'] == live['pid'] and api['birth'] == live['birth']
+         and api['image'] == receipt['candidate_image'] and api['config_sha256'] == live['config']
+         and api['host_config_sha256'] == live['hostconfig'] and api['env_sha256'] == live['env'],
+         'live_API_and_full_service_identity_disagree')
+    log_config = live.get('api_log_config')
+    need(log_config == policy.bounded_api_host_config({})['LogConfig'], 'actual_current_bounded_log_config_required')
+    old = dict(source=live['source'],version=previous_build['version'],cid=live['cid'],pid=live['pid'],
+               birth=live['birth'],elf=live['elf'],image=api['image'],log_config=log_config)
+    return raw.decode(), baseline, caps, old
+
+
+def substitute(text, mapping):
+    pairs = {str(k):str(v) for k,v in mapping.items() if str(k) != str(v)}
+    if not pairs:
+        return text
+    pattern = re.compile('|'.join(re.escape(k) for k in sorted(pairs, key=len, reverse=True)))
+    return pattern.sub(lambda match:pairs[match[0]], text)
+
+
+def rebind_text(text, mapping, numbers):
+    text = substitute(text, mapping)
+    pattern = re.compile(r'(?<![0-9A-Za-z_])('+'|'.join(str(v) for v in numbers)+r')(?![0-9A-Za-z_])')
+    return pattern.sub(lambda match:str(numbers[int(match[0])]), text)
+
+
+def nested_assignment(text, name, value):
+    nodes = [n for n in ast.walk(ast.parse(text)) if isinstance(n,ast.Assign)
+             and any(isinstance(t,ast.Name) and t.id == name for t in n.targets)]
+    need(len(nodes) == 1, 'one_image_assignment_required:'+name)
+    node = nodes[0]
+    lines = text.splitlines(keepends=True)
+    lines[node.lineno-1:node.end_lineno] = [' '*node.col_offset+name+' = '+repr(value)+'\n']
+    return ''.join(lines)
+
+
+def prepare(config):
+    prefix, qual_prefix = validate_config(config)
+    original, receipt = load_templates(config)
+    artifacts = {name:reference(row)[0].decode() for name,row in config['actual_artifact_refs'].items()}
+    config = dict(config, source_manifest=config['actual_artifact_refs']['SOURCE-MANIFEST.json'],
+                  build_closure=config['actual_artifact_refs']['BUILD-CLOSURE.json'])
+    app = application_build(config, original, artifacts, 'actual_five_normal_build')
+    baseline_raw, baseline, caps, old = fresh_baseline(config, receipt, original)
+    policy_raw = read(policy.__file__, config['runtime_policy_sha256'])
+    _, image_config = reference(config['image_config'])
+    need(image_config.get('Labels',{}).get('org.opencontainers.image.revision') == old['source']
+         and config['approved_image_config_sha256'] == policy.image_config_sha256(image_config),
+         'reviewed_complete_current_image_config_required')
+    target_config = copy.deepcopy(image_config)
+    target_config['Labels']['org.opencontainers.image.revision'] = app['source']
+    dockerfile = policy.render_candidate_dockerfile(runtime_base=config['runtime_base'],
+        approved_runtime_base=config['approved_runtime_base'], previous_api_image=old['image'],
+        image_config=target_config, approved_config_sha256=policy.image_config_sha256(target_config))
+    candidate_image = config.get('candidate_image') if config['phase'] == 'whole' else None
+    if config['phase'] == 'whole':
+        need(type(candidate_image) is str and policy.IMAGE_PIN.fullmatch(candidate_image)
+             and candidate_image not in (old['image'], config['runtime_base'],
+                 constants(original['production-r01/production_binding.py'])['OLD_IMAGE']),
+             'new_actual_candidate_image_required')
+    binding = constants(original['operator-r01/release_binding.py'])
+    qb_before = constants(original['qualifier-r05/qualifier_binding.py'])
+    plan = decode(original['templates-r09/FOUR-CASE-PLAN-R09.json'])
+    mapping = {binding['REMOTE_STAGE']:config['stage'], '/dev/shm/'+Path(binding['REMOTE_STAGE']).name:
+               '/dev/shm/'+Path(config['stage']).name, binding['REQUEST']:config['request_id'],
+               binding['PRODUCTION_PREFIX']:prefix, binding['SYNTHETIC_PREFIX']:qual_prefix,
+               binding['OLD_SOURCE']:old['source'], binding['CANDIDATE_SOURCE']:app['source'],
+               binding['OLD_VERSION']:old['version'], binding['CANDIDATE_VERSION']:app['version'],
+               binding['OLD_CID']:old['cid'], binding['OLD_ELF_SHA256']:old['elf'],
+               binding['CANDIDATE_ELF_SHA256']:app['elf'],
+               'yunshu-storage-'+binding['REQUEST'][:8]+':':'yunshu-release-'+config['request_id'][:8]+':',
+               'current '+binding['OLD_SOURCE'][:8]:'current '+old['source'][:8],
+               binding['REQUEST'][:8]:config['request_id'][:8]}
+    mapping.update({row['scope_name']:config['case_scopes'][row['case']] for row in plan['cases']})
+    mapping.update({'test_h3_q_'+row['scope_name'][-32:-20]:
+                    'test_h3_q_'+config['case_scopes'][row['case']][-32:-20] for row in plan['cases']})
+    template_image = constants(original['production-r01/production_binding.py'])['OLD_IMAGE']
+    mapping[template_image] = old['image']
+    if candidate_image is not None:
+        mapping[binding['CANDIDATE_IMAGE']] = candidate_image
+    numbers = {binding['OLD_PID']:old['pid'],binding['OLD_BIRTH']:old['birth'],
+               qb_before['CANDIDATE_TRACKED_FILES']:app['count']}
+    numbers.update({plan['port_base']+i:config['port_base']+i for i in range(16)})
+    out = {name:rebind_text(text,mapping,numbers) for name,text in original.items()
+           if not name.startswith('artifacts/')}
+    out.update({'artifacts/'+name:raw for name,raw in artifacts.items()})
+    path = 'qualifier-r05/harness.py'
+    out[path] = once(out[path], "host['LogConfig'] = {'Type': 'json-file', 'Config': {}}",
+                     "host['LogConfig'] = "+repr(old['log_config']))
+    path = 'operator-r01/cutover_driver.py'
+    out[path] = once(out[path], "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':False,",
+        "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':before==after and old['HostConfig']==candidate['HostConfig'],")
+    out[path] = once(out[path], "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':False,",
+        "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
+    for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
+        path = 'case-runner-r09/'+name
+        out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})
+    path = 'image/PREPARE-IMAGE.py'
+    out[path] = assignments(out[path], {'BASE':config['runtime_base'],'TARGET_IMAGE_CONFIG':target_config})
+    out[path] = nested_assignment(out[path], 'dockerfile', dockerfile.encode())
+    live = baseline['live']
+    path = 'operator-r01/release_binding.py'
+    out[path] = assignments(out[path], {
+        'OLD_CONFIG_SHA256':live['config'],'OLD_HOST_CONFIG_SHA256':live['hostconfig'],
+        'LOCK_DEV':live['lock'][0],'LOCK_INODE':live['lock'][1],
+        'OLD_NGINX_FULL_SHA256':live['nginxall'],'OLD_NGINX_SNIPPET_SHA256':live['snippet_hash'],
+        'CANDIDATE_SOURCE':app['source'],'CANDIDATE_VERSION':app['version'],
+        'CANDIDATE_ELF_SHA256':app['elf'],'CANDIDATE_ELF_BYTES':app['bytes'],
+        'CANDIDATE_MAIN_SHA':app['main'],'SOURCE_TRACKED_COUNT':app['count'],
+        'FRONTEND_COUNT':app['frontend_count'],'CANDIDATE_IMAGE':candidate_image,
+        'DEPLOYMENT_SOURCE':config['deployment_source'],'RUNTIME_POLICY_SHA256':sha(policy_raw),
+        'RUNTIME_BASE_IMAGE':config['runtime_base'],'FRONTEND_ARTIFACT_SOURCE':app['source']})
+    op_hashes = {name:sha(out['operator-r01/'+name].encode()) for name in OPS}
+    bundle = sha(canonical(op_hashes))
+    qb = {'OPERATOR_BUNDLE':bundle,'OPERATOR_RUNTIME_IO_SHA256':op_hashes['runtime_io.py'],
+          'OPERATOR_REFERENCE_PROTECTION_SHA256':op_hashes['reference_protection.py'],
+          'STUB_SHA256':sha(out['qualifier-r05/supplier_stub.py'].encode()),
+          'PRODUCTION_RESOURCE_EVIDENCE_SHA256':sha(canonical(caps)+b'\n'),
+          'CANDIDATE_SOURCE':app['source'],'CANDIDATE_VERSION':app['version'],
+          'CANDIDATE_ELF_SHA256':app['elf'],'CANDIDATE_ELF_BYTES':app['bytes'],
+          'CANDIDATE_MAIN_SOURCE_SHA256':app['main'],'CANDIDATE_TRACKED_FILES':app['count'],
+          'CANDIDATE_SOURCE_MANIFEST_SHA256':config['source_manifest']['sha256'],
+          'CANDIDATE_BUILD_CLOSURE_SHA256':config['build_closure']['sha256'],
+          'CANDIDATE_IMAGE':candidate_image,'TEMPLATE_UNARMED':config['phase']!='whole',
+          'PG_IMAGE':baseline['services']['pg']['image'],'REDIS_IMAGE':baseline['services']['redis']['image'],
+          'PG_RESOURCE_LIMITS':caps[baseline['services']['pg']['name'].lstrip('/')]['limits'],
+          'NGINX_ELF_SHA256':caps['ngHash']}
+    if config['phase'] == 'whole':
+        seeder = config.get('seeder',{})
+        need(HEX64.fullmatch(seeder.get('sha256','')) and type(seeder.get('bytes')) is int
+             and 0 < seeder['bytes'] <= 256<<20
+             and seeder.get('source_sha256') == sha(out['seeder/main.go'].encode()),
+             'new_namespace_seeder_source_and_binary_required')
+        qb.update(SEEDER_SHA256=seeder['sha256'],SEEDER_BYTES=seeder['bytes'])
+    else:
+        qb.update(SEEDER_SHA256=None,SEEDER_BYTES=None)
+    qtext = assignments(out['qualifier-r05/qualifier_binding.py'], qb)
+    qtext = once(qtext, 'SEEDER_BYTES != '+repr(qb_before['SEEDER_BYTES']),
+                 'SEEDER_BYTES != '+repr(qb['SEEDER_BYTES']))
+    out['qualifier-r05/qualifier_binding.py'] = qtext
+    pb = {'TEMPLATE_UNARMED':False,'OLD_IMAGE':old['image'],'OPERATOR_BUNDLE_SHA256':bundle,
+          'IMAGE_PREPARE_SHA256':sha(out['image/PREPARE-IMAGE.py'].encode()),
+          'EXPECTED_CANDIDATE_SOURCE':app['source'],'EXPECTED_CANDIDATE_VERSION':app['version'],
+          'EXPECTED_CANDIDATE_ELF_SHA256':app['elf'],'EXPECTED_CANDIDATE_ELF_BYTES':app['bytes'],
+          'EXPECTED_SOURCE_TRACKED_COUNT':app['count'],'EXPECTED_FRONTEND_COUNT':app['frontend_count'],
+          'EXPECTED_SOURCE_MANIFEST_SHA256':config['source_manifest']['sha256'],
+          'EXPECTED_BUILD_CLOSURE_SHA256':config['build_closure']['sha256'],
+          'REMOTE_GUARD_SHA256':sha(out['image/remote_guard.py'].encode()),
+          'BASELINE_SHA256':sha(baseline_raw.encode())}
+    for key,name in [('EXPECTED_FRONTEND_MANIFEST_SHA256','FRONTEND-MANIFEST.json'),
+                     ('EXPECTED_FRONTEND_PHYSICAL_IDENTITY_SHA256','FRONTEND-PHYSICAL-IDENTITY.json'),
+                     ('EXPECTED_OLD_FRONTEND_MANIFEST_SHA256','FRONTEND-BASELINE.json')]:
+        pb[key] = sha(artifacts[name].encode())
+    for key,name in [('CREATEONLY_SHA256','CREATE-ONLY.py'),('PRODUCER_SHA256','PRODUCER.py'),
+                     ('SUPERVISOR_SHA256','SUPERVISOR.py'),('LAUNCHER_SHA256','LAUNCH.py')]:
+        pb[key] = sha(out['production-r01/'+name].encode())
+    out['production-r01/production_binding.py'] = assignments(out['production-r01/production_binding.py'],pb)
+    out['baseline.json'] = baseline_raw
+    out['service-caps.json'] = canonical(caps).decode()+'\n'
+    out['binding.json'] = canonical(dict(files=op_hashes,bundle=bundle,stage=config['stage'],
+                                       paid=0,scope='fresh_release_source_only')).decode()+'\n'
+    spec = decode(out['spec.json'])
+    spec.update(candidate_image=candidate_image,candidate_source=app['source'],candidate_version=app['version'],
+                oldsource=old['source'],oldcid=old['cid'],oldpid=old['pid'],oldbirth=old['birth'],
+                oldelf=old['elf'],version=old['version'],sourcePending=False)
+    out['spec.json'] = canonical(spec).decode()+'\n'
+    plan = decode(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+    for i,row in enumerate(plan['cases']):
+        scope = config['case_scopes'][row['case']]
+        row.update(scope_name=scope,root='/root/'+scope,new_database_name='test_h3_q_'+scope[-32:-20])
+        for offset,key in enumerate(('api_port','supplier_port','front_port','bridge_port')):
+            row[key] = config['port_base']+4*i+offset
+        need(all(row.get(k) is None for k in ('nonce','expiry','accounts'))
+             and row.get('new_scope_and_database_created') is False, 'unarmed_case_plan_required')
+    plan['port_base'] = config['port_base']
+    out['templates-r09/FOUR-CASE-PLAN-R09.json'] = canonical(plan).decode()+'\n'
+    for name,text in out.items():
+        if name.startswith('artifacts/'):
+            need(text == artifacts[name.split('/',1)[1]], 'normal_artifact_bytes_changed')
+        else:
+            need(binding['REQUEST'] not in text and binding['REMOTE_STAGE'] not in text,
+                 'old_executable_scope_retained:'+name)
+            need(all(scope not in text for scope in
+                     (row['scope_name'] for row in decode(original['templates-r09/FOUR-CASE-PLAN-R09.json'])['cases'])),
+                 'old_synthetic_scope_retained:'+name)
+        if name.endswith('.py'):
+            compile(text,name,'exec')
+        elif name.endswith('.json'):
+            decode(text)
+    closure_names = (['operator-r01/'+n for n in OPS]+['qualifier-r05/'+n for n in QUAL]
+                     +['case-runner-r09/'+n for n in RUN if n!='case_chain.py']
+                     +['templates-r09/FOUR-CASE-PLAN-R09.json'])
+    report = dict(schema=1,request_id=config['request_id'],status='SOURCE_ONLY_NOT_RUNTIME_QUALIFIED',
+        phase=config['phase'],stage=config['stage'],app_source=app['source'],deployment_source=config['deployment_source'],
+        source_factory_sha256=sha(read(__file__)),runtime_policy_sha256=sha(policy_raw),
+        runtime_base=config['runtime_base'],approved_old_image_config_sha256=policy.image_config_sha256(image_config),
+        target_image_config_sha256=policy.image_config_sha256(target_config),
+        rendered_candidate_dockerfile_sha256=sha(dockerfile.encode()),candidate_image=candidate_image,
+        template_receipt=config['template_receipt'],template_application_parent=receipt['app_source'],
+        current_baseline_ref=config['baseline'],current_service_caps_ref=config['service_caps'],
+        current_image_config_ref=config['image_config'],current_runtime_identity=old,
+        artifact_mode='actual_five_normal_build',frontend_artifact_source=app['source'],
+        app_artifact_refs=config['actual_artifact_refs'],
+        new_app_build_artifacts={n:sha(out['artifacts/'+n].encode()) for n in ARTIFACTS[:2]},
+        selected_frontend_artifact_hashes={n:sha(artifacts[n].encode()) for n in FRONTEND_ARTIFACTS},
+        app_changed_files=app['changed_files'],operator_bundle_sha256=bundle,
+        qualification_source_closure={n:sha(out[n].encode()) for n in closure_names},
+        sources={n:sha(v.encode()) for n,v in out.items()},execution=0,approvals=0,operation_nonces=0,
+        database_creations=0,network=0,production_changes=0)
+    return out, report
+
+
+def emit(directory, out, report):
+    target = Path(directory).absolute()
+    need(target.parent == target.parent.resolve(strict=True) and not os.path.lexists(target),
+         'new_direct_output_directory_required')
+    target.mkdir(mode=0o700)
+    for name,text in {**out,'SOURCE-GENERATION-RECEIPT.json':json.dumps(report,indent=2)+'\n'}.items():
+        path = target/name
+        path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        fd = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'w') as stream:
+            stream.write(text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--input');parser.add_argument('--check-only',action='store_true')
+    parser.add_argument('--emit',action='store_true');parser.add_argument('--output')
+    args = parser.parse_args()
+    if not args.input:
+        need(not(args.check_only or args.emit or args.output),'explicit_input_required')
+        print(json.dumps({'status':'INERT_NO_INPUT_NO_ACTION'}));return
+    need(args.check_only != args.emit and bool(args.output)==args.emit,'choose_check_or_new_output')
+    out,report = prepare(decode(read(args.input)))
+    if args.emit:
+        emit(args.output,out,report)
+    print(json.dumps(report,indent=2))
+
+
+if __name__ == '__main__':
+    main()

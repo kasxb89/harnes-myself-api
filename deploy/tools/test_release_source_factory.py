@@ -1,0 +1,239 @@
+"""Pure local source rendering: no SSH, HTTP, VM, database or operator entry."""
+import ast
+import contextlib
+import copy
+import io
+import json
+from pathlib import Path
+import re
+import types
+import unittest
+from unittest.mock import patch
+
+import release_source_factory as factory
+import runtime_storage_policy as policy
+
+
+EVIDENCE = Path('/Users/kasxbls/Documents/新科技/output/diagnostics')
+TEMPLATES = EVIDENCE / 'server-disk-governance-20261221-eedcd4dd/stage2-whole-sources-r01'
+CURRENT = EVIDENCE / 'yc-error-release-20261223-737674df'
+
+
+class PureReleaseSourceTests(unittest.TestCase):
+    def test_simultaneous_role_rebinding_does_not_rebind_its_own_output(self):
+        self.assertEqual(factory.substitute('old-parent current-app', {
+            'old-parent': 'current-app', 'current-app': 'new-app'}), 'current-app new-app')
+
+    def test_duplicate_keys_and_nonfinite_inputs_are_rejected(self):
+        for raw in ('{"request_id":"a","request_id":"b"}', '{"growth":NaN}'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                factory.decode(raw)
+
+    def test_numeric_bindings_preserve_hex_digests_and_identifier_substrings(self):
+        text = 'count != 3756; ports="56120|56124"; digest="a3756b"; field3756=1'
+        self.assertEqual(factory.rebind_text(text, {}, {3756:3757,56120:56220,56124:56224}),
+                         'count != 3757; ports="56220|56224"; digest="a3756b"; field3756=1')
+
+    def test_default_cli_is_inert_without_reading_sources(self):
+        output = io.StringIO()
+        with patch('sys.argv', ['release_source_factory.py']), \
+                patch.object(factory, 'read', side_effect=AssertionError('default must not read')), \
+                contextlib.redirect_stdout(output):
+            factory.main()
+        self.assertEqual(json.loads(output.getvalue()), {'status': 'INERT_NO_INPUT_NO_ACTION'})
+
+
+@unittest.skipUnless((TEMPLATES/'SOURCE-GENERATION-RECEIPT.json').is_file()
+                     and (CURRENT/'APP-BUILD-CLOSED-R01.json').is_file()
+                     and (CURRENT/'FRESH-BASELINE-REFS-R01.json').is_file(),
+                     'pinned local text library and current read-only build references are required')
+class FrozenLibraryRebindingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.template_receipt = json.loads((TEMPLATES/'SOURCE-GENERATION-RECEIPT.json').read_bytes())
+        cls.original = {name:(TEMPLATES/name).read_text() for name in cls.template_receipt['sources']}
+        cls.closed = json.loads((CURRENT/'APP-BUILD-CLOSED-R01.json').read_bytes())
+        cls.fresh = json.loads((CURRENT/'FRESH-BASELINE-REFS-R01.json').read_bytes())
+
+    def setUp(self):
+        self.docs = {}
+        self.config = dict(schema=1, request_id=self.fresh['request_id'], execution=False,
+            new_backups=0, production_db_copies=0, phase='image-seeder',
+            stage='/root/harnes-release-737674df-'+'1'*32,
+            case_scopes={case:'harnes-qual-737674df-'+str(i+2)*32
+                         for i,case in enumerate(factory.CASES)},
+            port_base=56120, deployment_source='a'*40,
+            template_directory=str(TEMPLATES),
+            template_receipt={'path':str(TEMPLATES/'SOURCE-GENERATION-RECEIPT.json'),
+                              'sha256':factory.TEMPLATE_RECEIPT_SHA},
+            actual_artifact_refs=copy.deepcopy(self.closed['artifact_refs']),
+            baseline=copy.deepcopy(self.fresh['refs']['BASELINE.json']),
+            service_caps=copy.deepcopy(self.fresh['refs']['SERVICE-CAPS.json']),
+            image_config=copy.deepcopy(self.fresh['refs']['CURRENT-API-IMAGE-CONFIG.private.json']),
+            approved_image_config_sha256=self.fresh['api_image_config_canonical_sha256'],
+            runtime_base=self.fresh['runtime_base'], approved_runtime_base=self.fresh['runtime_base'],
+            runtime_policy_sha256=factory.sha(Path(policy.__file__).read_bytes()))
+
+    def replace_document(self, key, value, artifact=False):
+        raw = factory.canonical(value)
+        path = '/synthetic/'+key
+        self.docs[path] = (raw, copy.deepcopy(value))
+        row = {'path':path, 'sha256':factory.sha(raw)}
+        if artifact:
+            self.config['actual_artifact_refs'][key] = row
+        else:
+            self.config[key] = row
+        return row
+
+    def render(self):
+        original_reference = factory.reference
+        def reference(row, expected=None):
+            if row['path'] in self.docs:
+                raw, value = self.docs[row['path']]
+                self.assertEqual(factory.sha(raw), row['sha256'])
+                if expected is not None:
+                    self.assertEqual(expected, row['sha256'])
+                return raw, copy.deepcopy(value)
+            return original_reference(row, expected)
+        with patch.object(factory, 'reference', side_effect=reference):
+            return factory.prepare(self.config)
+
+    def test_actual39_roles_artifacts_and_source_only_boundary(self):
+        before = {name:factory.sha(text.encode()) for name,text in self.original.items()}
+        # Rendering must never execute any generated or historical source module.
+        with patch('builtins.exec', side_effect=AssertionError('no source execution')):
+            out, report = self.render()
+        self.assertEqual(len(out), 39)
+        self.assertEqual(len(report['qualification_source_closure']), 19)
+        binding = factory.constants(out['operator-r01/release_binding.py'])
+        self.assertEqual(binding['OLD_SOURCE'], self.fresh['live_source'])
+        self.assertEqual(binding['OLD_CID'], self.fresh['live_cid'])
+        self.assertEqual(binding['OLD_PID'], self.fresh['live_pid'])
+        self.assertEqual(binding['CANDIDATE_SOURCE'], self.closed['application_source'])
+        self.assertEqual(binding['CANDIDATE_ELF_SHA256'], self.closed['binary_sha256'])
+        self.assertEqual(binding['DEPLOYMENT_SOURCE'], 'a'*40)
+        self.assertNotEqual(binding['CANDIDATE_SOURCE'], binding['DEPLOYMENT_SOURCE'])
+        for name,row in self.config['actual_artifact_refs'].items():
+            self.assertEqual(out['artifacts/'+name].encode(), Path(row['path']).read_bytes())
+        self.assertEqual(before, {name:factory.sha((TEMPLATES/name).read_bytes()) for name in before})
+        self.assertEqual(report['status'], 'SOURCE_ONLY_NOT_RUNTIME_QUALIFIED')
+        self.assertEqual(report['current_baseline_ref'], self.config['baseline'])
+        self.assertEqual(report['current_runtime_identity']['source'], self.fresh['live_source'])
+        for key in ('execution','approvals','operation_nonces','database_creations','network','production_changes'):
+            self.assertEqual(report[key], 0)
+        self.assertIn('productSource       = "'+self.closed['application_source']+'"', out['seeder/main.go'])
+
+    def test_fresh_whole_phase_has_new_image_and_seeder_bindings(self):
+        first, _ = self.render()
+        self.config.update(phase='whole', candidate_image='sha256:'+'6'*64,
+            seeder={'source_sha256':factory.sha(first['seeder/main.go'].encode()),
+                    'sha256':'f'*64, 'bytes':777777})
+        out, report = self.render()
+        qb = factory.constants(out['qualifier-r05/qualifier_binding.py'])
+        pb = factory.constants(out['production-r01/production_binding.py'])
+        self.assertFalse(qb['TEMPLATE_UNARMED'])
+        self.assertEqual(qb['CANDIDATE_IMAGE'], self.config['candidate_image'])
+        self.assertEqual(qb['SEEDER_SHA256'], 'f'*64)
+        self.assertEqual(pb['OLD_IMAGE'], self.fresh['api_image'])
+        self.assertNotEqual(qb['CANDIDATE_IMAGE'], pb['OLD_IMAGE'])
+        self.assertEqual(qb['OPERATOR_BUNDLE'], report['operator_bundle_sha256'])
+        self.assertEqual(qb['PRODUCTION_RESOURCE_EVIDENCE_SHA256'], factory.sha(out['service-caps.json'].encode()))
+        self.assertIn("binding.OLD_SOURCE != '"+self.fresh['live_source']+"'", out['production-r01/production_binding.py'])
+        # Evaluate only the new bindings' pure readiness predicates, never an operator entry.
+        rb = factory.constants(out['operator-r01/release_binding.py'])
+        for path,name,values in [('qualifier-r05/qualifier_binding.py','require_complete_binding',qb),
+                                 ('production-r01/production_binding.py','require_ready',pb)]:
+            fn = next(n for n in ast.parse(out[path]).body if isinstance(n,ast.FunctionDef) and n.name == name)
+            namespace = dict(values, re=re, binding=types.SimpleNamespace(**rb))
+            exec(compile(ast.Module(body=[fn],type_ignores=[]),'<new-pure-binding>', 'exec'), namespace)
+            if name == 'require_ready':
+                namespace[name]('image')
+                namespace[name]('createonly')
+            else:
+                namespace[name]()
+        plan = json.loads(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+        self.assertEqual([r['api_port'] for r in plan['cases']], [56120,56124,56128,56132])
+        self.assertTrue(all(r['nonce'] is r['expiry'] is r['accounts'] is None for r in plan['cases']))
+        for name,text in out.items():
+            if not name.startswith('artifacts/'):
+                self.assertNotIn(self.template_receipt['request_id'], text)
+
+    def test_scope_is_input_bound_without_a_special_request_global(self):
+        request = '11111111-2222-4333-8444-555555555555'
+        self.config.update(request_id=request, stage='/root/harnes-release-11111111-'+'7'*32,
+            case_scopes={case:'harnes-qual-11111111-'+str(i+2)*32
+                         for i,case in enumerate(factory.CASES)})
+        baseline = json.loads(Path(self.config['baseline']['path']).read_bytes())
+        baseline['request_id'] = request
+        self.replace_document('baseline', baseline)
+        out, report = self.render()
+        self.assertEqual(report['request_id'], request)
+        self.assertIn(request, out['operator-r01/release_binding.py'])
+
+    def test_log_configuration_and_metadata_use_actual_facts_without_weaker_checks(self):
+        out, _ = self.render()
+        self.assertNotIn("host['LogConfig'] = {'Type': 'json-file', 'Config': {}}", out['qualifier-r05/harness.py'])
+        self.assertIn("host['LogConfig'] = "+repr(self.fresh['api_log_config']), out['qualifier-r05/harness.py'])
+        old_fn = next(n for n in ast.parse(self.original['operator-r01/cutover_driver.py']).body
+                      if isinstance(n, ast.FunctionDef) and n.name == 'paired_configuration')
+        new_fn = next(n for n in ast.parse(out['operator-r01/cutover_driver.py']).body
+                      if isinstance(n, ast.FunctionDef) and n.name == 'paired_configuration')
+        need_calls = lambda fn:[ast.dump(n, include_attributes=False) for n in ast.walk(fn)
+                               if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id == 'need']
+        self.assertEqual(need_calls(old_fn), need_calls(new_fn))
+        namespace = {'need':factory.need, 'bounded_api_host_config':policy.bounded_api_host_config,
+                     'mounts_signature':lambda actor:actor['Mounts']}
+        # Only the newly rendered, pure comparison function is evaluated with synthetic dictionaries.
+        exec(compile(ast.Module(body=[new_fn], type_ignores=[]), '<new-pure-comparison>', 'exec'), namespace)
+        old = {'Config':{'Image':'old'}, 'HostConfig':policy.bounded_api_host_config({'Memory':128}), 'Mounts':[]}
+        candidate = copy.deepcopy(old)
+        candidate['Config']['Image'] = 'new'
+        context = {'runtime':{'candidate':{}}}
+        self.assertTrue(namespace['paired_configuration'](context, old, candidate)['raw_prestart_Config_HostConfig_equal'])
+        old['HostConfig']['LogConfig'] = {'Type':'json-file','Config':{}}
+        self.assertFalse(namespace['paired_configuration'](context, old, candidate)['raw_prestart_Config_HostConfig_equal'])
+        candidate['HostConfig']['Memory'] = 256
+        with self.assertRaisesRegex(ValueError, 'not_cloned_exactly'):
+            namespace['paired_configuration'](context, old, candidate)
+
+    def test_resource_mount_and_log_fact_changes_fail_closed(self):
+        for change in ('space','mounts','logs','service'):
+            with self.subTest(change=change):
+                baseline = json.loads(Path(self.fresh['refs']['BASELINE.json']['path']).read_bytes())
+                if change == 'space': baseline['live']['available'] = 3<<30
+                if change == 'mounts': baseline['services']['api']['mounts_full_entries'][0]['Mode'] = 'changed'
+                if change == 'logs': baseline['live']['api_log_config'] = {'Type':'json-file','Config':{}}
+                if change == 'service': baseline['services']['api']['config_sha256'] = '0'*64
+                self.replace_document('baseline', baseline)
+                with self.assertRaises(ValueError): self.render()
+
+    def test_original_frontend_origin_and_protected_application_sources_cannot_be_relabelled(self):
+        build = json.loads(Path(self.closed['artifact_refs']['BUILD-CLOSURE.json']['path']).read_bytes())
+        build['frontend_reuse_source'] = self.fresh['live_source']
+        self.replace_document('BUILD-CLOSURE.json', build, artifact=True)
+        with self.assertRaisesRegex(ValueError, 'reuse_provenance'):
+            self.render()
+        build = json.loads(Path(self.closed['artifact_refs']['BUILD-CLOSURE.json']['path']).read_bytes())
+        manifest = json.loads(Path(self.closed['artifact_refs']['SOURCE-MANIFEST.json']['path']).read_bytes())
+        next(r for r in manifest['tracked_files'] if r['path'] == 'model/user.go')['sha256'] = '0'*64
+        ref = self.replace_document('SOURCE-MANIFEST.json', manifest, artifact=True)
+        build['source_manifest_sha256'] = ref['sha256']
+        self.replace_document('BUILD-CLOSURE.json', build, artifact=True)
+        with self.assertRaisesRegex(ValueError, 'protected_app_source_changed'):
+            self.render()
+
+    def test_old_image_bad_seeder_and_incomplete_artifacts_are_rejected(self):
+        self.config.update(phase='whole', candidate_image=self.fresh['api_image'])
+        with self.assertRaisesRegex(ValueError, 'new_actual_candidate_image'):
+            self.render()
+        self.config['candidate_image'] = 'sha256:'+'6'*64
+        self.config['seeder'] = {'source_sha256':'0'*64,'sha256':'f'*64,'bytes':123}
+        with self.assertRaisesRegex(ValueError, 'new_namespace_seeder'):
+            self.render()
+        self.config['actual_artifact_refs'].pop('FRONTEND-BASELINE.json')
+        with self.assertRaisesRegex(ValueError, 'five_actual_normal'):
+            self.render()
+
+
+if __name__ == '__main__':
+    unittest.main()
