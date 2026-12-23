@@ -411,7 +411,7 @@ def prepare(config):
                      "host['LogConfig'] = "+repr(old['log_config']))
     path = 'operator-r01/cutover_driver.py'
     out[path] = once(out[path], "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':False,",
-        "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':before==after and old['HostConfig']==candidate['HostConfig'],")
+        "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
     out[path] = once(out[path], "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':False,",
         "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):

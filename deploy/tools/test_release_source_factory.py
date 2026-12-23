@@ -189,7 +189,10 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         candidate = copy.deepcopy(old)
         candidate['Config']['Image'] = 'new'
         context = {'runtime':{'candidate':{}}}
+        self.assertFalse(namespace['paired_configuration'](context, old, candidate)['raw_prestart_Config_HostConfig_equal'])
+        candidate['Config'] = copy.deepcopy(old['Config'])
         self.assertTrue(namespace['paired_configuration'](context, old, candidate)['raw_prestart_Config_HostConfig_equal'])
+        candidate['Config']['Image'] = 'new'
         old['HostConfig']['LogConfig'] = {'Type':'json-file','Config':{}}
         self.assertFalse(namespace['paired_configuration'](context, old, candidate)['raw_prestart_Config_HostConfig_equal'])
         candidate['HostConfig']['Memory'] = 256
