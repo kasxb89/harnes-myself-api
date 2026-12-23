@@ -34,7 +34,7 @@ func PublicChatResponse(raw []byte, translate func(string) string) ([]byte, int,
 			switch code {
 			case "pinned_channel_unavailable", "vendor_model_unavailable", "upstream_outage":
 				code, message, status = "model_route_unavailable", "The selected upstream route is temporarily unavailable", http.StatusServiceUnavailable
-			case "insufficient_balance", "insufficient_quota", "balance_insufficient":
+			case "insufficient_balance", "insufficient_quota", "balance_insufficient", "insufficient_funds":
 				code, message, status = "upstream_balance_unavailable", "The upstream provider account has insufficient funds", http.StatusServiceUnavailable
 			case "model_not_multimodal", "chat_media_unsupported":
 				message, status = "The selected upstream model route does not accept image input", http.StatusBadRequest
@@ -63,7 +63,7 @@ func PublicChatResponse(raw []byte, translate func(string) string) ([]byte, int,
 			class = "upstream_error"
 		}
 		switch code {
-		case "insufficient_balance", "insufficient_quota", "upstream_balance_unavailable":
+		case "insufficient_balance", "insufficient_quota", "upstream_balance_unavailable", "insufficient_funds":
 			publicCode, message = "upstream_balance_unavailable", "The upstream provider account has insufficient funds"
 		case "model_not_multimodal", "chat_media_unsupported":
 			publicCode, message = code, "The selected upstream model route does not accept image input"

@@ -91,14 +91,15 @@ const (
 )
 
 type NewAPIError struct {
-	Err            error
-	RelayError     any
-	skipRetry      bool
-	recordErrorLog *bool
-	errorType      ErrorType
-	errorCode      ErrorCode
-	StatusCode     int
-	Metadata       json.RawMessage
+	Err                error
+	RelayError         any
+	skipRetry          bool
+	recordErrorLog     *bool
+	errorType          ErrorType
+	errorCode          ErrorCode
+	originalStatusCode int
+	StatusCode         int
+	Metadata           json.RawMessage
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -121,6 +122,24 @@ func (e *NewAPIError) GetErrorType() ErrorType {
 		return ""
 	}
 	return e.errorType
+}
+
+// GetOriginalStatusCode retains the first status before a presentation mapping.
+func (e *NewAPIError) GetOriginalStatusCode() int {
+	if e == nil {
+		return 0
+	}
+	if e.originalStatusCode != 0 {
+		return e.originalStatusCode
+	}
+	return e.StatusCode
+}
+
+func (e *NewAPIError) RemapStatusCode(statusCode int) {
+	if e.originalStatusCode == 0 {
+		e.originalStatusCode = e.StatusCode
+	}
+	e.StatusCode = statusCode
 }
 
 func (e *NewAPIError) Error() string {

@@ -468,6 +468,98 @@ func TestChatRuntimeUnwrapKeepsUsageWithoutSupplierFinance(t *testing.T) {
 	assert.Contains(t, string(clean), `"billed_or_processing":false`)
 }
 
+func TestChatBalanceErrorsUseKnownCodesAndKeepPublicContract(t *testing.T) {
+	const balanceMessage = "The upstream provider account has insufficient funds"
+	const rejectedMessage = "The upstream provider rejected the model request"
+	for _, test := range []struct {
+		name       string
+		code       string
+		runtime    bool
+		stream     bool
+		wantCode   string
+		wantStatus int
+		message    string
+		flags      map[string]any
+	}{
+		{name: "runtime_funds", code: "insufficient_funds", runtime: true, wantCode: "upstream_balance_unavailable", wantStatus: 503, message: balanceMessage},
+		{name: "runtime_existing_balance", code: "insufficient_balance", runtime: true, wantCode: "upstream_balance_unavailable", wantStatus: 503, message: balanceMessage},
+		{name: "runtime_ordinary_fault", code: "internal_error", runtime: true, wantCode: "upstream_chat_failed", wantStatus: 502, message: rejectedMessage},
+		{name: "plain_funds", code: "insufficient_funds", wantCode: "upstream_balance_unavailable", message: balanceMessage, flags: map[string]any{"fallback_safe": true, "billed_or_processing": true}},
+		{name: "plain_existing_quota", code: "insufficient_quota", wantCode: "upstream_balance_unavailable", message: balanceMessage, flags: map[string]any{"fallback_safe": true, "billed_or_processing": false}},
+		{name: "plain_ordinary_fault", code: "internal_error", wantCode: "upstream_chat_failed", message: rejectedMessage, flags: map[string]any{"fallback_safe": false, "billed_or_processing": true}},
+		{name: "plain_code_is_exact", code: "insufficient_funds_extra", wantCode: "upstream_chat_failed", message: rejectedMessage},
+		{name: "stream_funds", code: "insufficient_funds", stream: true, wantCode: "upstream_balance_unavailable", message: balanceMessage, flags: map[string]any{"fallback_safe": false, "billed_or_processing": true}},
+		{name: "stream_existing_quota", code: "insufficient_quota", stream: true, wantCode: "upstream_balance_unavailable", message: balanceMessage, flags: map[string]any{"fallback_safe": true, "billed_or_processing": false}},
+		{name: "stream_ordinary_fault", code: "internal_error", stream: true, wantCode: "upstream_chat_failed", message: rejectedMessage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := map[string]any{
+				"billing":         map[string]any{"settled_amount_credits": 99},
+				"lane":            map[string]any{"provider": "private-supplier"},
+				"routing_receipt": map[string]any{"selected_lane_id": "private-lane"},
+				"provider":        "private-supplier",
+				"upstream_model":  "private-model",
+				"omf_billing":     map[string]any{"actual_cost_credits": 9},
+				"usage": map[string]any{
+					"cost_rmb": 9, "cost_currency": "CNY", "balance_rmb": 99,
+					"cost": 9, "cost_micro_usd": 900, "actual_cost_micro_usd": 900,
+				},
+			}
+			publicError := map[string]any{"type": "upstream_error", "code": test.wantCode, "message": "translated: " + test.message}
+			if test.runtime {
+				value["object"], value["status"], value["error_code"] = "model_runtime.invoke", "failed", test.code
+				value["error"] = "private supplier response: insufficient_funds HTTP 402"
+			} else {
+				upstream := map[string]any{
+					"code": test.code, "message": "private supplier response: insufficient_funds HTTP 402",
+					"type": "private_error", "error_class": "private_class", "cost_rmb": 9,
+				}
+				publicError["error_class"] = "upstream_error"
+				for flag, value := range test.flags {
+					upstream[flag], publicError[flag] = value, value
+				}
+				value["error"] = upstream
+			}
+			raw, err := common.Marshal(value)
+			require.NoError(t, err)
+			var translated []string
+			translate := func(message string) string {
+				translated = append(translated, message)
+				return "translated: " + message
+			}
+			var clean []byte
+			if test.stream {
+				var skip bool
+				clean, skip, err = PublicChatStreamResponse(raw, translate)
+				require.NoError(t, err)
+				assert.False(t, skip, "a public error must not be discarded with finance-only events")
+			} else {
+				var status int
+				clean, status, err = PublicChatResponse(raw, translate)
+				require.NoError(t, err)
+				assert.Equal(t, test.wantStatus, status)
+			}
+			assert.Equal(t, []string{test.message}, translated)
+			var public map[string]any
+			require.NoError(t, common.Unmarshal(clean, &public))
+			assert.Equal(t, map[string]any{"error": publicError}, public, "only the public error and original boolean flags may remain")
+		})
+	}
+}
+
+func TestChatSuccessfulStreamKeepsContentToolsAndUsage(t *testing.T) {
+	raw := `{"id":"chat1","object":"chat.completion.chunk","choices":[{"delta":{"content":"insufficient_funds","tool_calls":[{"index":0,"id":"call1","type":"function","function":{"name":"echo","arguments":"{\"note\":\"insufficient_funds\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":11,"completion_tokens":23,"completion_tokens_details":{"reasoning_tokens":17}}}`
+	var translated []string
+	clean, skip, err := PublicChatStreamResponse([]byte(raw), func(message string) string {
+		translated = append(translated, message)
+		return "translated: " + message
+	})
+	require.NoError(t, err)
+	assert.False(t, skip)
+	assert.Empty(t, translated)
+	assert.JSONEq(t, raw, string(clean))
+}
+
 func TestChatStreamFinanceTailsCannotResetPublicUsage(t *testing.T) {
 	for _, raw := range []string{
 		`{"object":"chat.completion.chunk","choices":[],"usage":{"cost_rmb":9,"balance_rmb":99}}`,

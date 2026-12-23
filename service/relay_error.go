@@ -72,6 +72,9 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if GetChannelConstraints(c).SuppressesRetry() {
 		return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
 	}
+	if err.GetOriginalStatusCode() == http.StatusPaymentRequired || err.StatusCode == http.StatusPaymentRequired || err.GetErrorCode() == "upstream_balance_unavailable" {
+		return PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}
+	}
 	if types.IsChannelError(err) {
 		return PolicyDecision{Action: "retry", Reason: "channel_error", Source: "system"}
 	}
@@ -133,11 +136,13 @@ func IsUpstreamSideFailure(c *gin.Context, err *types.NewAPIError) bool {
 	if err == nil {
 		return false
 	}
+	if err.GetOriginalStatusCode() == http.StatusPaymentRequired || err.StatusCode == http.StatusPaymentRequired || err.GetErrorCode() == "upstream_balance_unavailable" {
+		return false
+	}
 	if err.GetErrorCode() == types.ErrorCodeGetChannelFailed {
 		return true
 	}
-	// A failure the relay refuses to retry is the client's or the deployment's,
-	// not the upstream's: another model would answer the same way.
+	// Local request failures do not advance the model fallback chain.
 	if types.IsSkipRetryError(err) {
 		return false
 	}

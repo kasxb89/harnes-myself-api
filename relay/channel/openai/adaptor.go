@@ -779,6 +779,50 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 		if err != nil || response == nil {
 			return response, err
 		}
+		if response.StatusCode == http.StatusPaymentRequired {
+			publicErr := types.WithOpenAIError(types.OpenAIError{
+				Type: "upstream_error", Code: "upstream_chat_failed", Message: i18n.T(c, "The upstream provider rejected the model request"),
+			}, http.StatusPaymentRequired)
+			if response.Body != nil {
+				body, readErr := io.ReadAll(response.Body)
+				response.Body.Close()
+				if readErr == nil {
+					clean, status, cleanErr := ycapi.PublicChatResponse(body, func(message string) string { return i18n.T(c, message) })
+					if cleanErr == nil {
+						// Legacy fallback shapes and runtime result errors can still contain supplier text.
+						var public struct {
+							Error struct {
+								Code    string `json:"code"`
+								Message string `json:"message"`
+							} `json:"error"`
+						}
+						decodeErr := common.Unmarshal(clean, &public)
+						message := ""
+						switch public.Error.Code {
+						case "upstream_chat_failed":
+							message = "The upstream provider rejected the model request"
+						case "upstream_balance_unavailable":
+							message = "The upstream provider account has insufficient funds"
+						case "model_route_unavailable":
+							message = "The selected upstream route is temporarily unavailable"
+						case "model_not_multimodal", "chat_media_unsupported":
+							message = "The selected upstream model route does not accept image input"
+						}
+						if message != "" {
+							message = i18n.T(c, message)
+						}
+						if decodeErr == nil && message != "" && public.Error.Message == message {
+							publicErr = types.WithOpenAIError(types.OpenAIError{Type: "upstream_error", Code: public.Error.Code, Message: message}, http.StatusPaymentRequired)
+							if status != 0 {
+								publicErr.RemapStatusCode(status)
+							}
+						}
+					}
+				}
+			}
+			service.ResetStatusCode(publicErr, c.GetString("status_code_mapping"))
+			return nil, publicErr
+		}
 		if response.Body == nil {
 			return nil, errors.New("upstream chat response body is missing")
 		}

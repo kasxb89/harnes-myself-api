@@ -16,6 +16,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
@@ -153,6 +154,42 @@ func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 				GetChannelConstraints(c).AddPin(*test.pin)
 			}
 			assert.Equal(t, test.wantRetry, ShouldRetryRelayError(c, err, 1))
+		})
+	}
+}
+
+func TestPaymentRefusalStopsRelayRetryAndModelFallback(t *testing.T) {
+	previous := operation_setting.AutomaticRetryStatusCodeRanges
+	t.Cleanup(func() { operation_setting.AutomaticRetryStatusCodeRanges = previous })
+	require.NoError(t, operation_setting.AutomaticRetryStatusCodesFromString("400-599"))
+	for _, scenario := range []struct {
+		name      string
+		code      types.ErrorCode
+		status    int
+		mapping   string
+		wantRetry bool
+	}{
+		{name: "unclassified upstream payment refusal", code: "upstream_chat_failed", status: http.StatusPaymentRequired},
+		{name: "translated runtime balance refusal", code: "upstream_balance_unavailable", status: http.StatusServiceUnavailable},
+		{name: "payment status on a channel error", code: types.ErrorCodeChannelNoAvailableKey, status: http.StatusPaymentRequired},
+		{name: "payment status mapped to unavailable", code: "upstream_chat_failed", status: http.StatusPaymentRequired, mapping: `{"402":503}`},
+		{name: "channel payment status mapped to unavailable", code: types.ErrorCodeChannelNoAvailableKey, status: http.StatusPaymentRequired, mapping: `{"402":503}`},
+		{name: "selection payment status mapped to unavailable", code: types.ErrorCodeGetChannelFailed, status: http.StatusPaymentRequired, mapping: `{"402":503}`},
+		{name: "ordinary unavailable upstream", code: "upstream_chat_failed", status: http.StatusServiceUnavailable, wantRetry: true},
+		{name: "nonpayment channel timeout keeps its existing policy", code: types.ErrorCodeChannelNoAvailableKey, status: http.StatusGatewayTimeout, wantRetry: true},
+		{name: "nonpayment channel proxy timeout keeps its existing policy", code: types.ErrorCodeChannelNoAvailableKey, status: 524, wantRetry: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			failure := types.NewErrorWithStatusCode(errors.New("supplier refused the request"), scenario.code, scenario.status)
+			if scenario.mapping != "" {
+				ResetStatusCode(failure, scenario.mapping)
+				assert.Equal(t, http.StatusServiceUnavailable, failure.StatusCode, "presentation mapping stays supported")
+				assert.Equal(t, http.StatusPaymentRequired, failure.GetOriginalStatusCode())
+			}
+			assert.Equal(t, scenario.wantRetry, ShouldRetryRelayError(c, failure, 2))
+			assert.Equal(t, scenario.wantRetry, DecideModelFallback(c, failure, 1, 2), "a payment error must not send the same work to another model")
 		})
 	}
 }
