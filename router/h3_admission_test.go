@@ -1,8 +1,12 @@
 package router
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -50,7 +55,13 @@ func (r h3FixtureTransport) RoundTrip(request *http.Request) (*http.Response, er
 	copyURL.Scheme, copyURL.Host = r.base.Scheme, r.base.Host
 	local.URL = &copyURL
 	local.Host = r.base.Host
-	return r.next.RoundTrip(local)
+	response, err := r.next.RoundTrip(local)
+	if response != nil {
+		// Preserve the exact logical request in the test-only redirect transport.
+		// The real admission code still validates the production HTTPS origin.
+		response.Request = request
+	}
+	return response, err
 }
 
 type h3RouterFixture struct {
@@ -190,6 +201,25 @@ func newH3RouterFixture(t *testing.T, accountCount int) *h3RouterFixture {
 				return
 			}
 			fixture.bodies = append(fixture.bodies, body)
+			if strings.HasPrefix(fixture.postMode, "material-") {
+				status := http.StatusBadRequest
+				rejection := fmt.Sprintf(`{"type":"error","error":{"type":"bad_request_error","message":"media aspect ratio must be between 0.4 and 2.5 (2013)","http_code":"400"},"request_id":"synthetic-h3-provider-%d"}`, fixture.posts)
+				switch fixture.postMode {
+				case "material-503":
+					status = http.StatusServiceUnavailable
+				case "material-400-receipt":
+					rejection = strings.TrimSuffix(rejection, "}") + `,"task_id":"accepted-provider-task"}`
+				case "material-400-duplicate":
+					rejection = strings.TrimSuffix(rejection, "}") + `,"request_id":"duplicate-provider-request"}`
+				case "material-400-mismatch":
+					rejection = strings.ReplaceAll(rejection, `"http_code":"400"`, `"http_code":"401"`)
+				case "material-400-unrelated":
+					rejection = strings.ReplaceAll(rejection, "media aspect ratio must be between 0.4 and 2.5 (2013)", "provider returned an unrecognized error")
+				}
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, rejection)
+				return
+			}
 			if strings.HasPrefix(fixture.postMode, "auth-") {
 				status := http.StatusUnauthorized
 				if strings.Contains(fixture.postMode, "403") {
@@ -273,6 +303,9 @@ func newH3RouterFixture(t *testing.T, accountCount int) *h3RouterFixture {
 	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor { return relay.GetTaskAdaptor(platform) }
 	t.Cleanup(func() { service.GetTaskAdaptorFunc = previousAdaptor })
 	fixture.engine = gin.New()
+	// Match main's normal correlation middleware rather than fabricating a
+	// request ID inside the admission code or weakening its original-POST proof.
+	fixture.engine.Use(middleware.RequestId())
 	// Use the complete production registration, including plugin NoRoute.
 	t.Setenv("FRONTEND_BASE_URL", "http://frontend.invalid")
 	require.NotPanics(t, func() { SetRouter(fixture.engine, WebAssets{}) })
@@ -1173,6 +1206,240 @@ func TestH3AdmissionDefinitiveAuthRejectionFailsOnceAndRefunds(t *testing.T) {
 	}
 }
 
+func TestH3AdmissionMaterialRejectionRefundsOriginalAndRecoversOnce(t *testing.T) {
+	for _, path := range []string{"/v1/video/generations", "/v1/tasks/hailuo", "/v1/videos", "/v1/responses"} {
+		t.Run(path, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = "material-400"
+			beforeWallet, beforeToken := f.balance(t)
+			w := f.request(t, http.MethodPost, path, `{"model":"MiniMax-H3","prompt":"free original material refusal","input":"free original material refusal","seconds":5}`, "h3routeradmin")
+			if w.Code != http.StatusBadRequest {
+				persisted := f.task(t, w.Header().Get("X-New-Api-Task-Id"))
+				t.Logf("material refusal binding: status=%s model=%s route=%s key_present=%t plugin=%+v", persisted.Status, persisted.Properties.UpstreamModelName, persisted.PrivateData.RouteDigest, persisted.PrivateData.Key != "", persisted.PrivateData.Execution)
+				if persisted.PrivateData.Execution != nil {
+					t.Logf("material refusal plugin: %+v", persisted.PrivateData.Execution.TaskPlugin)
+				}
+			}
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			id := w.Header().Get("X-New-Api-Task-Id")
+			require.NotEmpty(t, id)
+			var body map[string]any
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, service.MediaRejectedCode, body["code"])
+			assert.Equal(t, model.H3MaterialRejectedCode, body["failure_code"])
+			assert.Equal(t, false, body["retryable"])
+			assert.Equal(t, false, body["resubmittable"])
+			require.NotContains(t, body, "submission_receipt")
+			require.NotContains(t, body, "provider_terminal_confirmed")
+			receipt, ok := body["media_submission_receipt"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, float64(1), receipt["schema_version"])
+			assert.Equal(t, id, receipt["task_id"])
+			assert.Equal(t, service.MediaRejectedCode, receipt["submission_code"])
+			assert.Equal(t, "not_submitted", receipt["submission_state"])
+			assert.Equal(t, "refunded", receipt["billing_state"])
+			assert.Equal(t, true, receipt["upstream_submitted"])
+			assert.Equal(t, true, receipt["provider_response_received"])
+			assert.Equal(t, "upstream_create_rejected", receipt["rejection_reason"])
+			assert.Equal(t, true, receipt["refund_confirmed"])
+			assert.Equal(t, false, receipt["resubmittable"])
+			assert.NotContains(t, w.Body.String(), "synthetic-h3-provider-1")
+			assert.NotContains(t, w.Body.String(), "h3_create_rejection")
+			if path == "/v1/video/generations" {
+				captureH3ReceiptFixture(t, "post_h3_material_rejected_refunded", w)
+			}
+			task := f.task(t, id)
+			assert.EqualValues(t, model.TaskStatusFailure, task.Status)
+			assert.Zero(t, task.Quota)
+			assert.Empty(t, task.PrivateData.UpstreamTaskID)
+			require.NotNil(t, task.PrivateData.H3CreateRejection)
+			assert.Equal(t, "synthetic-h3-provider-1", task.PrivateData.H3CreateRejection.ProviderRequestID)
+			assert.Equal(t, model.H3MaterialRejectedMessage, task.FailReason)
+			assert.Zero(t, f.occupied(t))
+			wallet, token := f.balance(t)
+			assert.Equal(t, beforeWallet, wallet)
+			assert.Equal(t, beforeToken, token)
+			var funding model.WalletFundingRequest
+			require.NoError(t, f.db.Where("user_id = ? AND request_id = ?", task.UserId, task.PrivateData.FundingRequestId).First(&funding).Error)
+			assert.Zero(t, funding.Quota)
+			var refundEvents int64
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ? AND delta_quota < 0", funding.ID).Count(&refundEvents).Error)
+			assert.EqualValues(t, 1, refundEvents)
+			for pass := range 2 {
+				for _, prefix := range []string{"/v1/tasks/", "/v1/video/generations/", "/v1/videos/"} {
+					get := f.request(t, http.MethodGet, prefix+id, "", "h3routeradmin")
+					require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+					assert.Contains(t, get.Body.String(), `"media_submission_receipt"`)
+					assert.Contains(t, get.Body.String(), `"submission_code":"media_submission_rejected"`)
+					assert.NotContains(t, get.Body.String(), `"submission_receipt":`)
+					assert.NotContains(t, get.Body.String(), `"provider_terminal_confirmed":`)
+					assert.NotContains(t, get.Body.String(), "synthetic-h3-provider-1")
+					if pass == 0 && path == "/v1/video/generations" && prefix == "/v1/tasks/" {
+						captureH3ReceiptFixture(t, "get_h3_material_rejected_refunded", get)
+						// The private proof must remain immutable across replayed reads.
+						assert.Equal(t, task.PrivateData.H3CreateRejection.BodySHA256, f.task(t, id).PrivateData.H3CreateRejection.BodySHA256)
+					}
+				}
+				service.RunTaskPollingOnce(context.Background(), nil)
+			}
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+			walletAfter, tokenAfter := f.balance(t)
+			assert.Equal(t, wallet, walletAfter)
+			assert.Equal(t, token, tokenAfter)
+			var refundEventsAfter int64
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ? AND delta_quota < 0", funding.ID).Count(&refundEventsAfter).Error)
+			assert.Equal(t, refundEvents, refundEventsAfter)
+		})
+	}
+}
+
+func TestH3AdmissionMaterialAspectPrecheckPreventsFundingAndPreservesReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		valid         bool
+	}{
+		{"too-wide", 300, 100, false},
+		{"too-narrow", 39, 100, false},
+		{"maximum-boundary", 250, 100, true},
+		{"minimum-boundary", 40, 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			beforeWallet, beforeToken := f.balance(t)
+			var pixels bytes.Buffer
+			require.NoError(t, png.Encode(&pixels, image.NewNRGBA(image.Rect(0, 0, tc.width, tc.height))))
+			originalReference := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pixels.Bytes())
+			body, err := common.Marshal(map[string]any{
+				"model": "MiniMax-H3", "prompt": "free material precheck preserves original choices", "seconds": 4,
+				"metadata": map[string]any{"reference_image": []any{originalReference}},
+			})
+			require.NoError(t, err)
+			w := f.request(t, http.MethodPost, "/v1/video/generations", string(body), "h3routeradmin")
+			if !tc.valid {
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				assert.Contains(t, w.Body.String(), "h3_material_aspect_ratio_invalid")
+				assert.NotContains(t, w.Body.String(), originalReference)
+				posts, gets := f.counts()
+				assert.Zero(t, posts)
+				assert.Zero(t, gets)
+				wallet, token := f.balance(t)
+				assert.Equal(t, beforeWallet, wallet)
+				assert.Equal(t, beforeToken, token)
+				assert.Zero(t, f.occupied(t))
+				var reservations, events int64
+				require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&reservations).Error)
+				require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("user_id = ?", 791).Count(&events).Error)
+				assert.Zero(t, reservations)
+				assert.Zero(t, events)
+				id := w.Header().Get("X-New-Api-Task-Id")
+				require.NotEmpty(t, id)
+				task := f.task(t, id)
+				assert.EqualValues(t, model.TaskStatusFailure, task.Status)
+				assert.Zero(t, task.Quota)
+				var admission model.H3Admission
+				require.NoError(t, f.db.Where("id = ?", id).First(&admission).Error)
+				assert.Equal(t, model.H3Released, admission.State)
+				assert.Zero(t, admission.SendingAt)
+				assert.Equal(t, "not_charged", admission.BillingState)
+				return
+			}
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			require.Len(t, f.bodies, 1)
+			assert.Equal(t, float64(4), f.bodies[0]["duration"])
+			content, ok := f.bodies[0]["content"].([]any)
+			require.True(t, ok)
+			require.Len(t, content, 2)
+			picture, ok := content[1].(map[string]any)
+			require.True(t, ok)
+			url, ok := picture["image_url"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, originalReference, url["url"], "valid original media must not be cropped, replaced or re-encoded")
+		})
+	}
+}
+
+func TestH3AdmissionUnprovenMaterialRefusalRemainsUnknown(t *testing.T) {
+	for _, mode := range []string{"material-400-receipt", "material-400-duplicate", "material-400-mismatch", "material-400-unrelated", "material-503"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = mode
+			beforeWallet, beforeToken := f.balance(t)
+			w := f.request(t, http.MethodPost, "/v1/video/generations", `{"model":"MiniMax-H3","prompt":"free uncertain original material response","seconds":5}`, "h3routeradmin")
+			id := w.Header().Get("X-New-Api-Task-Id")
+			assertH3UnknownEnvelope(t, w, id)
+			task := f.task(t, id)
+			assert.EqualValues(t, model.TaskStatusUnknown, task.Status)
+			assert.Greater(t, task.Quota, 0)
+			assert.Nil(t, task.PrivateData.H3CreateRejection)
+			wallet, token := f.balance(t)
+			assert.Less(t, wallet, beforeWallet)
+			assert.Less(t, token, beforeToken)
+			for range 2 {
+				service.RunTaskPollingOnce(context.Background(), nil)
+			}
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+			walletAfter, tokenAfter := f.balance(t)
+			assert.Equal(t, wallet, walletAfter)
+			assert.Equal(t, token, tokenAfter)
+		})
+	}
+}
+
+func TestH3AdmissionMaterialRefusalRefundUncertaintyKeepsOriginal(t *testing.T) {
+	for _, failure := range []string{"wallet_refund", "refund_confirmation"} {
+		t.Run(failure, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = "material-400"
+			injected := false
+			callback := "h3:uncertain-material-refund-" + failure
+			require.NoError(t, f.db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+				posts, _ := f.counts()
+				if posts == 0 {
+					return
+				}
+				values, ok := tx.Statement.Dest.(map[string]any)
+				if !ok {
+					return
+				}
+				_, hasQuota := values["quota"]
+				if failure == "wallet_refund" && tx.Statement.Table == "users" && hasQuota ||
+					failure == "refund_confirmation" && tx.Statement.Table == "h3_admissions" && values["billing_state"] == "refunded" {
+					injected = true
+					tx.AddError(fmt.Errorf("synthetic original refund confirmation unavailable"))
+				}
+			}))
+			t.Cleanup(func() { _ = f.db.Callback().Update().Remove(callback) })
+			w := f.request(t, http.MethodPost, "/v1/video/generations", `{"model":"MiniMax-H3","prompt":"free original refund uncertainty","seconds":5}`, "h3routeradmin")
+			require.True(t, injected)
+			id := w.Header().Get("X-New-Api-Task-Id")
+			assertH3UnknownEnvelope(t, w, id)
+			task := f.task(t, id)
+			assert.EqualValues(t, model.TaskStatusUnknown, task.Status)
+			assert.Greater(t, task.Quota, 0)
+			require.NotNil(t, task.PrivateData.H3CreateRejection)
+			get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routeradmin")
+			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+			assert.NotContains(t, get.Body.String(), `"refund_confirmed":true`)
+			for range 2 {
+				service.RunTaskPollingOnce(context.Background(), nil)
+			}
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+		})
+	}
+}
+
 func TestH3AdmissionContradictoryAuthResponseRemainsUnknown(t *testing.T) {
 	for _, path := range []string{"/v1/video/generations", "/v1/tasks/hailuo", "/v1/videos"} {
 		for _, mode := range []string{"auth-401-mismatch", "auth-401-receipt", "auth-403-receipt"} {
@@ -1429,9 +1696,9 @@ func TestH3AdmissionPreSendBuildFailurePreservesRefundTruth(t *testing.T) {
 				}))
 				t.Cleanup(func() { _ = f.db.Callback().Update().Remove(callback) })
 			}
-			// The builtin accepts a structured file reference in validation;
-			// the real inline body builder then detects its missing request file.
-			body := `{"model":"MiniMax-H3","prompt":"free actual inline build failure","seconds":5,"input_reference":{"__fileRef":"request_file:input_reference","encoding":"dataUrl","mimeType":"image/png","maxBytes":1024}}`
+			// Audio has no aspect ratio to precheck. Keep the genuine post-reserve
+			// inline encoder failure without bypassing the earlier image guard.
+			body := `{"model":"MiniMax-H3","prompt":"free actual inline build failure","seconds":5,"metadata":{"reference_audio":[{"__fileRef":"request_file:reference_audio","encoding":"dataUrl","mimeType":"audio/mpeg","maxBytes":1024}]}}`
 			w := f.request(t, http.MethodPost, "/v1/videos", body, "h3routeradmin")
 			require.True(t, debitObserved, "actual wallet pre-consumption must happen before the inline build failure")
 			id := w.Header().Get("X-New-Api-Task-Id")
@@ -1528,7 +1795,9 @@ func TestH3AdmissionZeroPriceSubscriptionRefundIsConfirmedBeforeReceipt(t *testi
 				}))
 				t.Cleanup(func() { _ = f.db.Callback().Update().Remove(callback) })
 			}
-			body := `{"model":"MiniMax-H3","input":"free subscription minimum refund","prompt":"free subscription minimum refund","background":true,"seconds":5,"input_reference":{"__fileRef":"request_file:input_reference","encoding":"dataUrl","mimeType":"image/png","maxBytes":1024}}`
+			// The missing audio upload still fails the real inline encoder after
+			// subscription admission; an invalid image would now stop before it.
+			body := `{"model":"MiniMax-H3","input":"free subscription minimum refund","prompt":"free subscription minimum refund","background":true,"seconds":5,"metadata":{"reference_audio":[{"__fileRef":"request_file:reference_audio","encoding":"dataUrl","mimeType":"audio/mpeg","maxBytes":1024}]}}`
 			w := f.request(t, http.MethodPost, "/v1/responses", body, "h3routeradmin")
 			id := w.Header().Get("X-New-Api-Task-Id")
 			require.NotEmpty(t, id, w.Body.String())

@@ -818,8 +818,8 @@ func executeTaskSubmissionWith(
 				}
 				h3.SlotReleased = true
 				h3.Task.Status = model.TaskStatusFailure
-				h3.Task.FailReason = "Upstream authentication rejected the video submission"
-				service.RecordTaskFailure(h3.Task, "task_submit", service.H3AuthRejectedCode, http.StatusBadGateway, "", service.TaskFailureDiagnostics{UpstreamHTTPStatus: h3.RejectedHTTPStatus})
+				h3.Task.FailReason = h3.RejectedMessage
+				service.RecordH3AttemptFailure(c, relayInfo, h3.Task.ChannelId, service.H3SubmitRejectionError(c))
 				if relayInfo.Billing != nil {
 					relayInfo.Billing.Refund(c)
 				}
@@ -1067,6 +1067,8 @@ func executeTaskSubmissionWith(
 			return mediaUnknownOutcome(c, relayInfo), nil
 		}
 		if h3 := service.H3SubmissionFromContext(c); h3 != nil && h3.MayHaveSent && !h3.Rejected && (taskErr != nil || result == nil) {
+			diagnosticErr := service.RecordH3AttemptFailure(c, relayInfo, channel.Id, taskErr)
+			diagnostics.attemptFailed(retryParam.GetRetry()+1, channel, diagnosticErr, false)
 			service.PreserveH3Unknown(h3)
 			return h3UnknownOutcome(c, relayInfo), nil
 		}
@@ -1392,8 +1394,7 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 		return
 	}
 	if h3 := service.H3SubmissionFromContext(c); h3 != nil && h3.Unknown {
-		c.Header("X-New-Api-Task-Id", h3.Task.TaskID)
-		c.JSON(http.StatusAccepted, gin.H{"id": h3.Task.TaskID, "task_id": h3.Task.TaskID, "object": "video", "model": outcome.RelayInfo.OriginModelName, "status": "unknown", "submission_state": "unknown", "resubmittable": false, "retryable": false, "recovery": gin.H{"method": "GET", "path": "/v1/tasks/" + h3.Task.TaskID}, "error": gin.H{"code": service.H3UnknownCode, "message": "Submission status is unknown; query this task and do not submit it again"}})
+		presentH3Unknown(c, h3)
 		return
 	}
 	otherRatios := outcome.RelayInfo.PriceData.OtherRatios()
@@ -1470,6 +1471,9 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 	if respondH3NotSubmittedError(c, taskErr, false) {
 		return
 	}
+	if respondH3CreateRejectionError(c, taskErr, false) {
+		return
+	}
 	if taskErr.StatusCode == http.StatusTooManyRequests && taskErr.Code == service.H3CapacityCode {
 		c.Header("X-New-Api-Task-Id", "")
 		c.JSON(http.StatusTooManyRequests, gin.H{"code": taskErr.Code, "message": taskErr.Message, "data": nil, "submission_state": "not_submitted", "retryable": false, "resubmittable": true})
@@ -1496,6 +1500,15 @@ func presentMediaUnknown(c *gin.Context, submission *service.MediaSubmission) {
 		"error":    gin.H{"code": service.MediaUnknownCode, "message": "Submission status is unknown; query this task and do not submit it again"}})
 }
 
+func presentH3Unknown(c *gin.Context, submission *service.H3Submission) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-New-Api-Task-Id", submission.Task.TaskID)
+	c.JSON(http.StatusAccepted, gin.H{"id": submission.Task.TaskID, "task_id": submission.Task.TaskID,
+		"object": "video", "model": submission.Task.Properties.OriginModelName, "status": "unknown", "submission_state": "unknown",
+		"resubmittable": false, "retryable": false, "recovery": gin.H{"method": "GET", "path": "/v1/tasks/" + submission.Task.TaskID},
+		"error": gin.H{"code": service.H3UnknownCode, "message": "Submission status is unknown; query this task and do not submit it again"}})
+}
+
 func respondMediaNotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, protocol bool) bool {
 	media := service.MediaSubmissionFromContext(c)
 	if media == nil || media.Unknown || media.NotSubmittedReceipt == nil || taskErr == nil {
@@ -1513,6 +1526,30 @@ func respondMediaNotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, p
 		body["error"] = gin.H{"code": taskErr.Code, "type": "new_api_error", "message": taskErr.Message}
 	}
 	c.JSON(taskErr.StatusCode, body)
+	return true
+}
+
+func respondH3CreateRejectionError(c *gin.Context, taskErr *taskdto.TaskError, protocol bool) bool {
+	h3 := service.H3SubmissionFromContext(c)
+	if h3 == nil || taskErr == nil || taskErr.Code != model.H3MaterialRejectedCode || !h3.Rejected || !h3.SlotReleased || !h3.RefundConfirmed {
+		return false
+	}
+	receipt, err := service.H3CreateRejectionReceipt(c.Request.Context(), h3.Task)
+	if err != nil || receipt == nil {
+		service.PreserveH3Unknown(h3)
+		presentH3Unknown(c, h3)
+		return true
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-New-Api-Task-Id", h3.Task.TaskID)
+	body := gin.H{"code": service.MediaRejectedCode, "failure_code": model.H3MaterialRejectedCode,
+		"message": model.H3MaterialRejectedMessage, "model": h3.Task.Properties.OriginModelName, "media_kind": model.MediaVideo,
+		"id": h3.Task.TaskID, "task_id": h3.Task.TaskID, "submission_state": "not_submitted", "refund_confirmed": true,
+		"retryable": false, "resubmittable": false, "media_submission_receipt": receipt}
+	if protocol {
+		body["error"] = gin.H{"code": service.MediaRejectedCode, "type": "invalid_request_error", "message": model.H3MaterialRejectedMessage}
+	}
+	c.JSON(http.StatusBadRequest, body)
 	return true
 }
 

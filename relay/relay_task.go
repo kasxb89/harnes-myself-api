@@ -610,10 +610,8 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (_ *TaskSubmit
 			reader = io.LimitReader(resp.Body, (1<<20)+1)
 		}
 		responseBody, readErr := io.ReadAll(reader)
-		if readErr == nil && service.ClassifyH3SubmitAuthRejection(c, resp.StatusCode, responseBody) {
-			rejected := service.TaskErrorWrapperLocal(errors.New("Upstream authentication rejected the video submission"), service.H3AuthRejectedCode, http.StatusBadGateway)
-			rejected.NoRetry = true
-			return nil, rejected
+		if readErr == nil && (service.ClassifyH3SubmitMaterialRejection(c, info, resp, responseBody) || service.ClassifyH3SubmitAuthRejection(c, resp.StatusCode, responseBody)) {
+			return nil, service.H3SubmitRejectionError(c)
 		}
 		if readErr == nil && service.ClassifyMediaCreateRejection(c, info, resp, responseBody) {
 			return nil, service.MediaSubmissionFromContext(c).CreateRejectionError()

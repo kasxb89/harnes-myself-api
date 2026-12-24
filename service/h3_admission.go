@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
@@ -39,7 +43,7 @@ type H3SubmissionReceipt struct {
 // H3NotSubmittedReceipt is a read-only projection of the durable send and
 // billing ledgers. It never releases capacity, changes status, or refunds.
 func H3NotSubmittedReceipt(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, error) {
-	receipt, _, err := h3FailureReceipt(ctx, task)
+	receipt, _, _, err := h3FailureReceipt(ctx, task)
 	return receipt, err
 }
 
@@ -48,11 +52,11 @@ func H3NotSubmittedReceipt(ctx context.Context, task *model.Task) (*H3Submission
 // ProviderTerminalConfirmed is evidence of the original supplier task ending,
 // not evidence of a complete refund and not an instruction to retry.
 func ProjectH3TaskSubmission(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, bool, error) {
-	receipt, providerTerminal, err := h3FailureReceipt(ctx, task)
+	receipt, providerTerminal, rejected, err := h3FailureReceipt(ctx, task)
 	if err != nil {
 		return nil, false, err
 	}
-	if model.IsH3Task(task) && (task.Status == model.TaskStatusFailure || task.Status == model.TaskStatusUnknown) && receipt == nil && !providerTerminal {
+	if model.IsH3Task(task) && (task.Status == model.TaskStatusFailure || task.Status == model.TaskStatusUnknown) && receipt == nil && !providerTerminal && !rejected {
 		task.Status = model.TaskStatusUnknown
 		task.Progress = "0%"
 		task.FinishTime = 0
@@ -63,20 +67,44 @@ func ProjectH3TaskSubmission(ctx context.Context, task *model.Task) (*H3Submissi
 	return receipt, providerTerminal, nil
 }
 
-func h3FailureReceipt(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, bool, error) {
+func h3FailureReceipt(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, bool, bool, error) {
 	billingState, providerTerminal, err := model.H3ConfirmedFailureState(ctx, task)
 	if err != nil || billingState == "" {
-		return nil, providerTerminal, err
+		return nil, providerTerminal, false, err
+	}
+	if billingState == "rejected_refunded" {
+		return nil, false, true, nil
 	}
 	receipt := &H3SubmissionReceipt{ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: H3NotSentCode, SubmissionState: "not_submitted", BillingState: billingState, Resubmittable: true, RefundConfirmed: billingState == "refunded"}
 	receipt.Recovery.Method = http.MethodGet
 	receipt.Recovery.Path = "/v1/tasks/" + task.TaskID
-	return receipt, false, nil
+	return receipt, false, false, nil
+}
+
+// H3CreateRejectionReceipt uses the generic media rejection contract already
+// understood by released clients. It must never masquerade as a pre-send H3
+// failure or as a provider task reaching its terminal state.
+func H3CreateRejectionReceipt(ctx context.Context, task *model.Task) (*MediaSubmissionReceipt, error) {
+	billingState, _, err := model.H3ConfirmedFailureState(ctx, task)
+	if err != nil || billingState != "rejected_refunded" {
+		return nil, err
+	}
+	receipt := &MediaSubmissionReceipt{H3SubmissionReceipt: H3SubmissionReceipt{
+		ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: MediaRejectedCode,
+		SubmissionState: "not_submitted", BillingState: "refunded", UpstreamSubmitted: true,
+		RefundConfirmed: true, Retryable: false, Resubmittable: false,
+	}, SchemaVersion: 1, Model: task.Properties.OriginModelName, MediaKind: model.MediaVideo,
+		RejectionReason: "upstream_create_rejected", ProviderResponseReceived: true}
+	receipt.Recovery.Method = http.MethodGet
+	receipt.Recovery.Path = "/v1/tasks/" + task.TaskID
+	return receipt, nil
 }
 
 type H3Submission struct {
 	Rejected            bool
 	RejectedHTTPStatus  int
+	RejectedCode        string
+	RejectedMessage     string
 	SlotReleased        bool
 	RefundConfirmed     bool
 	Task                *model.Task
@@ -261,7 +289,105 @@ func ClassifyH3SubmitAuthRejection(c *gin.Context, status int, body []byte) bool
 	}
 	submission.Rejected = true
 	submission.RejectedHTTPStatus = status
+	submission.RejectedCode = H3AuthRejectedCode
+	submission.RejectedMessage = "Upstream authentication rejected the video submission"
 	return true
+}
+
+// ClassifyH3SubmitMaterialRejection binds a finite parameter refusal to the
+// original authenticated POST. A query, redirect, partial body or accepted-task
+// envelope cannot release the original reservation.
+func ClassifyH3SubmitMaterialRejection(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, body []byte) bool {
+	submission := H3SubmissionFromContext(c)
+	if submission == nil || submission.Task == nil || !submission.MayHaveSent || submission.Unknown || submission.Rejected ||
+		submission.SlotReleased || submission.BillingUncertain || info == nil || info.ChannelMeta == nil ||
+		resp == nil || resp.Request == nil || resp.Request.URL == nil || resp.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	providerID, accepted := model.H3MaterialRejectionBody(body)
+	if !accepted {
+		return false
+	}
+	task, req := submission.Task, resp.Request
+	if task.Status != model.TaskStatusUnknown || task.PrivateData.UpstreamTaskID != "" || task.PrivateData.ResultURL != "" ||
+		len(task.Data) != 0 || len(task.PrivateData.PluginState) != 0 || task.PrivateData.H3CreateRejection != nil ||
+		task.TaskID == "" || task.PrivateData.H3AdmissionID != task.TaskID || task.UserId != info.UserId || task.ChannelId != info.ChannelId ||
+		task.Properties.UpstreamModelName != info.UpstreamModelName || info.ApiKey == "" || info.ApiKey != task.PrivateData.Key ||
+		strings.Contains(string(body), info.ApiKey) || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
+		return false
+	}
+	if info.ChannelSetting.TLSInsecureSkipVerify || (info.ChannelType != constant.ChannelTypeMiniMax && info.ChannelType != constant.ChannelTypeTaskPlugin) ||
+		req.Method != http.MethodPost || req.Response != nil || req.URL.String() != "https://metaso.cn/api/minimax/v2/video_generation" ||
+		req.Host != "" && req.Host != req.URL.Host || strings.TrimSuffix(info.ChannelBaseUrl, "/") != "https://metaso.cn/api/minimax" ||
+		hasMediaReceiptHeader(resp.Header) || hasMediaReceiptHeader(resp.Trailer) {
+		return false
+	}
+	authorization := req.Header.Values("Authorization")
+	if len(authorization) != 1 || authorization[0] != "Bearer "+task.PrivateData.Key {
+		return false
+	}
+	contentType, _, contentErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if contentErr != nil || contentType != "application/json" || len(resp.Header.Values("Content-Type")) != 1 {
+		return false
+	}
+	value, _ := c.Get(jsplugin.ContextKeyPinnedPlugin)
+	pinned, _ := value.(jsplugin.PinnedPlugin)
+	execution, plugin := task.PrivateData.Execution, task.PrivateData.Execution.TaskPlugin
+	if pinned.Plugin == nil || pinned.Generation == nil || plugin.Key != "hailuo" || plugin.Generation == 0 ||
+		plugin.Generation != pinned.Generation.Number || plugin.Key != pinned.Plugin.Meta.Key || plugin.Version != pinned.Plugin.Meta.Version ||
+		plugin.APIVersion != pinned.Plugin.Meta.APIVersion || plugin.SourceHash != pinned.Plugin.SourceHash ||
+		execution.RequestID == "" || execution.RequestID != c.GetString(common.RequestIdKey) ||
+		task.PrivateData.RouteDigest == "" || task.PrivateData.RouteDigest != mediaSubmissionRouteDigest(c, info) {
+		return false
+	}
+	hash := sha256.Sum256(body)
+	task.PrivateData.H3CreateRejection = &model.H3CreateRejection{
+		SchemaVersion: 1, TaskID: task.TaskID, RequestID: execution.RequestID, RouteDigest: task.PrivateData.RouteDigest,
+		PluginVersion: plugin.Version, PluginSourceHash: plugin.SourceHash, PluginGeneration: plugin.Generation,
+		URL: req.URL.String(), Method: req.Method, HTTPStatus: resp.StatusCode, ProviderRequestID: providerID,
+		Body: string(body), BodySHA256: hex.EncodeToString(hash[:]),
+	}
+	submission.Rejected, submission.RejectedHTTPStatus = true, resp.StatusCode
+	submission.RejectedCode, submission.RejectedMessage = model.H3MaterialRejectedCode, model.H3MaterialRejectedMessage
+	c.Set(common.UpstreamRequestIdKey, providerID)
+	return true
+}
+
+func H3SubmitRejectionError(c *gin.Context) *dto.TaskError {
+	submission := H3SubmissionFromContext(c)
+	if submission == nil || !submission.Rejected {
+		return nil
+	}
+	status := http.StatusBadGateway
+	if submission.RejectedCode == model.H3MaterialRejectedCode {
+		status = http.StatusBadRequest
+	}
+	rejected := TaskErrorWrapperLocal(errors.New(submission.RejectedMessage), submission.RejectedCode, status)
+	rejected.NoRetry = true
+	return rejected
+}
+
+// RecordH3AttemptFailure keeps correlation and the host-owned failure category
+// even when a durable task remains UNKNOWN. Arbitrary provider bodies can echo
+// prompts, media URLs or credentials, so the log message is a fixed category.
+func RecordH3AttemptFailure(c *gin.Context, info *relaycommon.RelayInfo, channelID int, taskErr *dto.TaskError) *dto.TaskError {
+	if taskErr == nil {
+		taskErr = TaskErrorWrapperLocal(errors.New("Video submission returned no confirmed provider receipt"), "task_submit_missing_receipt", http.StatusBadGateway)
+	}
+	safe := *taskErr
+	message := "Video submission response could not be confirmed"
+	if safe.Code == "do_request_failed" {
+		message = "Video submission transport failed before a provider receipt was confirmed"
+	}
+	if h3 := H3SubmissionFromContext(c); h3 != nil && h3.Rejected {
+		message = h3.RejectedMessage
+	}
+	safe.Message, safe.Error, safe.Data = message, errors.New(message), nil
+	recording := c.Copy()
+	if h3 := H3SubmissionFromContext(c); h3 != nil && h3.Task != nil {
+		recording.Set("task_id", h3.Task.TaskID)
+	}
+	return RecordMediaAttemptFailure(recording, info, channelID, &safe)
 }
 
 func h3EnvelopeHasReceipt(value any, depth int, nodes *int) bool {

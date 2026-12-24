@@ -20,6 +20,13 @@ CURRENT = EVIDENCE / 'yc-error-release-20261223-737674df'
 
 
 class PureReleaseSourceTests(unittest.TestCase):
+    def test_reviewed_rewrite_accepts_only_the_two_exact_reviewed_forms(self):
+        self.assertEqual(factory.reviewed_rewrite('old', 'old', 'new'), 'new')
+        self.assertEqual(factory.reviewed_rewrite('new', 'old', 'new'), 'new')
+        for value in ('changed', 'old old', 'new new'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                factory.reviewed_rewrite(value, 'old', 'new')
+
     def test_simultaneous_role_rebinding_does_not_rebind_its_own_output(self):
         self.assertEqual(factory.substitute('old-parent current-app', {
             'old-parent': 'current-app', 'current-app': 'new-app'}), 'current-app new-app')
@@ -122,6 +129,64 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         for key in ('execution','approvals','operation_nonces','database_creations','network','production_changes'):
             self.assertEqual(report[key], 0)
         self.assertIn('productSource       = "'+self.closed['application_source']+'"', out['seeder/main.go'])
+
+    def test_opted_in_recovery_adds_fresh_actual_fifth_case_inside_same39_file_closure(self):
+        self.config.update(new_writer_incident_recovery=factory.INCIDENT_RECOVERY_CONTRACT,
+            incident_recovery_policy_sha256=factory.sha(Path(factory.incident_recovery.__file__).read_bytes()))
+        self.config['case_scopes']['queue-incident-new-writer']='harnes-qual-737674df-'+'6'*32
+        with patch('builtins.exec', side_effect=AssertionError('rendering executes no source')):
+            out, report = self.render()
+        self.assertEqual(len(out),39)
+        self.assertEqual(len(report['qualification_source_closure']),19)
+        plan=json.loads(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+        self.assertEqual([row['case'] for row in plan['cases']],list(factory.selected_cases(self.config)))
+        self.assertEqual(plan['cases'][-1]['api_port'],56136)
+        self.assertEqual(plan['cases'][-1]['bridge_port'],56139)
+        self.assertEqual(report['incident_recovery_policy_sha256'],self.config['incident_recovery_policy_sha256'])
+        text=out['operator-r01/cutover_driver.py']
+        self.assertIn("'actual_queue_incident_new_writer_qualification_required'",text)
+        self.assertIn("'only_unexpired_current_queue_incident_is_qualified'",text)
+        self.assertIn("'recover-resume-current-new'",text)
+        self.assertEqual(text.count("durable(self.j.path/'FAILED.json'"),1)
+        self.assertIn("postwarm_queue_incident_new_writer_qualified=True",out['case-runner-r09/case_chain.py'])
+        self.assertIn("if c=='queue-incident-new-writer'",out['templates-r09/verify_aggregate.py'])
+        fn=next(node for node in ast.parse(out['case-runner-r09/case_chain.py']).body
+                if isinstance(node,ast.FunctionDef) and node.name=='close_or_finish')
+        finishing=next(node for node in fn.body if isinstance(node,ast.If)
+                       and isinstance(node.test,ast.Name) and node.test.id=='finishing')
+        route=next(node for node in finishing.body if isinstance(node,ast.If))
+        for case in ('prestart-recovery','queue-incident-new-writer'):
+            with self.subTest(finish_original_result=case):
+                def no_close_result(*_):
+                    self.fail('self-closed recovery case must not read nonexistent CLOSE.stdout or resume again')
+                namespace=dict(case=case,cfg={'root':'/new-synthetic','driver_nonce':'same-original-nonce'},
+                    out=Path('/no-actual-directory'),private_json=no_close_result)
+                exec(compile(ast.Module(body=[route],type_ignores=[]),'<pure-finish-result-route>','exec'),namespace)
+                self.assertEqual(namespace['result'],'/new-synthetic/FAULT-RESULT-same-original-nonce.json')
+
+    def test_opted_in_policy_requires_exact_source_binding_and_new_distinct_scope(self):
+        self.config.update(new_writer_incident_recovery=factory.INCIDENT_RECOVERY_CONTRACT,
+            incident_recovery_policy_sha256='0'*64)
+        self.config['case_scopes']['queue-incident-new-writer']='harnes-qual-737674df-'+'6'*32
+        with self.assertRaisesRegex(ValueError,'explicit_current_incident_recovery_source_hash_required'):
+            self.render()
+
+    def test_current505_template_pin_checks39_original_hashes_without_loading_a_driver(self):
+        path=CURRENT/'stage2-whole-sources-r02'
+        if not (path/'SOURCE-GENERATION-RECEIPT.json').is_file():
+            self.skipTest('current reviewed template text unavailable')
+        config=dict(request_id='11111111-2222-4333-8444-555555555555',template_directory=str(path),template_receipt={
+            'path':str(path/'SOURCE-GENERATION-RECEIPT.json'),
+            'sha256':factory.CURRENT_TEMPLATE_RECEIPT_SHA})
+        with patch('builtins.exec',side_effect=AssertionError('text library not executed')):
+            files,receipt=factory.load_templates(config)
+            rendered=factory.incident_recovery.render_driver(files['operator-r01/cutover_driver.py'],
+                Path(factory.incident_recovery.__file__).read_text(),'d'*64)
+            wrapped=factory.incident_recovery.render_fault_wrapper(files['qualifier-r05/fault_wrapper.py'])
+        self.assertEqual(len(files),39)
+        self.assertEqual(receipt['app_source'],'50512fcc47bfd9ea54fc6fde632113e2b2c584b6')
+        self.assertIn('recover_verified_new_writer_incident',rendered)
+        self.assertIn('actual_queue_rejected',wrapped)
 
     def test_fresh_whole_phase_has_new_image_and_seeder_bindings(self):
         first, _ = self.render()

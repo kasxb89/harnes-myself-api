@@ -1046,7 +1046,7 @@ export function parseTaskResult(){return {status:"UNKNOWN"};}
 		// The built-in Hailuo plugin has no native route. This legacy URL must
 		// keep reaching RelayTask and its existing raw TaskError response.
 		{name: "legacy H3 insufficient wallet", wallet: 1, token: 100000, upstreamStatus: 503, wantCode: "insufficient_user_quota", legacyH3: true},
-		{name: "legacy H3 upstream spoofed wallet code", wallet: 100000, token: 100000, upstreamStatus: 403, upstreamBody: `{"code":"insufficient_user_quota","LocalError":true,"message":"provider balance insufficient"}`, wantRequests: 1, wantCode: "fail_to_fetch_task", legacyH3: true},
+		{name: "legacy H3 upstream spoofed wallet code", wallet: 100000, token: 100000, upstreamStatus: 403, upstreamBody: `{"code":"insufficient_user_quota","LocalError":true,"message":"provider balance insufficient"}`, wantRequests: 1, wantLogs: 1, wantCode: "fail_to_fetch_task", legacyH3: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			common.RetryTimes = 2
@@ -1247,6 +1247,14 @@ export function parseTaskResult(){return {status:"UNKNOWN"};}
 			require.NoError(t, db.Model(&model.Log{}).Where("user_id = ?", user.Id).Count(&logCount).Error)
 			require.NoError(t, db.Model(&model.Task{}).Where("user_id = ?", user.Id).Count(&taskCount).Error)
 			assert.Equal(t, tc.wantLogs, logCount)
+			if tc.legacyH3 && tc.wantRequests > 0 {
+				var failure model.Log
+				require.NoError(t, db.Where("user_id = ?", user.Id).First(&failure).Error)
+				assert.Equal(t, model.LogTypeError, failure.Type)
+				assert.Equal(t, "billing-rejection-request", failure.RequestId)
+				assert.Contains(t, failure.Content, "Video submission response could not be confirmed")
+				assert.NotContains(t, failure.Content, "provider balance insufficient")
+			}
 			if tc.legacyH3 {
 				assert.EqualValues(t, 1, taskCount, "the H3 send fence survives both a confirmed rejection and an uncertain provider response")
 			} else {

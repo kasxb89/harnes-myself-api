@@ -1268,6 +1268,9 @@ func respondPluginProtocolSubmissionError(c *gin.Context, taskErr *dto.TaskError
 	if respondMediaNotSubmittedError(c, taskErr, true) {
 		return
 	}
+	if respondH3CreateRejectionError(c, taskErr, true) {
+		return
+	}
 	if respondH3NotSubmittedError(c, taskErr, true) {
 		return
 	}

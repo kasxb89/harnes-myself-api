@@ -104,6 +104,7 @@ func GetTask(c *gin.Context) {
 	}
 	if mediaReceipt != nil {
 		response["media_submission_receipt"] = mediaReceipt
+		response["id"], response["media_kind"] = task.TaskID, mediaReceipt.MediaKind
 	}
 	if task.PrivateData.MediaAdmissionID != "" {
 		response["id"], response["media_kind"] = task.TaskID, task.PrivateData.MediaKind

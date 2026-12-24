@@ -16,10 +16,13 @@ import re
 import stat
 import uuid
 
+import bridge_incident_recovery as incident_recovery
 import runtime_storage_policy as policy
 
 
 TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d616a76b70e'
+CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff9898561f4b0e5561ad'
+INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
 OPS = ('cutover_driver.py', 'runtime_io.py', 'protection.py', 'auth_capture.py',
        'auth_session_evidence.py', 'prepare_cas.py', 'shutdown_tail.py',
@@ -73,6 +76,83 @@ def reference(row, expected=None):
 def once(text, before, after):
     need(text.count(before) == 1, 'pinned_fragment_changed:' + before[:90])
     return text.replace(before, after, 1)
+
+def reviewed_rewrite(text, before, after):
+    """The two pinned libraries differ only by this already-reviewed rewrite."""
+    if text.count(before) == 1:
+        return text.replace(before, after, 1)
+    need(text.count(before) == 0 and text.count(after) == 1, 'pinned_rewrite_fragment_changed')
+    return text
+
+def selected_cases(config):
+    contract = config.get('new_writer_incident_recovery')
+    need(contract in (None, INCIDENT_RECOVERY_CONTRACT), 'unknown_new_writer_recovery_contract')
+    return CASES + (('queue-incident-new-writer',) if contract is not None else ())
+
+
+def render_incident_qualification(out, cases, policy_hash):
+    """Only the opted-in new text closure receives the fifth actual case."""
+    for name in ('CASE-RUNNER-R09.py', 'run_native_case_r09.py'):
+        path = 'case-runner-r09/' + name
+        out[path] = assignments(out[path], {'CASES': cases})
+    path = 'case-runner-r09/case_chain.py'
+    text = out[path]
+    text = once(text, "len(plan['cases'])==4", "len(plan['cases'])==len(CASES)")
+    text = once(text, "len(set(runner.SCOPES.values()))==4", "len(set(runner.SCOPES.values()))==len(CASES)")
+    text = once(text, "        else:\n            need(audit['original_commit_transport_calls']==1", """        elif case=='queue-incident-new-writer':
+            recovery=proof.get('new_writer_recovery_result')
+            need(failed['error_code']=='bridge_incident_or_mode' and failed['old_restart_performed'] is False
+                and failed['candidate_may_write'] is True and failed['old_exited'] is True
+                and failed['resumed'] is False and failed['inflight'] is None
+                and obs['old']['state']['Running'] is False and obs['candidate']['state']['Running'] is True
+                and proof.get('new_writer_recovery_only') is True and type(recovery) is dict
+                and recovery['status']=='FAILED_RECOVERY_ONLY' and recovery['resumed'] is True
+                and recovery['resume_attempts']==1 and recovery['smooth_release_pass'] is False
+                and proof['incident_recovery_policy_sha256']==recovery['policy_sha256']==driver.INCIDENT_RECOVERY_POLICY_SHA256
+                and recovery['original_failed_sha256']==proof['original_driver_FAILED_sha256']
+                and audit['actual_queue_rejected']>0 and audit['actual_queue_queued']>0,
+                'current_new_writer_recovery_preserves_original_incident')
+        else:
+            need(audit['original_commit_transport_calls']==1""")
+    text = once(text,
+        "        elif case=='commit-ack-loss':\n            row['original_commit_transport_calls']=v['audit']['original_commit_transport_calls']\n",
+        "        elif case=='commit-ack-loss':\n            row['original_commit_transport_calls']=v['audit']['original_commit_transport_calls']\n"
+        "        elif case=='queue-incident-new-writer':\n"
+        "            row.update(new_writer_recovery=v['new_writer_recovery_result'],original_incidents=v['audit'])\n")
+    text = once(text,
+        "        poststart_no_old_restart_qualified=True,unknown_ACK_no_repeat_qualified=True)\n",
+        "        poststart_no_old_restart_qualified=True,unknown_ACK_no_repeat_qualified=True,\n"
+        "        postwarm_queue_incident_new_writer_qualified=True,incident_recovery_policy_sha256="+repr(policy_hash)+")\n")
+    text = once(text, "        elif case=='prestart-recovery':\n            result=cfg['root']+'/FAULT-RESULT-'",
+        "        elif case in ('prestart-recovery','queue-incident-new-writer'):\n            result=cfg['root']+'/FAULT-RESULT-'")
+    out[path] = text
+    path = 'templates-r09/verify_aggregate.py'
+    text = assignments(out[path], {'CASES': cases})
+    for before, after in (("len(plan['cases'])==4", "len(plan['cases'])==len(CASES)"),
+                          ("len(set(scopes.values()))==4", "len(set(scopes.values()))==len(CASES)"),
+                          ("for v in scopes.values()})==4", "for v in scopes.values()})==len(CASES)"),
+                          ("len(nonces)==len(controls)==len(dbs)==4", "len(nonces)==len(controls)==len(dbs)==len(CASES)")):
+        text = once(text, before, after)
+    text = once(text, "            else:\n                check(v['status']=='ACTUAL_SYNTHETIC_BOUNDARY_CONTAINMENT_PASS'",
+        """            elif c=='queue-incident-new-writer':
+                recovery=v['new_writer_recovery_result']
+                check(v['status']=='ACTUAL_SYNTHETIC_BOUNDARY_CONTAINMENT_PASS'
+                    and err['error_code']=='bridge_incident_or_mode' and err['old_restart_performed'] is False
+                    and err['candidate_may_write'] is True and err['old_exited'] is True
+                    and err['resumed'] is False and err['inflight'] is None
+                    and state['old']['state']['Running'] is False and state['candidate']['state']['Running'] is True
+                    and a['actual_queue_rejected']>0 and a['actual_queue_queued']>0
+                    and recovery['status']=='FAILED_RECOVERY_ONLY' and recovery['resume_attempts']==1
+                    and recovery['resumed'] is True and recovery['smooth_release_pass'] is False
+                    and recovery['original_failed_sha256']==v['original_driver_FAILED_sha256']
+                    and recovery['policy_sha256']==v['incident_recovery_policy_sha256']==agg['incident_recovery_policy_sha256']
+                    and agg['postwarm_queue_incident_new_writer_qualified'] is True
+                    and bounded(recovery['hold_ms'],11000),'queue incident current new writer recovery')
+            else:
+                check(v['status']=='ACTUAL_SYNTHETIC_BOUNDARY_CONTAINMENT_PASS'""")
+    text = once(text, "'status':'LOCAL_INDEPENDENT_VERIFICATION_OF_FOUR_ACTUAL_RECEIPTS'",
+                      "'status':'LOCAL_INDEPENDENT_VERIFICATION_OF_FIVE_ACTUAL_RECEIPTS'")
+    out[path] = text
 
 def constants(text):
     result = {}
@@ -252,11 +332,12 @@ def validate_config(config):
     prefix, qual_prefix = 'harnes-release-'+short+'-', 'harnes-qual-'+short+'-'
     need(re.fullmatch('/root/'+prefix+'[0-9a-f]{32}', config.get('stage', '')), 'new_stage_required')
     scopes = config.get('case_scopes')
-    need(type(scopes) is dict and set(scopes) == set(CASES)
+    cases = selected_cases(config)
+    need(type(scopes) is dict and set(scopes) == set(cases)
          and all(type(v) is str and re.fullmatch(qual_prefix+'[0-9a-f]{32}', v) for v in scopes.values())
-         and len({v[-32:-20] for v in scopes.values()}) == 4, 'four_distinct_new_scopes_required')
+         and len({v[-32:-20] for v in scopes.values()}) == len(cases), 'distinct_new_scopes_required')
     port = config.get('port_base')
-    need(type(port) is int and 20000 <= port <= 64985, 'sixteen_usable_ports_required')
+    need(type(port) is int and 20000 <= port <= 65001-4*len(cases), 'bounded_case_ports_required')
     need(type(config.get('deployment_source')) is str
          and re.fullmatch('[0-9a-f]{40}', config['deployment_source']), 'deployment_source_role_required')
     refs = config.get('actual_artifact_refs')
@@ -265,7 +346,9 @@ def validate_config(config):
 
 
 def load_templates(config):
-    _, receipt = reference(config['template_receipt'], TEMPLATE_RECEIPT_SHA)
+    pin = config['template_receipt']['sha256']
+    need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA), 'unreviewed_template_receipt')
+    _, receipt = reference(config['template_receipt'], pin)
     names = ({'image/PREPARE-IMAGE.py', 'image/remote_guard.py', 'seeder/main.go',
               'templates-r09/FOUR-CASE-PLAN-R09.json', 'templates-r09/PREPARE-INPUT.UNARMED.template.json',
               'templates-r09/verify_aggregate.py', 'production-r01/CREATE-ONLY.py',
@@ -358,6 +441,12 @@ def nested_assignment(text, name, value):
 
 def prepare(config):
     prefix, qual_prefix = validate_config(config)
+    cases = selected_cases(config)
+    recovery_raw = None
+    if config.get('new_writer_incident_recovery') is not None:
+        recovery_raw = read(incident_recovery.__file__)
+        need(config.get('incident_recovery_policy_sha256') == sha(recovery_raw),
+             'explicit_current_incident_recovery_source_hash_required')
     original, receipt = load_templates(config)
     artifacts = {name:reference(row)[0].decode() for name,row in config['actual_artifact_refs'].items()}
     config = dict(config, source_manifest=config['actual_artifact_refs']['SOURCE-MANIFEST.json'],
@@ -407,13 +496,18 @@ def prepare(config):
            if not name.startswith('artifacts/')}
     out.update({'artifacts/'+name:raw for name,raw in artifacts.items()})
     path = 'qualifier-r05/harness.py'
-    out[path] = once(out[path], "host['LogConfig'] = {'Type': 'json-file', 'Config': {}}",
+    out[path] = reviewed_rewrite(out[path], "host['LogConfig'] = {'Type': 'json-file', 'Config': {}}",
                      "host['LogConfig'] = "+repr(old['log_config']))
     path = 'operator-r01/cutover_driver.py'
-    out[path] = once(out[path], "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':False,",
+    out[path] = reviewed_rewrite(out[path], "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':False,",
         "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
-    out[path] = once(out[path], "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':False,",
+    out[path] = reviewed_rewrite(out[path], "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':False,",
         "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
+    if recovery_raw is not None:
+        out[path] = incident_recovery.render_driver(out[path], recovery_raw.decode(), sha(recovery_raw))
+        fault_path = 'qualifier-r05/fault_wrapper.py'
+        out[fault_path] = incident_recovery.render_fault_wrapper(out[fault_path])
+        render_incident_qualification(out, cases, sha(recovery_raw))
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})
@@ -487,6 +581,10 @@ def prepare(config):
                 oldelf=old['elf'],version=old['version'],sourcePending=False)
     out['spec.json'] = canonical(spec).decode()+'\n'
     plan = decode(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+    if recovery_raw is not None:
+        fifth = dict(plan['cases'][-1])
+        fifth.update(case=cases[-1], acceptance='Real post-warm health-GET queue overflow; original FAILED retained; one current-new-writer resume only; not smooth release PASS')
+        plan['cases'].append(fifth)
     for i,row in enumerate(plan['cases']):
         scope = config['case_scopes'][row['case']]
         row.update(scope_name=scope,root='/root/'+scope,new_database_name='test_h3_q_'+scope[-32:-20])
@@ -515,6 +613,9 @@ def prepare(config):
     report = dict(schema=1,request_id=config['request_id'],status='SOURCE_ONLY_NOT_RUNTIME_QUALIFIED',
         phase=config['phase'],stage=config['stage'],app_source=app['source'],deployment_source=config['deployment_source'],
         source_factory_sha256=sha(read(__file__)),runtime_policy_sha256=sha(policy_raw),
+        new_writer_incident_recovery=config.get('new_writer_incident_recovery'),
+        incident_recovery_policy_sha256=sha(recovery_raw) if recovery_raw is not None else None,
+        planned_qualification_cases=list(cases),
         runtime_base=config['runtime_base'],approved_old_image_config_sha256=policy.image_config_sha256(image_config),
         target_image_config_sha256=policy.image_config_sha256(target_config),
         rendered_candidate_dockerfile_sha256=sha(dockerfile.encode()),candidate_image=candidate_image,

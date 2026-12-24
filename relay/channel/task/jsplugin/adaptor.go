@@ -177,6 +177,20 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return taskErr
 	}
 	if a.plugin.Meta.Key == "hailuo" && info.UpstreamModelName == "MiniMax-H3" {
+		var materialBody any = a.submit.Body
+		if a.submit.BodyText != nil {
+			materialBody = a.submit.BodyText
+		}
+		if err := service.ValidateH3MaterialAspectRatios(c, materialBody); err != nil {
+			code := "h3_material_invalid"
+			var invalid *service.H3MaterialValidationError
+			if errors.As(err, &invalid) {
+				code = invalid.Code
+			}
+			taskErr := service.TaskErrorWrapperLocal(err, code, http.StatusBadRequest)
+			taskErr.NoRetry = true
+			return taskErr
+		}
 		facts, err := a.ExtractUsageFactsValidated(c, info)
 		if err != nil {
 			return service.TaskErrorWrapperLocal(err, "plugin_usage_invalid", http.StatusBadRequest)

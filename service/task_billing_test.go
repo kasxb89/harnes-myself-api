@@ -174,6 +174,104 @@ func TestMediaRefusalRequiresOriginalAuthenticatedPost(t *testing.T) {
 	}
 }
 
+func TestH3MaterialRefusalRequiresOriginalAuthenticatedPost(t *testing.T) {
+	const body = `{"type":"error","error":{"type":"bad_request_error","message":"media aspect ratio must be between 0.4 and 2.5 (2013)","http_code":"400"},"request_id":"synthetic-h3-provider-request"}`
+	for _, scenario := range []string{"exact-string", "exact-number", "wrong-http", "redirect", "query", "wrong-url", "wrong-account", "mixed-auth", "receipt-header", "receipt-trailer", "wrong-content-type", "mixed-content-type", "wrong-request", "changed-plugin", "changed-route", "already-accepted", "unknown", "no-response", "body-http-mismatch", "unrelated-message", "body-receipt", "duplicate-key", "extra-key", "partial-json", "credential-echo"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", nil)
+			c.Set(common.RequestIdKey, "synthetic-h3-operation")
+			pinned := jsplugin.PinnedPlugin{Generation: &jsplugin.RoutingGeneration{Number: 42}, Plugin: &jsplugin.LoadedPlugin{}}
+			pinned.Plugin.Meta = jsplugin.Meta{APIVersion: 1, Key: "hailuo", Version: "1.5.0-harnes.1"}
+			pinned.Plugin.SourceHash = strings.Repeat("a", 64)
+			c.Set(jsplugin.ContextKeyPinnedPlugin, pinned)
+			req, err := http.NewRequest(http.MethodPost, "https://metaso.cn/api/minimax/v2/video_generation", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer synthetic-h3-account")
+			info := &relaycommon.RelayInfo{UserId: 42, OriginModelName: "MiniMax-H3", ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelId: 9, ChannelType: constant.ChannelTypeMiniMax, ChannelBaseUrl: "https://metaso.cn/api/minimax",
+				ApiKey: "synthetic-h3-account", UpstreamModelName: "MiniMax-H3",
+			}}
+			task := model.InitTask("35", info)
+			task.Status = model.TaskStatusUnknown
+			task.PrivateData.H3AdmissionID = task.TaskID
+			task.PrivateData.Key, task.PrivateData.Execution = info.ApiKey, TaskExecutionSnapshotFromContext(c)
+			task.PrivateData.RouteDigest = model.MediaTaskPluginRouteDigest(info.ChannelMeta, pinned.Plugin.Meta)
+			h3 := &H3Submission{Task: task, MayHaveSent: true}
+			c.Set(h3SubmissionContextKey, h3)
+			resp := &http.Response{StatusCode: 400, Request: req, Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}}}
+			responseBody := body
+			switch scenario {
+			case "exact-number":
+				responseBody = strings.ReplaceAll(body, `"http_code":"400"`, `"http_code":400`)
+			case "wrong-http":
+				resp.StatusCode = 503
+			case "redirect":
+				req.Response = &http.Response{StatusCode: http.StatusTemporaryRedirect}
+			case "query":
+				req.Method = http.MethodGet
+			case "wrong-url":
+				req.URL.Path = "/api/minimax/v2/query/video_generation/unrelated"
+			case "wrong-account":
+				info.ApiKey = "unrelated-account"
+			case "mixed-auth":
+				req.Header.Add("Authorization", "Bearer unrelated-account")
+			case "receipt-header":
+				resp.Header.Set("X-New-Api-Task-Id", "accepted-task")
+			case "receipt-trailer":
+				resp.Trailer = http.Header{"Operation-Location": {"/accepted-task"}}
+			case "wrong-content-type":
+				resp.Header.Set("Content-Type", "text/html")
+			case "mixed-content-type":
+				resp.Header.Add("Content-Type", "text/html")
+			case "wrong-request":
+				c.Set(common.RequestIdKey, "unrelated-h3-operation")
+			case "changed-plugin":
+				pinned.Plugin.SourceHash = strings.Repeat("b", 64)
+			case "changed-route":
+				task.PrivateData.RouteDigest = "unrelated-route"
+			case "already-accepted":
+				task.PrivateData.UpstreamTaskID = "accepted-provider-task"
+			case "unknown":
+				h3.Unknown = true
+			case "no-response":
+				resp = nil
+			case "body-http-mismatch":
+				responseBody = strings.ReplaceAll(body, `"http_code":"400"`, `"http_code":"401"`)
+			case "unrelated-message":
+				responseBody = strings.ReplaceAll(body, "media aspect ratio must be between 0.4 and 2.5 (2013)", "provider status temporarily unavailable")
+			case "body-receipt":
+				responseBody = strings.TrimSuffix(body, "}") + `,"task_id":"accepted-task"}`
+			case "duplicate-key":
+				responseBody = strings.TrimSuffix(body, "}") + `,"request_id":"synthetic-h3-provider-request"}`
+			case "extra-key":
+				responseBody = strings.TrimSuffix(body, "}") + `,"data":null}`
+			case "partial-json":
+				responseBody = strings.TrimSuffix(body, "}")
+			case "credential-echo":
+				responseBody = strings.ReplaceAll(body, "synthetic-h3-provider-request", info.ApiKey)
+			}
+			accepted := ClassifyH3SubmitMaterialRejection(c, info, resp, []byte(responseBody))
+			rejection := H3SubmitRejectionError(c)
+			if scenario != "exact-string" && scenario != "exact-number" {
+				assert.False(t, accepted)
+				assert.Nil(t, rejection)
+				assert.Nil(t, task.PrivateData.H3CreateRejection)
+				return
+			}
+			require.True(t, accepted)
+			require.NotNil(t, rejection)
+			assert.Equal(t, model.H3MaterialRejectedCode, rejection.Code)
+			assert.Equal(t, http.StatusBadRequest, rejection.StatusCode)
+			assert.True(t, rejection.NoRetry)
+			assert.False(t, h3.RefundConfirmed, "an HTTP refusal alone is not a confirmed refund")
+			require.NotNil(t, task.PrivateData.H3CreateRejection)
+			assert.Equal(t, "synthetic-h3-provider-request", c.GetString(common.UpstreamRequestIdKey))
+			assert.NotContains(t, rejection.Message, "synthetic-h3-account")
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Seed helpers
 // ---------------------------------------------------------------------------

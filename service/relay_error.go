@@ -24,6 +24,12 @@ import (
 // plugin messages, provider responses, URLs and credentials are never persisted.
 func TaskSubmissionFailure(code string) (string, string) {
 	switch {
+	case code == "h3_material_aspect_ratio_invalid":
+		return code, "Reference media aspect ratio must be between 0.4 and 2.5"
+	case code == "h3_material_invalid":
+		return code, "Reference media could not be decoded"
+	case code == "h3_material_unavailable":
+		return code, "Reference media could not be validated; no generation was submitted"
 	case code == "model_config_changed" || code == "model_config_unavailable" || code == "model_parameters_invalid":
 		return code, "Model configuration changed. Refresh the model list before a new operation"
 	case code == "insufficient_user_quota":

@@ -120,9 +120,12 @@ type TaskPrivateData struct {
 	RouteDigest      string `json:"route_digest,omitempty"`
 	H3IdentityDigest string `json:"h3_identity_digest,omitempty"`
 	H3AdmissionID    string `json:"h3_admission_id,omitempty"`
-	Key              string `json:"key,omitempty"`
-	UpstreamTaskID   string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL        string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	// H3CreateRejection records a bounded, host-verified refusal of the original
+	// create POST. It is private evidence, never a supplier task or retry token.
+	H3CreateRejection *H3CreateRejection `json:"h3_create_rejection,omitempty"`
+	Key               string             `json:"key,omitempty"`
+	UpstreamTaskID    string             `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL         string             `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
@@ -262,7 +265,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.ResultURL = ""
 	}
 	if p.SubmissionErrorCode == "" && p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
-		p.H3AdmissionID == "" && p.MediaAdmissionID == "" && p.MediaKind == "" && p.RouteDigest == "" && p.H3IdentityDigest == "" && p.Execution == nil && p.BillingSource == "" && p.FundingRequestId == "" && p.SubscriptionId == 0 &&
+		p.H3AdmissionID == "" && p.H3CreateRejection == nil && p.MediaAdmissionID == "" && p.MediaKind == "" && p.RouteDigest == "" && p.H3IdentityDigest == "" && p.Execution == nil && p.BillingSource == "" && p.FundingRequestId == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
 		!p.ResultDiscarded && p.CredentialAccount == "" && p.RequestPlugins == nil {

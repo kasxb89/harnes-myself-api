@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -25,6 +26,73 @@ const H3Sending = "sending"
 const H3Active = "active"
 const H3Unknown = "unknown"
 const H3Released = "released"
+
+const H3MaterialRejectedCode = "h3_upstream_material_rejected"
+const H3MaterialRejectedMessage = "Reference media aspect ratio must be between 0.4 and 2.5"
+
+// H3CreateRejection is host-owned evidence of a complete response to the exact
+// authenticated create POST. The only retained body is the finite, non-secret
+// parameter refusal below; arbitrary supplier prose and receipts never qualify.
+type H3CreateRejection struct {
+	SchemaVersion     int    `json:"schema_version"`
+	TaskID            string `json:"task_id"`
+	RequestID         string `json:"request_id"`
+	RouteDigest       string `json:"route_digest"`
+	PluginVersion     string `json:"plugin_version"`
+	PluginSourceHash  string `json:"plugin_source_hash"`
+	PluginGeneration  uint64 `json:"plugin_generation"`
+	URL               string `json:"url"`
+	Method            string `json:"method"`
+	HTTPStatus        int    `json:"http_status"`
+	ProviderRequestID string `json:"provider_request_id"`
+	Body              string `json:"body"`
+	BodySHA256        string `json:"body_sha256"`
+}
+
+var h3ProviderRequestID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
+
+// H3MaterialRejectionBody deliberately accepts only the observed parameter
+// refusal. Counting actual JSON members prevents duplicate keys from hiding a
+// receipt or a contradictory error. Other HTTP 400 responses remain unknown.
+func H3MaterialRejectionBody(body []byte) (string, bool) {
+	if len(body) == 0 || len(body) > 4096 || !utf8.Valid(body) {
+		return "", false
+	}
+	var value map[string]any
+	if common.Unmarshal(body, &value) != nil || len(value) != 3 || refusalMembers(string(body)) != 6 || value["type"] != "error" {
+		return "", false
+	}
+	requestID, ok := value["request_id"].(string)
+	if !ok || !h3ProviderRequestID.MatchString(requestID) {
+		return "", false
+	}
+	errValue, ok := value["error"].(map[string]any)
+	if !ok || len(errValue) != 3 || errValue["type"] != "bad_request_error" || errValue["message"] != "media aspect ratio must be between 0.4 and 2.5 (2013)" {
+		return "", false
+	}
+	if errValue["http_code"] != "400" && errValue["http_code"] != float64(400) {
+		return "", false
+	}
+	return requestID, true
+}
+
+func validH3CreateRejection(task *Task, proof *H3CreateRejection) bool {
+	if !IsH3Task(task) || proof == nil || proof.SchemaVersion != 1 || proof.HTTPStatus != 400 || proof.Method != "POST" ||
+		proof.URL != "https://metaso.cn/api/minimax/v2/video_generation" || task.PrivateData.UpstreamTaskID != "" ||
+		task.PrivateData.ResultURL != "" || task.PrivateData.ResultDiscarded || !noCreatePayload(task.Data) || !noCreatePayload(task.PrivateData.PluginState) ||
+		task.PrivateData.H3AdmissionID != task.TaskID || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
+		return false
+	}
+	providerID, accepted := H3MaterialRejectionBody([]byte(proof.Body))
+	hash := sha256.Sum256([]byte(proof.Body))
+	execution, plugin := task.PrivateData.Execution, task.PrivateData.Execution.TaskPlugin
+	return accepted && providerID == proof.ProviderRequestID && proof.BodySHA256 == hex.EncodeToString(hash[:]) &&
+		proof.TaskID == task.TaskID && proof.RequestID != "" && proof.RequestID == execution.RequestID &&
+		proof.RouteDigest != "" && proof.RouteDigest == task.PrivateData.RouteDigest &&
+		plugin.Key == "hailuo" && plugin.APIVersion == 1 && plugin.Generation > 0 && plugin.Generation == proof.PluginGeneration &&
+		plugin.Version == proof.PluginVersion && len(plugin.SourceHash) == 64 && plugin.SourceHash == proof.PluginSourceHash &&
+		task.PrivateData.Key != "" && !strings.Contains(proof.Body, task.PrivateData.Key) && task.PrivateData.H3IdentityDigest == h3CredentialDigest(task.PrivateData.Key)
+}
 
 // H3Account is an explicit administrator assertion of one upstream account.
 // Different credentials alone do not establish independent provider accounts.
@@ -523,6 +591,9 @@ func H3ConfirmedFailureState(ctx context.Context, task *Task) (string, bool, err
 	if snapshot.SendingAt > 0 && snapshot.PrivateData.UpstreamTaskID != "" && (snapshot.BillingState == "reserved" || snapshot.BillingState == "refunded") && !H3LocalFailureUncertain(&snapshot.Task) {
 		return "", true, nil
 	}
+	if snapshot.SendingAt > 0 && snapshot.BillingState == "refunded" && validH3CreateRejection(&snapshot.Task, snapshot.PrivateData.H3CreateRejection) {
+		return "rejected_refunded", false, nil
+	}
 	if snapshot.SendingAt != 0 || snapshot.PrivateData.UpstreamTaskID != "" || (snapshot.BillingState != "not_charged" && snapshot.BillingState != "refunded") {
 		return "", false, nil
 	}
@@ -766,8 +837,8 @@ func IsH3Task(task *Task) bool {
 	return strings.EqualFold(name, "MiniMax-H3") && (task.Platform == "hailuo" || task.Platform == "35")
 }
 
-// RejectH3Submission is used only for an evidence-checked authentication
-// rejection of the create POST. Query authentication failures never call it.
+// RejectH3Submission is used only for an evidence-checked rejection of the
+// original create POST. Query errors and uncertain submissions never call it.
 func RejectH3Submission(ctx context.Context, task *Task) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var admission H3Admission
@@ -783,6 +854,20 @@ func RejectH3Submission(ctx context.Context, task *Task) error {
 		}
 		if task.PrivateData.UpstreamTaskID != "" || persisted.PrivateData.UpstreamTaskID != "" || persisted.Status != TaskStatusUnknown {
 			return ErrH3AdmissionUnavailable
+		}
+		if proof := task.PrivateData.H3CreateRejection; proof != nil {
+			if !validH3CreateRejection(task, proof) || !validH3CreateRejection(&persisted, proof) ||
+				admission.ID != task.TaskID || admission.TaskDBID != task.ID || admission.ChannelID != task.ChannelId || admission.SendingAt <= 0 ||
+				task.ID != persisted.ID || task.UserId != persisted.UserId || task.ChannelId != persisted.ChannelId ||
+				task.Quota != persisted.Quota || task.PrivateData.FundingRequestId != persisted.PrivateData.FundingRequestId ||
+				persisted.PrivateData.H3CreateRejection != nil {
+				return ErrH3AdmissionUnavailable
+			}
+			persisted.PrivateData.H3CreateRejection = proof
+			if err := tx.Model(&Task{}).Where("id = ? AND status = ?", persisted.ID, TaskStatusUnknown).
+				Updates(map[string]any{"private_data": persisted.PrivateData, "fail_reason": H3MaterialRejectedMessage}).Error; err != nil {
+				return err
+			}
 		}
 		// Keep the task UNKNOWN until the original refund is confirmed. A crash
 		// after capacity release must not make GET claim a financial outcome.
