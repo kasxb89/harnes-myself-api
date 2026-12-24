@@ -128,6 +128,50 @@ func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestGetLatestSyncRevisionsDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useSystemTaskMatrixDB(t, dialect)
+			revisions, err := GetLatestSyncRevisions()
+			require.NoError(t, err)
+			assert.Empty(t, revisions)
+
+			const largeID int64 = 1 << 40
+			tasks := []SystemTask{
+				{ID: 1, TaskID: "sync-options-old", Type: "sync_options", Status: SystemTaskStatusSucceeded},
+				{ID: 2, TaskID: "sync-custom-old", Type: "sync_custom-topic.v2", Status: SystemTaskStatusFailed},
+				{ID: 3, TaskID: "sync-empty", Type: "sync_", Status: SystemTaskStatusRunning},
+				{ID: 4, TaskID: "sync-nested", Type: "sync_sync_custom", Status: SystemTaskStatusPending},
+				{ID: largeID, TaskID: "sync-options-new", Type: "sync_options", Status: SystemTaskStatusPending},
+				{ID: largeID + 1, TaskID: "sync-custom-new", Type: "sync_custom-topic.v2", Status: SystemTaskStatusSucceeded},
+				{ID: largeID + 2, TaskID: "not-sync-wildcard", Type: "syncXoptions", Status: SystemTaskStatusSucceeded},
+				{ID: largeID + 3, TaskID: "not-sync-short", Type: "sync", Status: SystemTaskStatusPending},
+				{ID: largeID + 4, TaskID: "not-sync-empty", Type: "", Status: SystemTaskStatusFailed},
+				{ID: largeID + 5, TaskID: "not-sync-cleanup", Type: SystemTaskTypeCleanup, Status: SystemTaskStatusRunning},
+			}
+			require.NoError(t, db.Create(&tasks).Error)
+
+			// Compare the previous all-type query as well as explicit expected
+			// topics, including topics unknown to this node and the empty topic.
+			var previousRows []struct {
+				Type string
+				ID   int64
+			}
+			require.NoError(t, db.Model(&SystemTask{}).Select("type, MAX(id) AS id").Group("type").Scan(&previousRows).Error)
+			previous := make(map[string]int64)
+			for _, row := range previousRows {
+				if topic, ok := SyncTaskTopic(row.Type); ok {
+					previous[topic] = row.ID
+				}
+			}
+			revisions, err = GetLatestSyncRevisions()
+			require.NoError(t, err)
+			assert.Equal(t, map[string]int64{"options": largeID, "custom-topic.v2": largeID + 1, "": 3, "sync_custom": 4}, revisions)
+			assert.Equal(t, previous, revisions)
+		})
+	}
+}
+
 // The daily cleanup deletes finished rows older than the retention in
 // batches, and keeps active rows, newer rows and the newest row of each type.
 func TestDeleteFinishedSystemTasksDatabaseMatrix(t *testing.T) {

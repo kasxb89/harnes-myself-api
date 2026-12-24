@@ -40,23 +40,41 @@ type H3SubmissionReceipt struct {
 	} `json:"recovery"`
 }
 
+// H3TaskProjection is built from one admission read. The original task can
+// have verified identity even when no terminal or billing proof exists.
+type H3TaskProjection struct {
+	AdmissionMatched bool
+	ProviderTerminal bool
+	Unsent           *H3SubmissionReceipt
+	Rejected         *MediaSubmissionReceipt
+	current          *model.Task
+}
+
 // H3NotSubmittedReceipt is a read-only projection of the durable send and
 // billing ledgers. It never releases capacity, changes status, or refunds.
 func H3NotSubmittedReceipt(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, error) {
-	receipt, _, _, err := h3FailureReceipt(ctx, task)
-	return receipt, err
+	view, err := readH3Submission(ctx, task)
+	return view.Unsent, err
 }
 
 // ProjectH3TaskSubmission changes only the caller's read-only response copy.
-// A local FAILURE must not tell old clients to unlock an uncertain operation.
-// ProviderTerminalConfirmed is evidence of the original supplier task ending,
-// not evidence of a complete refund and not an instruction to retry.
 func ProjectH3TaskSubmission(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, bool, error) {
-	receipt, providerTerminal, rejected, err := h3FailureReceipt(ctx, task)
+	view, err := ProjectH3TaskRead(ctx, task)
+	return view.Unsent, view.ProviderTerminal, err
+}
+
+// ProjectH3TaskRead prevents a local failure from unlocking an uncertain
+// operation. A confirmed provider terminal state alone does not prove a refund.
+func ProjectH3TaskRead(ctx context.Context, task *model.Task) (H3TaskProjection, error) {
+	view, err := readH3Submission(ctx, task)
 	if err != nil {
-		return nil, false, err
+		return view, err
 	}
-	if model.IsH3Task(task) && (task.Status == model.TaskStatusFailure || task.Status == model.TaskStatusUnknown) && receipt == nil && !providerTerminal && !rejected {
+	if view.current != nil {
+		// Status and its proof must come from the same original-task snapshot.
+		*task = *view.current
+	}
+	if model.IsH3Task(task) && (task.Status == model.TaskStatusFailure || task.Status == model.TaskStatusUnknown) && view.Unsent == nil && !view.ProviderTerminal && view.Rejected == nil {
 		task.Status = model.TaskStatusUnknown
 		task.Progress = "0%"
 		task.FinishTime = 0
@@ -64,30 +82,30 @@ func ProjectH3TaskSubmission(ctx context.Context, task *model.Task) (*H3Submissi
 		task.Data = nil
 		task.PrivateData.ResultURL = ""
 	}
-	return receipt, providerTerminal, nil
-}
-
-func h3FailureReceipt(ctx context.Context, task *model.Task) (*H3SubmissionReceipt, bool, bool, error) {
-	billingState, providerTerminal, err := model.H3ConfirmedFailureState(ctx, task)
-	if err != nil || billingState == "" {
-		return nil, providerTerminal, false, err
-	}
-	if billingState == "rejected_refunded" {
-		return nil, false, true, nil
-	}
-	receipt := &H3SubmissionReceipt{ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: H3NotSentCode, SubmissionState: "not_submitted", BillingState: billingState, Resubmittable: true, RefundConfirmed: billingState == "refunded"}
-	receipt.Recovery.Method = http.MethodGet
-	receipt.Recovery.Path = "/v1/tasks/" + task.TaskID
-	return receipt, false, false, nil
+	return view, nil
 }
 
 // H3CreateRejectionReceipt uses the generic media rejection contract already
 // understood by released clients. It must never masquerade as a pre-send H3
 // failure or as a provider task reaching its terminal state.
 func H3CreateRejectionReceipt(ctx context.Context, task *model.Task) (*MediaSubmissionReceipt, error) {
-	billingState, _, err := model.H3ConfirmedFailureState(ctx, task)
-	if err != nil || billingState != "rejected_refunded" {
-		return nil, err
+	view, err := readH3Submission(ctx, task)
+	return view.Rejected, err
+}
+
+func readH3Submission(ctx context.Context, task *model.Task) (H3TaskProjection, error) {
+	evidence, err := model.ReadH3ReceiptEvidence(ctx, task)
+	view := H3TaskProjection{AdmissionMatched: evidence.AdmissionMatched, ProviderTerminal: evidence.ProviderTerminal, current: evidence.Task}
+	billingState := evidence.BillingState
+	if err != nil || billingState == "" {
+		return view, err
+	}
+	if billingState != "rejected_refunded" {
+		receipt := &H3SubmissionReceipt{ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: H3NotSentCode, SubmissionState: "not_submitted", BillingState: billingState, Resubmittable: true, RefundConfirmed: billingState == "refunded"}
+		receipt.Recovery.Method = http.MethodGet
+		receipt.Recovery.Path = "/v1/tasks/" + task.TaskID
+		view.Unsent = receipt
+		return view, nil
 	}
 	receipt := &MediaSubmissionReceipt{H3SubmissionReceipt: H3SubmissionReceipt{
 		ID: task.TaskID, TaskID: task.TaskID, SubmissionCode: MediaRejectedCode,
@@ -97,7 +115,8 @@ func H3CreateRejectionReceipt(ctx context.Context, task *model.Task) (*MediaSubm
 		RejectionReason: "upstream_create_rejected", ProviderResponseReceived: true}
 	receipt.Recovery.Method = http.MethodGet
 	receipt.Recovery.Path = "/v1/tasks/" + task.TaskID
-	return receipt, nil
+	view.Rejected = receipt
+	return view, nil
 }
 
 type H3Submission struct {

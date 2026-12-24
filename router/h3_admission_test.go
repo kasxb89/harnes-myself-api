@@ -451,14 +451,32 @@ func TestH3AdmissionUnknownReceiptNeverRepostsOrRefunds(t *testing.T) {
 			wallet, token := f.balance(t)
 			assert.Less(t, wallet, beforeWallet)
 			assert.Less(t, token, beforeToken)
-			for range 3 {
+			for pass := range 3 {
 				for _, prefix := range []string{"/v1/video/generations/", "/v1/tasks/", "/v1/videos/"} {
 					get := f.request(t, http.MethodGet, prefix+id, "", "h3routeradmin")
 					require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 					assert.Contains(t, get.Body.String(), id)
+					if prefix == "/v1/tasks/" {
+						var body map[string]any
+						require.NoError(t, common.Unmarshal(get.Body.Bytes(), &body))
+						assert.Equal(t, id, body["id"])
+						assert.Equal(t, id, body["task_id"])
+						assert.Equal(t, "MiniMax-H3", body["model"])
+						assert.Equal(t, "video", body["media_kind"])
+						assert.Equal(t, "UNKNOWN", body["status"])
+						for _, key := range []string{"submission_receipt", "media_submission_receipt", "provider_terminal_confirmed", "failure_code", "refund_confirmed", "resubmittable"} {
+							assert.NotContains(t, body, key)
+						}
+						if pass == 0 && mode == "malformed" {
+							captureH3ReceiptFixture(t, "canonical_get_original_unknown_valid_identity", get)
+						}
+					}
 				}
 				service.RunTaskPollingOnce(context.Background(), nil)
 			}
+			other := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routermember")
+			assert.Equal(t, http.StatusNotFound, other.Code)
+			assert.NotContains(t, other.Body.String(), id)
 			posts, gets := f.counts()
 			assert.Equal(t, 1, posts)
 			assert.Zero(t, gets, "no provider identity means no guessed provider query")
@@ -951,6 +969,10 @@ func TestH3AdmissionHistoricalReceiptRequiresExactDurableIdentityAndFinance(t *t
 			assert.Contains(t, get.Body.String(), `"status":"UNKNOWN"`)
 			assert.Contains(t, get.Body.String(), `"finished_at":0`)
 			assert.NotContains(t, get.Body.String(), "private-provider-id")
+			if strings.HasSuffix(tc.name, "_mismatch") {
+				assert.NotContains(t, get.Body.String(), `"media_kind"`)
+				assert.NotContains(t, get.Body.String(), `"id":`)
+			}
 			if tc.name == "send_fence" || tc.name == "refund_pending" {
 				captureH3ReceiptFixture(t, "canonical_get_unproven_"+tc.name, get)
 			}
@@ -963,6 +985,8 @@ func TestH3AdmissionHistoricalReceiptRequiresExactDurableIdentityAndFinance(t *t
 	require.Equal(t, http.StatusOK, legacy.Code, legacy.Body.String())
 	assert.NotContains(t, legacy.Body.String(), "submission_receipt", "historical FAILURE alone is not evidence of no submission")
 	assert.Contains(t, legacy.Body.String(), `"status":"UNKNOWN"`)
+	assert.NotContains(t, legacy.Body.String(), `"media_kind"`)
+	assert.NotContains(t, legacy.Body.String(), `"id":`)
 	captureH3ReceiptFixture(t, "canonical_get_legacy_no_admission", legacy)
 	responseID := "resp_" + strings.TrimPrefix(task.TaskID, "task_")
 	responseGet := f.request(t, http.MethodGet, "/v1/responses/"+responseID, "", "h3routeradmin")
@@ -1253,6 +1277,18 @@ func TestH3AdmissionMaterialRejectionRefundsOriginalAndRecoversOnce(t *testing.T
 			assert.Zero(t, task.Quota)
 			assert.Empty(t, task.PrivateData.UpstreamTaskID)
 			require.NotNil(t, task.PrivateData.H3CreateRejection)
+			// A lookup can precede the original refund commit. The later proof
+			// read must project its own snapshot, not a stale UNKNOWN envelope.
+			stale := *task
+			stale.Status, stale.Progress, stale.FinishTime, stale.FailReason = model.TaskStatusUnknown, "0%", 0, ""
+			stale.PrivateData.H3CreateRejection = nil
+			view, projectionErr := service.ProjectH3TaskRead(context.Background(), &stale)
+			require.NoError(t, projectionErr)
+			require.NotNil(t, view.Rejected)
+			assert.Equal(t, task.Status, stale.Status)
+			assert.Equal(t, task.Progress, stale.Progress)
+			assert.Equal(t, task.FinishTime, stale.FinishTime)
+			assert.Equal(t, task.FailReason, stale.FailReason)
 			assert.Equal(t, "synthetic-h3-provider-1", task.PrivateData.H3CreateRejection.ProviderRequestID)
 			assert.Equal(t, model.H3MaterialRejectedMessage, task.FailReason)
 			assert.Zero(t, f.occupied(t))
@@ -1271,10 +1307,22 @@ func TestH3AdmissionMaterialRejectionRefundsOriginalAndRecoversOnce(t *testing.T
 					require.Equal(t, http.StatusOK, get.Code, get.Body.String())
 					assert.Contains(t, get.Body.String(), `"media_submission_receipt"`)
 					assert.Contains(t, get.Body.String(), `"submission_code":"media_submission_rejected"`)
+					var projected map[string]any
+					require.NoError(t, common.Unmarshal(get.Body.Bytes(), &projected))
+					assert.Equal(t, "video", projected["media_kind"])
+					assert.Equal(t, model.H3MaterialRejectedCode, projected["failure_code"])
 					assert.NotContains(t, get.Body.String(), `"submission_receipt":`)
 					assert.NotContains(t, get.Body.String(), `"provider_terminal_confirmed":`)
 					assert.NotContains(t, get.Body.String(), "synthetic-h3-provider-1")
+					if pass == 0 && path == "/v1/video/generations" && prefix != "/v1/tasks/" {
+						name := "get_h3_material_rejected_refunded_generation"
+						if prefix == "/v1/videos/" {
+							name = "get_h3_material_rejected_refunded_videos"
+						}
+						captureH3ReceiptFixture(t, name, get)
+					}
 					if pass == 0 && path == "/v1/video/generations" && prefix == "/v1/tasks/" {
+						assert.Contains(t, get.Body.String(), `"failure_code":"h3_upstream_material_rejected"`)
 						captureH3ReceiptFixture(t, "get_h3_material_rejected_refunded", get)
 						// The private proof must remain immutable across replayed reads.
 						assert.Equal(t, task.PrivateData.H3CreateRejection.BodySHA256, f.task(t, id).PrivateData.H3CreateRejection.BodySHA256)
@@ -1312,15 +1360,28 @@ func TestH3AdmissionMaterialAspectPrecheckPreventsFundingAndPreservesReferences(
 			var pixels bytes.Buffer
 			require.NoError(t, png.Encode(&pixels, image.NewNRGBA(image.Rect(0, 0, tc.width, tc.height))))
 			originalReference := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pixels.Bytes())
+			references := []any{originalReference}
+			if tc.name == "too-narrow" {
+				var square bytes.Buffer
+				require.NoError(t, png.Encode(&square, image.NewNRGBA(image.Rect(0, 0, 100, 100))))
+				valid := "data:image/png;base64," + base64.StdEncoding.EncodeToString(square.Bytes())
+				references = []any{valid, valid, valid, originalReference}
+			}
 			body, err := common.Marshal(map[string]any{
 				"model": "MiniMax-H3", "prompt": "free material precheck preserves original choices", "seconds": 4,
-				"metadata": map[string]any{"reference_image": []any{originalReference}},
+				"metadata": map[string]any{"reference_image": references},
 			})
 			require.NoError(t, err)
 			w := f.request(t, http.MethodPost, "/v1/video/generations", string(body), "h3routeradmin")
 			if !tc.valid {
 				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-				assert.Contains(t, w.Body.String(), "h3_material_aspect_ratio_invalid")
+				var response map[string]any
+				require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+				assert.Equal(t, "h3_material_aspect_ratio_invalid", response["code"])
+				assert.Equal(t, map[string]any{
+					"kind": "image", "index": float64(len(references)), "content_index": float64(len(references) + 1),
+					"width": float64(tc.width), "height": float64(tc.height),
+				}, response["material_error"])
 				assert.NotContains(t, w.Body.String(), originalReference)
 				posts, gets := f.counts()
 				assert.Zero(t, posts)
@@ -1348,6 +1409,7 @@ func TestH3AdmissionMaterialAspectPrecheckPreventsFundingAndPreservesReferences(
 					captureH3ReceiptFixture(t, "post_h3_material_preflight_not_charged", w)
 					get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routeradmin")
 					require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+					assert.Contains(t, get.Body.String(), `"failure_code":"h3_material_aspect_ratio_invalid"`)
 					captureH3ReceiptFixture(t, "get_h3_material_preflight_not_charged", get)
 				}
 				return

@@ -554,14 +554,24 @@ func ReleaseH3BeforeSendWithRefund(ctx context.Context, task *Task, refundRequir
 	})
 }
 
-// H3ConfirmedFailureState reads the task and its admission in one database
+// H3ReceiptEvidence keeps the original task identity independent of proof of
+// a rejection, a refund, or a terminal provider state.
+type H3ReceiptEvidence struct {
+	AdmissionMatched bool
+	BillingState     string
+	ProviderTerminal bool
+	Task             *Task `json:"-"`
+}
+
+// ReadH3ReceiptEvidence reads the task and its admission in one database
 // snapshot. The billing string proves a financially confirmed pre-send
 // failure. The boolean proves only a matching provider terminal failure; it
 // never promises a refund or grants permission to submit another request.
 // The caller must already have resolved a task owned by the requesting user.
-func H3ConfirmedFailureState(ctx context.Context, task *Task) (string, bool, error) {
+func ReadH3ReceiptEvidence(ctx context.Context, task *Task) (H3ReceiptEvidence, error) {
+	var evidence H3ReceiptEvidence
 	if !IsH3Task(task) || task.ID <= 0 || task.TaskID == "" || task.PrivateData.H3AdmissionID != task.TaskID {
-		return "", false, nil
+		return evidence, nil
 	}
 	var snapshot struct {
 		Task             `gorm:"embedded"`
@@ -580,30 +590,39 @@ func H3ConfirmedFailureState(ctx context.Context, task *Task) (string, bool, err
 		Where("h3_receipt_task.id = ? AND h3_receipt_task.task_id = ? AND h3_receipt_task.user_id = ?", task.ID, task.TaskID, task.UserId).
 		Take(&snapshot).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", false, nil
+		return evidence, nil
 	}
 	if err != nil {
-		return "", false, err
+		return evidence, err
 	}
-	if !IsH3Task(&snapshot.Task) || snapshot.AdmissionID != snapshot.TaskID || snapshot.PrivateData.H3AdmissionID != snapshot.AdmissionID || snapshot.AdmissionTask != snapshot.ID || snapshot.AdmissionChannel != snapshot.ChannelId || snapshot.AdmissionState != H3Released || snapshot.Status != TaskStatusFailure || snapshot.Quota != 0 {
-		return "", false, nil
+	if !IsH3Task(&snapshot.Task) || snapshot.AdmissionID != snapshot.TaskID || snapshot.PrivateData.H3AdmissionID != snapshot.AdmissionID || snapshot.AdmissionTask != snapshot.ID || snapshot.AdmissionChannel != snapshot.ChannelId ||
+		snapshot.TaskID != task.TaskID || snapshot.ChannelId != task.ChannelId || snapshot.Properties.OriginModelName != task.Properties.OriginModelName {
+		return evidence, nil
+	}
+	evidence.AdmissionMatched = true
+	evidence.Task = &snapshot.Task
+	if snapshot.AdmissionState != H3Released || snapshot.Status != TaskStatusFailure || snapshot.Quota != 0 {
+		return evidence, nil
 	}
 	if snapshot.SendingAt > 0 && snapshot.PrivateData.UpstreamTaskID != "" && (snapshot.BillingState == "reserved" || snapshot.BillingState == "refunded") && !H3LocalFailureUncertain(&snapshot.Task) {
-		return "", true, nil
+		evidence.ProviderTerminal = true
+		return evidence, nil
 	}
 	if snapshot.SendingAt > 0 && snapshot.BillingState == "refunded" && validH3CreateRejection(&snapshot.Task, snapshot.PrivateData.H3CreateRejection) {
-		return "rejected_refunded", false, nil
+		evidence.BillingState = "rejected_refunded"
+		return evidence, nil
 	}
 	if snapshot.SendingAt != 0 || snapshot.PrivateData.UpstreamTaskID != "" || (snapshot.BillingState != "not_charged" && snapshot.BillingState != "refunded") {
-		return "", false, nil
+		return evidence, nil
 	}
 	// Older hosts could label a zero-price subscription reservation as
 	// not_charged. Without a durable refund confirmation that history cannot
 	// prove the subscription minimum was returned.
 	if snapshot.BillingState == "not_charged" && (snapshot.PrivateData.BillingSource == "subscription" || snapshot.PrivateData.SubscriptionId > 0) {
-		return "", false, nil
+		return evidence, nil
 	}
-	return snapshot.BillingState, false, nil
+	evidence.BillingState = snapshot.BillingState
+	return evidence, nil
 }
 
 func releaseH3Admission(tx *gorm.DB, admission *H3Admission) error {

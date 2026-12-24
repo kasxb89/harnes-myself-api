@@ -23,6 +23,7 @@ import runtime_storage_policy as policy
 TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d616a76b70e'
 CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff9898561f4b0e5561ad'
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
+SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
 CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
 OPS = ('cutover_driver.py', 'runtime_io.py', 'protection.py', 'auth_capture.py',
        'auth_session_evidence.py', 'prepare_cas.py', 'shutdown_tail.py',
@@ -88,6 +89,30 @@ def selected_cases(config):
     contract = config.get('new_writer_incident_recovery')
     need(contract in (None, INCIDENT_RECOVERY_CONTRACT), 'unknown_new_writer_recovery_contract')
     return CASES + (('queue-incident-new-writer',) if contract is not None else ())
+
+
+def selected_snapshot_planner_policy(config):
+    value = config.get('snapshot_planner_policy')
+    need(value is None or value == SNAPSHOT_PLANNER_POLICY,
+         'unknown_snapshot_planner_policy')
+    return value
+
+
+def render_snapshot_planner_policy(text, selected):
+    """Opt in to one transaction-local planner change, never a lighter DTO.
+
+    A rendered source is not proof of performance or of the cause of any prior
+    failure. The default returns the exact original source bytes.
+    """
+    selected_snapshot_planner_policy({'snapshot_planner_policy': selected})
+    if selected is None:
+        return text
+    before = '''    return """SET LOCAL enable_mergejoin=off;
+SET LOCAL enable_nestloop=off;
+SET LOCAL enable_hashjoin=on;
+LOCK TABLE public.tasks,public.wallet_funding_requests IN ACCESS SHARE MODE;'''
+    after = before.replace('return """', 'return """SET LOCAL jit=off;\n', 1)
+    return reviewed_rewrite(text, before, after)
 
 
 def render_incident_qualification(out, cases, policy_hash, port_base):
@@ -341,6 +366,7 @@ def application_build(config, original, raws, artifact_mode):
 def validate_config(config):
     need(config.get('schema') == 1 and config.get('execution') is False
          and config.get('phase') in ('image-seeder', 'whole'), 'source_only_phase_required')
+    selected_snapshot_planner_policy(config)
     request = config.get('request_id')
     need(type(request) is str and str(uuid.UUID(request)) == request, 'canonical_new_request_required')
     need(config.get('new_backups') == config.get('production_db_copies') == 0,
@@ -460,6 +486,7 @@ def nested_assignment(text, name, value):
 def prepare(config):
     prefix, qual_prefix = validate_config(config)
     cases = selected_cases(config)
+    snapshot_planner_policy = selected_snapshot_planner_policy(config)
     recovery_raw = None
     if config.get('new_writer_incident_recovery') is not None:
         recovery_raw = read(incident_recovery.__file__)
@@ -526,6 +553,8 @@ def prepare(config):
         fault_path = 'qualifier-r05/fault_wrapper.py'
         out[fault_path] = incident_recovery.render_fault_wrapper(out[fault_path])
         render_incident_qualification(out, cases, sha(recovery_raw), config['port_base'])
+    path = 'operator-r01/protection.py'
+    out[path] = render_snapshot_planner_policy(out[path], snapshot_planner_policy)
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})
@@ -648,6 +677,10 @@ def prepare(config):
         qualification_source_closure={n:sha(out[n].encode()) for n in closure_names},
         sources={n:sha(v.encode()) for n,v in out.items()},execution=0,approvals=0,operation_nonces=0,
         database_creations=0,network=0,production_changes=0)
+    if snapshot_planner_policy is not None:
+        report.update(snapshot_planner_policy=snapshot_planner_policy,
+            snapshot_planner_policy_runtime_qualified=False,
+            snapshot_planner_policy_scope='transaction-local JIT only; full snapshot and timing limits unchanged; prior failure cause not proven')
     return out, report
 
 

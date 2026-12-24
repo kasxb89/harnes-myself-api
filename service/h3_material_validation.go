@@ -26,6 +26,7 @@ type H3MaterialValidationError struct {
 	Code          string
 	Kind          string
 	ContentIndex  int
+	KindIndex     int
 	Width, Height int
 }
 
@@ -83,6 +84,7 @@ func ValidateH3MaterialAspectRatios(c *gin.Context, body any) error {
 			_ = form.RemoveAll()
 		}
 	}()
+	counts := make(map[string]int, 2)
 	for index, raw := range items {
 		item, ok := raw.(map[string]any)
 		if !ok {
@@ -93,7 +95,8 @@ func ValidateH3MaterialAspectRatios(c *gin.Context, body any) error {
 			continue
 		}
 		kind = strings.TrimSuffix(kind, "_url")
-		failure := &H3MaterialValidationError{Code: "h3_material_unavailable", Kind: kind, ContentIndex: index + 1}
+		counts[kind]++
+		failure := &H3MaterialValidationError{Code: "h3_material_unavailable", Kind: kind, ContentIndex: index + 1, KindIndex: counts[kind]}
 		limit := int64(50 << 20)
 		if kind == "image" {
 			limit = 20 << 20

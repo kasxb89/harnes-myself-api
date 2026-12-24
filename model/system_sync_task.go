@@ -85,7 +85,8 @@ func GetLatestSyncRevisions() (map[string]int64, error) {
 		Type string
 		ID   int64
 	}
-	if err := DB.Model(&SystemTask{}).Select("type, MAX(id) AS id").Group("type").Scan(&rows).Error; err != nil {
+	if err := DB.Model(&SystemTask{}).Where("SUBSTR(type, 1, 5) = ?", syncTaskTypePrefix).
+		Select("type, MAX(id) AS id").Group("type").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	revisions := make(map[string]int64, len(rows))

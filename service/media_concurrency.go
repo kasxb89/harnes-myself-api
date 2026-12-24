@@ -351,12 +351,8 @@ func ProjectMediaTaskSubmission(ctx context.Context, task *model.Task) (*MediaSu
 			task.Data, task.PrivateData.ResultURL = nil, ""
 			return nil, false, nil
 		}
-		_, terminal, err := ProjectH3TaskSubmission(ctx, task)
-		if err != nil {
-			return nil, false, err
-		}
-		receipt, err := H3CreateRejectionReceipt(ctx, task)
-		return receipt, terminal, err
+		view, err := ProjectH3TaskRead(ctx, task)
+		return view.Rejected, view.ProviderTerminal, err
 	}
 	historical, historicalErr := model.MediaHistoricalTaskState(ctx, task)
 	if historicalErr != nil {

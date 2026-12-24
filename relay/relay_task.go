@@ -783,7 +783,10 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		if mediaReceipt != nil {
 			response["media_submission_receipt"] = mediaReceipt
 			response["model"] = originTask.Properties.OriginModelName
-			response["media_kind"] = originTask.PrivateData.MediaKind
+			response["media_kind"] = mediaReceipt.MediaKind
+			if model.IsH3Task(originTask) && mediaReceipt.RejectionReason == "upstream_create_rejected" {
+				response["failure_code"] = model.H3MaterialRejectedCode
+			}
 		}
 		if providerTerminal {
 			response["provider_terminal_confirmed"] = true

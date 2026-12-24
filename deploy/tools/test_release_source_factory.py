@@ -20,6 +20,28 @@ CURRENT = EVIDENCE / 'yc-error-release-20261223-737674df'
 
 
 class PureReleaseSourceTests(unittest.TestCase):
+    def test_snapshot_planner_default_is_exact_and_unknown_policy_refuses(self):
+        text = 'unmodified source text\n'
+        self.assertIsNone(factory.selected_snapshot_planner_policy({}))
+        self.assertEqual(factory.render_snapshot_planner_policy(text, None), text)
+        for value in ('full_snapshot_no_jit_v2', '', False, 1, [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'unknown_snapshot_planner_policy'):
+                factory.selected_snapshot_planner_policy({'snapshot_planner_policy': value})
+
+    def test_snapshot_planner_only_rewrites_the_exact_capture_prefix(self):
+        before = '''    return """SET LOCAL enable_mergejoin=off;
+SET LOCAL enable_nestloop=off;
+SET LOCAL enable_hashjoin=on;
+LOCK TABLE public.tasks,public.wallet_funding_requests IN ACCESS SHARE MODE;'''
+        original = 'def capture_sql(schema):\n' + before + '\nFULL_PROJECTION_UNCHANGED\n'
+        rendered = factory.render_snapshot_planner_policy(original, factory.SNAPSHOT_PLANNER_POLICY)
+        self.assertEqual(rendered.replace('SET LOCAL jit=off;\n', '', 1), original)
+        self.assertEqual(rendered.count('SET LOCAL jit=off;'), 1)
+        self.assertEqual(factory.render_snapshot_planner_policy(rendered, factory.SNAPSHOT_PLANNER_POLICY), rendered)
+        for changed in (original.replace('enable_hashjoin=on', 'enable_hashjoin=off'), original + original):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'pinned_rewrite_fragment_changed'):
+                factory.render_snapshot_planner_policy(changed, factory.SNAPSHOT_PLANNER_POLICY)
+
     def test_reviewed_rewrite_accepts_only_the_two_exact_reviewed_forms(self):
         self.assertEqual(factory.reviewed_rewrite('old', 'old', 'new'), 'new')
         self.assertEqual(factory.reviewed_rewrite('new', 'old', 'new'), 'new')
@@ -129,6 +151,40 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         for key in ('execution','approvals','operation_nonces','database_creations','network','production_changes'):
             self.assertEqual(report[key], 0)
         self.assertIn('productSource       = "'+self.closed['application_source']+'"', out['seeder/main.go'])
+
+    def test_snapshot_planner_opt_in_changes_only_planner_and_normal_bundle_bindings(self):
+        original, original_report = self.render()
+        self.assertNotIn('snapshot_planner_policy', original_report)
+        self.assertNotIn('SET LOCAL jit=off;', original['operator-r01/protection.py'])
+        self.config['snapshot_planner_policy'] = factory.SNAPSHOT_PLANNER_POLICY
+        with patch('builtins.exec', side_effect=AssertionError('source rendering executes no code')):
+            out, report = self.render()
+        self.assertEqual(out['operator-r01/protection.py'].replace('SET LOCAL jit=off;\n', '', 1),
+                         original['operator-r01/protection.py'])
+        changed = {name for name in out if out[name] != original[name]}
+        self.assertEqual(changed, {'operator-r01/protection.py', 'qualifier-r05/qualifier_binding.py',
+                                  'production-r01/production_binding.py', 'binding.json'})
+        bundle = factory.sha(factory.canonical({name:factory.sha(out['operator-r01/'+name].encode())
+                                               for name in factory.OPS}))
+        self.assertEqual(report['operator_bundle_sha256'], bundle)
+        self.assertNotEqual(bundle, original_report['operator_bundle_sha256'])
+        self.assertEqual(factory.constants(out['qualifier-r05/qualifier_binding.py'])['OPERATOR_BUNDLE'], bundle)
+        self.assertEqual(factory.constants(out['production-r01/production_binding.py'])['OPERATOR_BUNDLE_SHA256'], bundle)
+        self.assertEqual(json.loads(out['binding.json'])['bundle'], bundle)
+        self.assertEqual(report['qualification_source_closure']['operator-r01/protection.py'],
+                         factory.sha(out['operator-r01/protection.py'].encode()))
+        self.assertEqual(report['snapshot_planner_policy'], factory.SNAPSHOT_PLANNER_POLICY)
+        self.assertFalse(report['snapshot_planner_policy_runtime_qualified'])
+        self.assertIn('prior failure cause not proven', report['snapshot_planner_policy_scope'])
+        self.assertEqual(report['status'], 'SOURCE_ONLY_NOT_RUNTIME_QUALIFIED')
+        self.config.pop('snapshot_planner_policy')
+        self.assertEqual(self.render(), (original, original_report))
+
+    def test_unknown_snapshot_planner_policy_is_rejected_before_rendering(self):
+        self.config['snapshot_planner_policy'] = 'unknown'
+        with patch.object(factory, 'load_templates', side_effect=AssertionError('must reject before reading template')):
+            with self.assertRaisesRegex(ValueError, 'unknown_snapshot_planner_policy'):
+                self.render()
 
     def test_opted_in_recovery_adds_fresh_actual_fifth_case_inside_same39_file_closure(self):
         self.config.update(new_writer_incident_recovery=factory.INCIDENT_RECOVERY_CONTRACT,

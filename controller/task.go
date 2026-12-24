@@ -70,17 +70,19 @@ func GetTask(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "private, no-store")
-	receipt, providerTerminal, receiptErr := service.ProjectH3TaskSubmission(c.Request.Context(), task)
-	if receiptErr != nil {
+	var h3 service.H3TaskProjection
+	var mediaReceipt *service.MediaSubmissionReceipt
+	var providerTerminal bool
+	if model.IsH3Task(task) && task.PrivateData.MediaAdmissionID == "" {
+		h3, err = service.ProjectH3TaskRead(c.Request.Context(), task)
+		mediaReceipt, providerTerminal = h3.Rejected, h3.ProviderTerminal
+	} else {
+		mediaReceipt, providerTerminal, err = service.ProjectMediaTaskSubmission(c.Request.Context(), task)
+	}
+	if err != nil {
 		videoProxyError(c, http.StatusServiceUnavailable, "server_error", "Failed to verify task submission")
 		return
 	}
-	mediaReceipt, mediaTerminal, mediaErr := service.ProjectMediaTaskSubmission(c.Request.Context(), task)
-	if mediaErr != nil {
-		videoProxyError(c, http.StatusServiceUnavailable, "server_error", "Failed to verify task submission")
-		return
-	}
-	providerTerminal = providerTerminal || mediaTerminal
 	createdAt := task.CreatedAt
 	if createdAt == 0 {
 		createdAt = task.SubmitTime
@@ -99,8 +101,19 @@ func GetTask(c *gin.Context) {
 		"created_at":  createdAt,
 		"finished_at": task.FinishTime,
 	}
-	if receipt != nil {
-		response["submission_receipt"] = receipt
+	if h3.Unsent != nil {
+		response["submission_receipt"] = h3.Unsent
+		if task.PrivateData.SubmissionErrorCode == "h3_material_aspect_ratio_invalid" {
+			response["failure_code"] = task.PrivateData.SubmissionErrorCode
+		}
+	}
+	if h3.Rejected != nil {
+		response["failure_code"] = model.H3MaterialRejectedCode
+	}
+	// Identity alone lets the client keep observing an uncertain H3 task.
+	// It never asserts that the provider accepted it or that funds were returned.
+	if h3.AdmissionMatched && task.Status == model.TaskStatusUnknown {
+		response["id"], response["media_kind"] = task.TaskID, model.MediaVideo
 	}
 	if mediaReceipt != nil {
 		response["media_submission_receipt"] = mediaReceipt

@@ -1565,6 +1565,13 @@ func respondH3NotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, prot
 	c.Header("X-New-Api-Task-Id", h3.Task.TaskID)
 	body := gin.H{"code": taskErr.Code, "message": taskErr.Message, "data": taskErr.Data}
 	receipt := h3.NotSubmittedReceipt
+	var material *service.H3MaterialValidationError
+	if taskErr.Code == "h3_material_aspect_ratio_invalid" && errors.As(taskErr.Error, &material) && material.Code == taskErr.Code {
+		body["material_error"] = gin.H{
+			"kind": material.Kind, "index": material.KindIndex, "content_index": material.ContentIndex,
+			"width": material.Width, "height": material.Height,
+		}
+	}
 	body["id"], body["task_id"] = receipt.ID, receipt.TaskID
 	body["submission_code"], body["submission_state"] = receipt.SubmissionCode, receipt.SubmissionState
 	body["billing_state"], body["upstream_submitted"] = receipt.BillingState, receipt.UpstreamSubmitted
