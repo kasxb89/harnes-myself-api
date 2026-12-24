@@ -125,6 +125,10 @@ def render_incident_qualification(out, cases, policy_hash, port_base):
     before='args.port not in ('+','.join(str(port_base+4*i+1) for i in range(4))+')'
     after='args.port not in ('+','.join(str(port_base+4*i+1) for i in range(len(cases)))+')'
     out[path] = once(out[path], before, after)
+    path = 'seeder/main.go'
+    before='`^('+'|'.join(str(port_base+4*i+1) for i in range(4))+')$`'
+    after='`^('+'|'.join(str(port_base+4*i+1) for i in range(len(cases)))+')$`'
+    out[path] = once(out[path], before, after)
     path = 'production-r01/CREATE-ONLY.py'
     text = once(out[path], "set(q['cases'])=={'positive','commit-ack-loss','prestart-recovery','poststart-no-old'}",
         "set(q['cases'])=={'positive','commit-ack-loss','prestart-recovery','poststart-no-old','queue-incident-new-writer'}")

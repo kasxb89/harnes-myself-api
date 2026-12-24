@@ -274,6 +274,41 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
                 exec(compile(ast.Module(body=[route],type_ignores=[]),'<pure-finish-result-route>','exec'),namespace)
                 self.assertEqual(namespace['result'],'/new-synthetic/FAULT-RESULT-same-original-nonce.json')
 
+    def test_opted_in_recovery_adds_only_the_exact_fifth_seeder_supplier_port(self):
+        original, _ = self.render()
+        source = original['seeder/main.go']
+        # This deliberately recognizes only the finite anchored decimal-port
+        # grammar, not arbitrary Go/Python regular-expression equivalence.
+        def admitted_ports(text):
+            patterns = re.findall(r'regexp\.MustCompile\(`(\^\([0-9|]+\)\$)`\)\.MatchString\(base\.Port\(\)\)', text)
+            self.assertEqual(len(patterns), 1)
+            pattern = patterns[0]
+            values = pattern[2:-2].split('|')
+            self.assertTrue(values and all(re.fullmatch('[1-9][0-9]{0,4}', value) for value in values))
+            self.assertEqual(len(values), len(set(values)))
+            ports = {int(value) for value in values}
+            self.assertTrue(all(1 <= value <= 65535 for value in ports))
+            self.assertEqual(pattern, '^('+'|'.join(values)+')$')
+            for port in range(1, 65536):
+                self.assertEqual(re.fullmatch(pattern, str(port)) is not None, port in ports)
+            for invalid in ('0', '65536', '056121', '56121x', '', 'localhost:56121'):
+                self.assertIsNone(re.fullmatch(pattern, invalid))
+            return pattern, ports
+        original_pattern, original_ports = admitted_ports(source)
+        self.assertEqual(original_ports, {56121, 56125, 56129, 56133})
+        self.config.update(new_writer_incident_recovery=factory.INCIDENT_RECOVERY_CONTRACT,
+            incident_recovery_policy_sha256=factory.sha(Path(factory.incident_recovery.__file__).read_bytes()))
+        self.config['case_scopes']['queue-incident-new-writer'] = 'harnes-qual-737674df-'+'6'*32
+        out, report = self.render()
+        current_pattern, current_ports = admitted_ports(out['seeder/main.go'])
+        self.assertEqual(current_ports, {56121, 56125, 56129, 56133, 56137})
+        self.assertEqual(out['seeder/main.go'].replace(current_pattern, original_pattern, 1), source)
+        self.assertEqual(report['sources']['seeder/main.go'], factory.sha(out['seeder/main.go'].encode()))
+        self.config.pop('new_writer_incident_recovery')
+        self.config.pop('incident_recovery_policy_sha256')
+        self.config['case_scopes'].pop('queue-incident-new-writer')
+        self.assertEqual(self.render()[0]['seeder/main.go'], source)
+
     def test_opted_in_policy_requires_exact_source_binding_and_new_distinct_scope(self):
         self.config.update(new_writer_incident_recovery=factory.INCIDENT_RECOVERY_CONTRACT,
             incident_recovery_policy_sha256='0'*64)
