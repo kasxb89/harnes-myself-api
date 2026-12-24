@@ -90,8 +90,16 @@ def selected_cases(config):
     return CASES + (('queue-incident-new-writer',) if contract is not None else ())
 
 
-def render_incident_qualification(out, cases, policy_hash):
+def render_incident_qualification(out, cases, policy_hash, port_base):
     """Only the opted-in new text closure receives the fifth actual case."""
+    path = 'qualifier-r05/harness.py'
+    before='ports[0] in ('+','.join(str(port_base+4*i) for i in range(4))+')'
+    after='ports[0] in ('+','.join(str(port_base+4*i) for i in range(len(cases)))+')'
+    out[path] = once(out[path], before, after)
+    path = 'qualifier-r05/supplier_stub.py'
+    before='args.port not in ('+','.join(str(port_base+4*i+1) for i in range(4))+')'
+    after='args.port not in ('+','.join(str(port_base+4*i+1) for i in range(len(cases)))+')'
+    out[path] = once(out[path], before, after)
     path = 'production-r01/CREATE-ONLY.py'
     text = once(out[path], "set(q['cases'])=={'positive','commit-ack-loss','prestart-recovery','poststart-no-old'}",
         "set(q['cases'])=={'positive','commit-ack-loss','prestart-recovery','poststart-no-old','queue-incident-new-writer'}")
@@ -346,7 +354,8 @@ def validate_config(config):
          and all(type(v) is str and re.fullmatch(qual_prefix+'[0-9a-f]{32}', v) for v in scopes.values())
          and len({v[-32:-20] for v in scopes.values()}) == len(cases), 'distinct_new_scopes_required')
     port = config.get('port_base')
-    need(type(port) is int and 20000 <= port <= 65001-4*len(cases), 'bounded_case_ports_required')
+    maximum_port_base = 64980 if len(cases) == 5 else 64985
+    need(type(port) is int and 20000 <= port <= maximum_port_base, 'bounded_case_ports_required')
     need(type(config.get('deployment_source')) is str
          and re.fullmatch('[0-9a-f]{40}', config['deployment_source']), 'deployment_source_role_required')
     refs = config.get('actual_artifact_refs')
@@ -516,7 +525,7 @@ def prepare(config):
         out[path] = incident_recovery.render_driver(out[path], recovery_raw.decode(), sha(recovery_raw))
         fault_path = 'qualifier-r05/fault_wrapper.py'
         out[fault_path] = incident_recovery.render_fault_wrapper(out[fault_path])
-        render_incident_qualification(out, cases, sha(recovery_raw))
+        render_incident_qualification(out, cases, sha(recovery_raw), config['port_base'])
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})

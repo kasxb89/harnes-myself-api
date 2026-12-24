@@ -150,6 +150,34 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.assertEqual(text.count("durable(self.j.path/'FAILED.json'"),1)
         self.assertIn("postwarm_queue_incident_new_writer_qualified=True",out['case-runner-r09/case_chain.py'])
         self.assertIn("if c=='queue-incident-new-writer'",out['templates-r09/verify_aggregate.py'])
+        harness_tree=ast.parse(out['qualifier-r05/harness.py'])
+        constructor=next(fn for cls in harness_tree.body if isinstance(cls,ast.ClassDef) and cls.name=='Harness'
+                         for fn in cls.body if isinstance(fn,ast.FunctionDef) and fn.name=='__init__')
+        port_admission=next(node for node in constructor.body if isinstance(node,ast.Expr)
+            and isinstance(node.value,ast.Call) and len(node.value.args)==2
+            and isinstance(node.value.args[1],ast.Constant)
+            and node.value.args[1].value=='exact CB4DCC isolated port group')
+        def need_ports(ok,label):
+            if not ok:raise ValueError(label)
+        for index in range(6):
+            start=self.config['port_base']+4*index
+            namespace=dict(ports=list(range(start,start+4)),need=need_ports)
+            statement=compile(ast.Module(body=[port_admission],type_ignores=[]),'<pure-rendered-Harness-port-admission>','exec')
+            if index<5:exec(statement,namespace)
+            else:
+                with self.assertRaisesRegex(ValueError,'exact CB4DCC isolated port group'):exec(statement,namespace)
+        stub_tree=ast.parse(out['qualifier-r05/supplier_stub.py'])
+        stub_main=next(node for node in stub_tree.body if isinstance(node,ast.FunctionDef) and node.name=='main')
+        supplier_admission=next(node for node in stub_main.body if isinstance(node,ast.If)
+            and any(isinstance(child,ast.Constant) and child.value=='bounded fixture nonce/port required'
+                    for child in ast.walk(node)))
+        for index in range(6):
+            namespace=dict(args=types.SimpleNamespace(nonce='1'*32,port=self.config['port_base']+4*index+1),
+                root=Path('/root/synthetic-'+'1'*32),re=re)
+            statement=compile(ast.Module(body=[supplier_admission],type_ignores=[]),'<pure-rendered-supplier-port-admission>','exec')
+            if index<5:exec(statement,namespace)
+            else:
+                with self.assertRaisesRegex(SystemExit,'bounded fixture nonce/port required'):exec(statement,namespace)
         create_tree=ast.parse(out['production-r01/CREATE-ONLY.py'])
         required_labels={'full_current_qualification_required','actual_queue_incident_new_writer_qualification_required'}
         admission=[node for node in ast.walk(create_tree) if isinstance(node,ast.Expr)
@@ -196,6 +224,15 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.config['case_scopes']['queue-incident-new-writer']='harnes-qual-737674df-'+'6'*32
         with self.assertRaisesRegex(ValueError,'explicit_current_incident_recovery_source_hash_required'):
             self.render()
+        self.config['port_base']=64980
+        factory.validate_config(self.config)
+        self.config['port_base']=64981
+        with self.assertRaisesRegex(ValueError,'bounded_case_ports_required'):
+            factory.validate_config(self.config)
+        del self.config['new_writer_incident_recovery']
+        self.config['case_scopes'].pop('queue-incident-new-writer')
+        self.config['port_base']=64985
+        factory.validate_config(self.config)
 
     def test_current505_template_pin_checks39_original_hashes_without_loading_a_driver(self):
         path=CURRENT/'stage2-whole-sources-r02'
