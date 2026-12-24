@@ -150,6 +150,32 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.assertEqual(text.count("durable(self.j.path/'FAILED.json'"),1)
         self.assertIn("postwarm_queue_incident_new_writer_qualified=True",out['case-runner-r09/case_chain.py'])
         self.assertIn("if c=='queue-incident-new-writer'",out['templates-r09/verify_aggregate.py'])
+        create_tree=ast.parse(out['production-r01/CREATE-ONLY.py'])
+        required_labels={'full_current_qualification_required','actual_queue_incident_new_writer_qualification_required'}
+        admission=[node for node in ast.walk(create_tree) if isinstance(node,ast.Expr)
+            and isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name)
+            and node.value.func.id=='need' and len(node.value.args)==2
+            and isinstance(node.value.args[1],ast.Constant) and node.value.args[1].value in required_labels]
+        self.assertEqual(len(admission),2)
+        def require(ok,label):
+            if not ok:raise ValueError(label)
+        q=dict(request_id='new-request',source='new-source',old_source='old-source',domain='synthetic',
+            paid=0,new_backups=0,production_DBcopies=0,cases={name:{} for name in factory.selected_cases(self.config)},
+            prestart_current_DB_recovery_qualified=True,poststart_no_old_restart_qualified=True,
+            unknown_ACK_no_repeat_qualified=True,postwarm_queue_incident_new_writer_qualified=True,
+            incident_recovery_policy_sha256=self.config['incident_recovery_policy_sha256'])
+        for mutation in ('none','four_only','missing_postwarm','changed_policy'):
+            with self.subTest(pure_create_admission=mutation):
+                value=copy.deepcopy(q)
+                if mutation=='four_only':value['cases'].pop('queue-incident-new-writer')
+                if mutation=='missing_postwarm':value['postwarm_queue_incident_new_writer_qualified']=False
+                if mutation=='changed_policy':value['incident_recovery_policy_sha256']='0'*64
+                namespace=dict(q=value,REQUEST='new-request',SOURCE='new-source',
+                    binding=types.SimpleNamespace(OLD_SOURCE='old-source'),need=require)
+                executable=compile(ast.Module(body=admission,type_ignores=[]),'<pure-create-qualification-only>','exec')
+                if mutation=='none':exec(executable,namespace)
+                else:
+                    with self.assertRaises(ValueError):exec(executable,namespace)
         fn=next(node for node in ast.parse(out['case-runner-r09/case_chain.py']).body
                 if isinstance(node,ast.FunctionDef) and node.name=='close_or_finish')
         finishing=next(node for node in fn.body if isinstance(node,ast.If)

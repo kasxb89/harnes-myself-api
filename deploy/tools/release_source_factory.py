@@ -92,6 +92,15 @@ def selected_cases(config):
 
 def render_incident_qualification(out, cases, policy_hash):
     """Only the opted-in new text closure receives the fifth actual case."""
+    path = 'production-r01/CREATE-ONLY.py'
+    text = once(out[path], "set(q['cases'])=={'positive','commit-ack-loss','prestart-recovery','poststart-no-old'}",
+        "set(q['cases'])=={'positive','commit-ack-loss','prestart-recovery','poststart-no-old','queue-incident-new-writer'}")
+    text = once(text, "         'full_current_qualification_required')\n",
+        "         'full_current_qualification_required')\n"
+        "    need(q.get('postwarm_queue_incident_new_writer_qualified') is True\n"
+        "         and q.get('incident_recovery_policy_sha256')=="+repr(policy_hash)+",\n"
+        "         'actual_queue_incident_new_writer_qualification_required')\n")
+    out[path] = text
     for name in ('CASE-RUNNER-R09.py', 'run_native_case_r09.py'):
         path = 'case-runner-r09/' + name
         out[path] = assignments(out[path], {'CASES': cases})

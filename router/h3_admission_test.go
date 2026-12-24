@@ -1344,6 +1344,12 @@ func TestH3AdmissionMaterialAspectPrecheckPreventsFundingAndPreservesReferences(
 				assert.Equal(t, model.H3Released, admission.State)
 				assert.Zero(t, admission.SendingAt)
 				assert.Equal(t, "not_charged", admission.BillingState)
+				if tc.name == "too-wide" {
+					captureH3ReceiptFixture(t, "post_h3_material_preflight_not_charged", w)
+					get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routeradmin")
+					require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+					captureH3ReceiptFixture(t, "get_h3_material_preflight_not_charged", get)
+				}
 				return
 			}
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
