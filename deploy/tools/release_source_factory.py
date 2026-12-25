@@ -25,6 +25,7 @@ CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff98
 FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb80013bab1b28cd9e3df'
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
+RECOVERY_ALLOCATION_POLICY = 'recovery_8000_within_11000_v1'
 CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
 OPS = ('cutover_driver.py', 'runtime_io.py', 'protection.py', 'auth_capture.py',
        'auth_session_evidence.py', 'prepare_cas.py', 'shutdown_tail.py',
@@ -97,6 +98,26 @@ def selected_snapshot_planner_policy(config):
     need(value is None or value == SNAPSHOT_PLANNER_POLICY,
          'unknown_snapshot_planner_policy')
     return value
+
+
+def render_recovery_allocation(out, selected):
+    """Reallocate an explicit 500ms inside the same outer hold deadline.
+
+    The extra reserve tightens pre-stop admission. This source-only profile
+    needs fresh qualification; it does not change prior failed evidence or
+    grant a longer bridge/client deadline.
+    """
+    need(selected in (None, RECOVERY_ALLOCATION_POLICY), 'unknown_recovery_allocation_policy')
+    if selected is None:
+        return
+    counts = {'templates-r09/PREPARE-INPUT.UNARMED.template.json':2,
+              'templates-r09/verify_aggregate.py':2,
+              'case-runner-r09/case_chain.py':4,
+              'production-r01/PRODUCER.py':2}
+    for path, count in counts.items():
+        need(out[path].count('7500') == count, 'recovery_allocation_fragment_count:'+path)
+    for path in counts:
+        out[path] = out[path].replace('7500', '8000')
 
 
 def render_snapshot_planner_policy(text, selected):
@@ -497,6 +518,8 @@ def nested_assignment(text, name, value):
 
 def prepare(config):
     prefix, qual_prefix = validate_config(config)
+    recovery_allocation = config.get('recovery_allocation_policy')
+    need(recovery_allocation in (None, RECOVERY_ALLOCATION_POLICY), 'unknown_recovery_allocation_policy')
     cases = selected_cases(config)
     snapshot_planner_policy = selected_snapshot_planner_policy(config)
     recovery_raw = None
@@ -573,6 +596,7 @@ def prepare(config):
         render_incident_qualification(out, cases, sha(recovery_raw), config['port_base'])
     path = 'operator-r01/protection.py'
     out[path] = render_snapshot_planner_policy(out[path], snapshot_planner_policy)
+    render_recovery_allocation(out, recovery_allocation)
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})
@@ -699,6 +723,10 @@ def prepare(config):
         report.update(snapshot_planner_policy=snapshot_planner_policy,
             snapshot_planner_policy_runtime_qualified=False,
             snapshot_planner_policy_scope='transaction-local JIT only; full snapshot and timing limits unchanged; prior failure cause not proven')
+    if recovery_allocation is not None:
+        report.update(recovery_allocation_policy=recovery_allocation,
+            recovery_allocation_runtime_qualified=False,
+            recovery_allocation_scope='8000ms reserve/maximum inside unchanged 11000ms hold, 12000ms client, 750ms resume margin, 6500ms forwarding; fresh qualification required')
     return out, report
 
 

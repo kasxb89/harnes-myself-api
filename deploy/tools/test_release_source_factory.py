@@ -544,6 +544,40 @@ class InheritedFiveCaseLibraryTests(unittest.TestCase):
         self.assertEqual(report['planned_qualification_cases'],list(factory.selected_cases(config)))
         self.assertEqual(report['execution'],0)
 
+    def test_recovery_allocation_is_explicit_finite_and_keeps_outer_deadlines(self):
+        original,_ = factory.load_templates(self.config())
+        same = dict(original)
+        factory.render_recovery_allocation(same, None)
+        self.assertEqual(same, original)
+        out = dict(original)
+        factory.render_recovery_allocation(out, factory.RECOVERY_ALLOCATION_POLICY)
+        changed = {name for name in out if out[name] != original[name]}
+        self.assertEqual(changed, {'templates-r09/PREPARE-INPUT.UNARMED.template.json',
+            'templates-r09/verify_aggregate.py','case-runner-r09/case_chain.py',
+            'production-r01/PRODUCER.py'})
+        template=json.loads(out['templates-r09/PREPARE-INPUT.UNARMED.template.json'])
+        self.assertEqual(template['driver_timing']['recovery_reserve_ms'],8000)
+        self.assertEqual(template['driver_recovery']['maximum_ms'],8000)
+        self.assertEqual(template['driver_timing']['hold_ms'],11000)
+        self.assertEqual(template['driver_timing']['client_budget_ms'],12000)
+        self.assertEqual(template['driver_timing']['resume_margin_ms'],750)
+        self.assertEqual(template['driver_timing']['qualified_forward_remaining_ms'],6500)
+        # Reserve consumes admission time before STOP; it does not grant a
+        # longer overall hold or weaken the authoritative recovery algorithm.
+        self.assertLess(8000+750,11000)
+        self.assertEqual(out['operator-r01/cutover_driver.py'],original['operator-r01/cutover_driver.py'])
+        self.assertEqual(out['operator-r01/runtime_io.py'],original['operator-r01/runtime_io.py'])
+        self.assertEqual(out['operator-r01/protection.py'],original['operator-r01/protection.py'])
+        for name in changed:
+            if name.endswith('.py'):
+                compile(out[name],name,'exec')
+        with self.assertRaisesRegex(ValueError,'unknown_recovery_allocation_policy'):
+            factory.render_recovery_allocation(dict(original),'unbounded')
+        damaged=dict(original)
+        damaged['production-r01/PRODUCER.py'] += '\n# 7500\n'
+        with self.assertRaisesRegex(ValueError,'recovery_allocation_fragment_count'):
+            factory.render_recovery_allocation(damaged,factory.RECOVERY_ALLOCATION_POLICY)
+
 
 if __name__ == '__main__':
     unittest.main()
