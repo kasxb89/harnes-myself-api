@@ -130,11 +130,11 @@ type mediaContractSource struct {
 	CheckedAt string `json:"checked_at"`
 }
 
-// Binds this parameter refresh to SHA256(previous snapshot || fresh image
-// response || fresh video response), preserving original bytes in that order.
+// Binds this parameter refresh to SHA256(previous snapshot || fresh video
+// response), preserving original bytes in that order.
 // Original source records and model identities remain independently retained.
 // This is source evidence, not account availability or paid qualification.
-const reviewedMediaContractSourceSHA256 = "44c185cc8ea4aea0bc5b001b6e061e566143e4fb40e0acc24f265b4dd8836454"
+const reviewedMediaContractSourceSHA256 = "70b469bd4099dedcb438c0c3c0339ef634488f4ae7413e5b4819f96621691b09"
 
 var mediaContracts, mediaContractError = loadMediaContracts()
 
@@ -143,7 +143,7 @@ func loadMediaContracts() (mediaContractSnapshot, error) {
 	if err := common.Unmarshal(mediaContractData, &snapshot); err != nil {
 		return snapshot, err
 	}
-	if snapshot.SchemaVersion != 1 || snapshot.CheckedAt != "2026-12-20T07:27:53.214488+00:00" || snapshot.SourceSHA256 != reviewedMediaContractSourceSHA256 || len(snapshot.Sources) != 13 || len(snapshot.Models) != 75 {
+	if snapshot.SchemaVersion != 1 || snapshot.CheckedAt != "2026-12-25T03:34:54.842416+00:00" || snapshot.SourceSHA256 != reviewedMediaContractSourceSHA256 || len(snapshot.Sources) != 14 || len(snapshot.Models) != 75 {
 		return snapshot, errors.New("invalid YCAPI media contract snapshot")
 	}
 	for _, source := range snapshot.Sources {

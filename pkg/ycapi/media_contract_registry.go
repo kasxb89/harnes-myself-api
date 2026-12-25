@@ -27,6 +27,12 @@ var previous1218MediaContractData []byte
 //go:embed media-contracts-b7-compat.json
 var previousB7MediaContractData []byte
 
+// These eight released63 contracts retain their exact interpretation and
+// original operation recovery after the next source-only parameter refresh.
+//
+//go:embed media-contracts-63-compat.json
+var previous63MediaContractData []byte
+
 var registeredMediaContracts map[string]map[string]MediaContract
 
 func init() {
@@ -43,6 +49,34 @@ func init() {
 	registeredMediaContracts = map[string]map[string]MediaContract{}
 	for _, current := range mediaContracts.Models {
 		registeredMediaContracts[current.ID] = map[string]MediaContract{MediaContractSHA256(current): current}
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(previous63MediaContractData)) != "66e75fd75d101a364737ec769930d23f0b96c0b77e9f6512550d5a9b856a2809" {
+		panic("invalid released63 YCAPI protocol source")
+	}
+	var previous63 mediaContractSnapshot
+	if common.Unmarshal(previous63MediaContractData, &previous63) != nil || previous63.SchemaVersion != 1 || previous63.CheckedAt != "2026-12-20T07:27:53.214488+00:00" || previous63.SourceSHA256 != "44c185cc8ea4aea0bc5b001b6e061e566143e4fb40e0acc24f265b4dd8836454" || len(previous63.Sources) != 0 || len(previous63.Models) != 8 {
+		panic("invalid released63 YCAPI protocol snapshot")
+	}
+	expected63 := map[string]bool{
+		"ycapi-seedance-2-5-special":      true,
+		"ycapi-seedance-2-0-special":      true,
+		"ycapi-magi-2-special":            true,
+		"ycapi-muse-video":                true,
+		"ycapi-kling-v4":                  true,
+		"ycapi-minimax-h3":                true,
+		"ycapi-veo-4-omni":                true,
+		"ycapi-seedance-2-0-ecom-special": true,
+	}
+	for _, old := range previous63.Models {
+		current, known := LookupMediaContract(old.ID)
+		if !known || !expected63[old.ID] || old.NativeID != current.NativeID || old.Kind != current.Kind || old.UpstreamPublicID != current.UpstreamPublicID || old.Available != current.Available {
+			panic("released63 YCAPI protocol identity changed")
+		}
+		delete(expected63, old.ID)
+		registeredMediaContracts[old.ID][MediaContractSHA256(old)] = old
+	}
+	if len(expected63) != 0 {
+		panic("released63 YCAPI protocol identities are missing")
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(previousB7MediaContractData)) != "6c26cba3e14aa68e39537af99ad08c66e24b2ad3dde9d5883d63c12fce5ee447" {
 		panic("invalid b7 YCAPI protocol source")

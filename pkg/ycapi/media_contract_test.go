@@ -235,9 +235,11 @@ func TestMediaContractConditionalFormatsAndUnavailableChoices(t *testing.T) {
 	params["quality"] = "high"
 	_, err = ValidateMediaContractParams("gpt-image-2.6-flare", params, nil)
 	require.ErrorContains(t, err, "unavailable for the selected controls")
-	_, err = ValidateMediaContractParams("seedance-2-5-special", map[string]any{"mode": "text-to-video", "prompt": "A calm shot", "resolution": "1080p"}, nil)
+	releasedSpecial, found := lookupReleased63OrUnchangedMediaContract("seedance-2-5-special")
+	require.True(t, found)
+	_, err = ValidateMediaContractParamsFor(releasedSpecial, map[string]any{"mode": "text-to-video", "prompt": "A calm shot", "resolution": "1080p"}, nil)
 	require.ErrorContains(t, err, "resolution", "1080p retains an empty mode condition despite removal of the available=false flag")
-	_, err = ValidateMediaContractParams("seedance-2-5-special", map[string]any{"mode": "text-to-video", "prompt": "A calm shot", "resolution": "2160p"}, nil)
+	_, err = ValidateMediaContractParamsFor(releasedSpecial, map[string]any{"mode": "text-to-video", "prompt": "A calm shot", "resolution": "2160p"}, nil)
 	require.ErrorContains(t, err, "resolution")
 	_, err = ValidateMediaContractParams("grok-imagine-video", map[string]any{"mode": "extend", "duration": "10", "prompt": "Continue"}, nil)
 	require.ErrorContains(t, err, "source video", "the restored current supplier option still requires its original material role")
@@ -828,7 +830,7 @@ func TestMediaRuntimeVideoBatchNeedsSeparateMeterQualification(t *testing.T) {
 	}
 }
 
-func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
+func TestMediaContractReleased63SixDeclarationDrift(t *testing.T) {
 	assets := map[string]MediaAssetMetadata{}
 	images, videos, audios := []string{}, []string{}, []string{}
 	for i := range 11 {
@@ -843,9 +845,9 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 		assets[audio] = MediaAssetMetadata{Kind: "audio", Bytes: 1024, DurationSeconds: 2, MIMEType: "audio/mpeg", Format: "mp3"}
 	}
 	for _, id := range []string{"mj_imagine", "magi-2", "magi-2-special", "veo-4-omni", "omni-flash-1-2", "pixverse-c1"} {
-		contract, ok := LookupMediaContract(id)
+		contract, ok := lookupReleased63OrUnchangedMediaContract(id)
 		require.True(t, ok)
-		schema, ok := MediaContractSchema(id)
+		schema, ok := MediaContractSchemaFor(contract)
 		require.True(t, ok)
 		fields, err := AssetFields(contract)
 		require.NoError(t, err)
@@ -984,8 +986,10 @@ func TestMediaContractFreshSixDeclarationDrift(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before, err := common.Marshal(tc.params)
 			require.NoError(t, err)
-			normalized, quoteErr := ValidateMediaContractParams(tc.model, tc.params, assets)
-			wire, runtimeErr := BuildMediaRuntimeRequest(tc.model, tc.params, tc.model+"@synthetic-local-only", "task-drift6-original-uuid", tc.intent)
+			contract, found := lookupReleased63OrUnchangedMediaContract(tc.model)
+			require.True(t, found)
+			normalized, quoteErr := ValidateMediaContractParamsFor(contract, tc.params, assets)
+			wire, runtimeErr := BuildMediaRuntimeRequestFor(contract, tc.params, tc.model+"@synthetic-local-only", "task-drift6-original-uuid", tc.intent)
 			if tc.quoteFailure == "" {
 				require.NoError(t, quoteErr)
 			} else {
@@ -1189,7 +1193,9 @@ func TestMediaContractRegistryKeepsOldAndNewDefaultsAndRulesSeparate(t *testing.
 	assert.Error(t, ValidateMediaParameterConditions(current, flashDraft), "new draft restriction is applied only to its exact refreshed contract")
 
 	old = byID["ycapi-magi-2-special"]
-	current, found = LookupMediaContract(old.ID)
+	// The disabled-mode assertion belongs to the released63 contract; the
+	// fresh source declaration does not activate this model.
+	current, found = lookupReleased63OrUnchangedMediaContract(old.ID)
 	require.True(t, found)
 	assert.True(t, old.Available)
 	assert.False(t, current.Available)
