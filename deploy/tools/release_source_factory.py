@@ -120,6 +120,20 @@ def render_recovery_allocation(out, selected):
         out[path] = out[path].replace('7500', '8000')
 
 
+def render_process_disappearance(text):
+    """ESRCH while reading procfs means the exact process has disappeared."""
+    nodes = [n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef)
+             and n.name == 'proc_identity']
+    need(len(nodes) == 1, 'one_proc_identity_definition_required')
+    node = nodes[0]
+    lines = text.splitlines(keepends=True)
+    before = ''.join(lines[node.lineno-1:node.end_lineno])
+    after = reviewed_rewrite(before, '    except FileNotFoundError:\n',
+        '    except (FileNotFoundError, ProcessLookupError):\n')
+    lines[node.lineno-1:node.end_lineno] = [after]
+    return ''.join(lines)
+
+
 def render_snapshot_planner_policy(text, selected):
     """Opt in to one transaction-local planner change, never a lighter DTO.
 
@@ -597,6 +611,8 @@ def prepare(config):
     path = 'operator-r01/protection.py'
     out[path] = render_snapshot_planner_policy(out[path], snapshot_planner_policy)
     render_recovery_allocation(out, recovery_allocation)
+    path = 'operator-r01/runtime_io.py'
+    out[path] = render_process_disappearance(out[path])
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})

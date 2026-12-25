@@ -463,6 +463,23 @@ FIVE_CASE_LIBRARY = EVIDENCE / 'h3-settlement-20261224-f192ce74/stage8-whole-sou
 @unittest.skipUnless((FIVE_CASE_LIBRARY/'SOURCE-GENERATION-RECEIPT.json').is_file(),
                      'reviewed five-case text library required')
 class InheritedFiveCaseLibraryTests(unittest.TestCase):
+    def test_disappearing_procfs_identity_accepts_only_actual_absence(self):
+        original,_=factory.load_templates(self.config())
+        before=original['operator-r01/runtime_io.py']
+        text=factory.render_process_disappearance(before)
+        self.assertEqual(text.replace('except (FileNotFoundError, ProcessLookupError):',
+                                     'except FileNotFoundError:'),before)
+        self.assertEqual(factory.render_process_disappearance(text),text)
+        tree=ast.parse(text)
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='proc_identity')
+        namespace={'Path':Path}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'proc_identity-test','exec'),namespace)
+        for error in (FileNotFoundError(),ProcessLookupError()):
+            with patch.object(Path,'read_text',side_effect=error):
+                self.assertIsNone(namespace['proc_identity'](12345))
+        with patch.object(Path,'read_text',side_effect=PermissionError()):
+            with self.assertRaises(PermissionError):namespace['proc_identity'](12345)
+
     def config(self):
         request = '11111111-2222-4333-8444-555555555555'
         return dict(schema=1, request_id=request, execution=False, new_backups=0,
