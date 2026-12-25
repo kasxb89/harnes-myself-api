@@ -99,7 +99,7 @@ func MediaGenerationModels(c *gin.Context) {
 		mediaV2Error(c, err)
 		return
 	}
-	mediaV2Success(c, gin.H{"models": models, "capabilities": service.MediaGenerationCatalogCapabilities(maxUploadBytes)})
+	serveCatalogJSON(c, gin.H{"success": true, "data": gin.H{"models": models, "capabilities": service.MediaGenerationCatalogCapabilities(maxUploadBytes)}})
 }
 
 func UploadMediaGenerationAsset(c *gin.Context) {

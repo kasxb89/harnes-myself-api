@@ -147,7 +147,7 @@ func GetPricing(c *gin.Context) {
 	if revision != "" {
 		response["model_config_revision"] = revision
 	}
-	c.JSON(200, response)
+	serveCatalogJSON(c, response)
 }
 
 type modelSquareUsage struct {

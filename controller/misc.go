@@ -208,7 +208,7 @@ func GetStatus(c *gin.Context) {
 		data["custom_oauth_providers"] = providersInfo
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	serveCatalogJSON(c, gin.H{
 		"success": true,
 		"message": "",
 		"data":    data,

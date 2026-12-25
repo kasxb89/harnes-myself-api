@@ -72,7 +72,7 @@ func TestGetStatusExposesDesktopUpdatePlatformFeedsWithoutCredentials(t *testing
 	require.Equal(t, http.StatusOK, response.Code)
 	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &payload))
 	require.True(t, payload.Success)
-	assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	assert.Equal(t, "private, no-cache", response.Header().Get("Cache-Control"))
 	assert.Equal(t, system_setting.DesktopUpdateStatus{
 		Enabled: true, Channel: "nightly", Feeds: map[string]string{
 			"mac-arm64": "https://updates.example.com/mac-arm64/", "mac-x64": "", "win-x64": "",

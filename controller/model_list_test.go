@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
@@ -31,6 +32,188 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestCatalogHTTPRevalidation(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	withSelfUseModeDisabled(t)
+	const name = "synthetic-catalog-573aad38"
+	withModelListFixtureTariffs(t, name)
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Option{}))
+	previousMemory := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousMemory })
+	common.OptionMapRWMutex.Lock()
+	previousOptions := common.OptionMap
+	common.OptionMap = maps.Clone(common.OptionMap)
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	delete(common.OptionMap, model.ModelConfigurationKey)
+	delete(common.OptionMap, "HeaderNavModules")
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousOptions
+		common.OptionMapRWMutex.Unlock()
+		model.InvalidatePricingCache()
+	})
+	previousGroups, previousRatios := setting.UserUsableGroups2JSONString(), ratio_setting.GroupRatio2JSONString()
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios))
+	})
+	users := []model.User{
+		{Id: 57301, Username: "synthetic-catalog-a", AffCode: "catalog573a", Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1},
+		{Id: 57302, Username: "synthetic-catalog-b", AffCode: "catalog573b", Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1},
+	}
+	require.NoError(t, db.Create(&users).Error)
+	tokens := []model.Token{
+		{UserId: users[0].Id, Key: "synthetic573a", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true},
+		{UserId: users[1].Id, Key: "synthetic573b", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true},
+	}
+	require.NoError(t, db.Create(&tokens).Error)
+	require.NoError(t, db.Create(&model.Ability{Model: name, Group: "default", ChannelId: 1, Enabled: true}).Error)
+	model.InvalidatePricingCache()
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", "16777216")
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) { c.Header("Vary", "Origin"); c.Next() })
+	engine.GET("/api/status", GetStatus)
+	engine.GET("/api/pricing", middleware.HeaderNavModuleAuth("pricing"), GetPricing)
+	engine.GET("/v1/models", middleware.TokenAuth(), func(c *gin.Context) { ListModels(c, constant.ChannelTypeOpenAI) })
+	engine.GET("/v1/media-v2/models", middleware.TokenAuth(), MediaGenerationModels)
+	type observation struct {
+		Case         string   `json:"case"`
+		Path         string   `json:"path"`
+		Status       int      `json:"status"`
+		ETag         string   `json:"etag"`
+		CacheControl string   `json:"cache_control"`
+		Vary         []string `json:"vary"`
+		Body         string   `json:"body"`
+		BodySHA256   string   `json:"body_sha256"`
+	}
+	var observed []observation
+	read := func(label, path, key, etag string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if key != "" {
+			r.Header.Set("Authorization", "Bearer "+key)
+		}
+		if etag != "" {
+			r.Header.Set("If-None-Match", etag)
+		}
+		for key, value := range headers {
+			r.Header.Set(key, value)
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, r)
+		observed = append(observed, observation{label, path, w.Code, w.Header().Get("ETag"),
+			w.Header().Get("Cache-Control"), w.Header().Values("Vary"), w.Body.String(), fmt.Sprintf("%x", sha256.Sum256(w.Body.Bytes()))})
+		return w
+	}
+	initial := map[string]*httptest.ResponseRecorder{}
+	for _, path := range []string{"/api/status", "/api/pricing", "/v1/models", "/v1/media-v2/models"} {
+		key := ""
+		if strings.HasPrefix(path, "/v1/") {
+			key = tokens[0].Key
+		}
+		first := read("initial "+path, path, key, "", nil)
+		require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+		require.Regexp(t, `^W/"[a-f0-9]{64}"$`, first.Header().Get("ETag"))
+		assert.Equal(t, "private, no-cache", first.Header().Get("Cache-Control"))
+		vary := strings.ToLower(strings.Join(first.Header().Values("Vary"), ","))
+		for _, header := range []string{"Origin", "Authorization", "Cookie", "Accept-Encoding", "X-Api-Key", "Anthropic-Version", "X-Goog-Api-Key", "X-Yunshu-Model-Limits-Version", "X-Yunshu-Media-Batch-Version", "X-Yunshu-Media-Pricing-Version"} {
+			assert.Contains(t, vary, strings.ToLower(header))
+		}
+		initial[path] = first
+		for _, match := range []string{first.Header().Get("ETag"), `"not-matching", ` + strings.TrimPrefix(first.Header().Get("ETag"), "W/")} {
+			unchanged := read("unchanged "+path, path, key, match, nil)
+			assert.Equal(t, http.StatusNotModified, unchanged.Code, unchanged.Body.String())
+			assert.Empty(t, unchanged.Body.Bytes())
+			assert.Equal(t, first.Header().Get("ETag"), unchanged.Header().Get("ETag"))
+			assert.Equal(t, first.Header().Values("Vary"), unchanged.Header().Values("Vary"))
+		}
+	}
+	for _, path := range []string{"/v1/models", "/v1/media-v2/models"} {
+		changedOwner := read("different authenticated owner "+path, path, tokens[1].Key, initial[path].Header().Get("ETag"), nil)
+		assert.Equal(t, http.StatusOK, changedOwner.Code)
+		assert.JSONEq(t, initial[path].Body.String(), changedOwner.Body.String())
+		assert.NotEqual(t, initial[path].Header().Get("ETag"), changedOwner.Header().Get("ETag"))
+		unauthorized := read("missing auth "+path, path, "", initial[path].Header().Get("ETag"), nil)
+		assert.Equal(t, http.StatusUnauthorized, unauthorized.Code)
+		assert.Empty(t, unauthorized.Header().Get("ETag"))
+		assert.NotEmpty(t, unauthorized.Body.Bytes())
+	}
+	for _, test := range []struct{ path, header string }{
+		{"/v1/models", service.ModelLimitsVersionHeader},
+		{"/v1/media-v2/models", service.MediaGenerationBatchClientVersionHeader},
+		{"/v1/media-v2/models", "X-Yunshu-Media-Pricing-Version"},
+	} {
+		fresh := read("negotiation "+test.header, test.path, tokens[0].Key, initial[test.path].Header().Get("ETag"), map[string]string{test.header: "2"})
+		assert.Equal(t, http.StatusOK, fresh.Code)
+		assert.NotEqual(t, initial[test.path].Header().Get("ETag"), fresh.Header().Get("ETag"))
+		same := read("same negotiation "+test.header, test.path, tokens[0].Key, fresh.Header().Get("ETag"), map[string]string{test.header: "2"})
+		assert.Equal(t, http.StatusNotModified, same.Code)
+		assert.Empty(t, same.Body.Bytes())
+	}
+	previousSystemName := common.SystemName
+	common.SystemName = "Synthetic current configuration 573aad38"
+	t.Cleanup(func() { common.SystemName = previousSystemName })
+	status := read("status configuration changed", "/api/status", "", initial["/api/status"].Header().Get("ETag"), nil)
+	assert.Equal(t, http.StatusOK, status.Code)
+	assert.NotEqual(t, initial["/api/status"].Header().Get("ETag"), status.Header().Get("ETag"))
+	assert.Contains(t, status.Body.String(), common.SystemName)
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", "33554432")
+	native := read("native upload capacity changed", "/v1/media-v2/models", tokens[0].Key, initial["/v1/media-v2/models"].Header().Get("ETag"), nil)
+	assert.Equal(t, http.StatusOK, native.Code)
+	assert.NotEqual(t, initial["/v1/media-v2/models"].Header().Get("ETag"), native.Header().Get("ETag"))
+	assert.Contains(t, native.Body.String(), `"max_upload_bytes":33554432`)
+	t.Setenv("MEDIA_GENERATION_MAX_UPLOAD_BYTES", "invalid")
+	failed := read("native configuration error", "/v1/media-v2/models", tokens[0].Key, native.Header().Get("ETag"), nil)
+	assert.Equal(t, http.StatusServiceUnavailable, failed.Code)
+	assert.Empty(t, failed.Header().Get("ETag"))
+	assert.Equal(t, "private, no-store", failed.Header().Get("Cache-Control"))
+	prices := ratio_setting.GetModelPriceCopy()
+	prices[name] = 0.02
+	priceJSON, err := common.Marshal(prices)
+	require.NoError(t, err)
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(string(priceJSON)))
+	model.InvalidatePricingCache()
+	priced := read("retail pricing changed", "/api/pricing", "", initial["/api/pricing"].Header().Get("ETag"), nil)
+	assert.Equal(t, http.StatusOK, priced.Code)
+	assert.NotEqual(t, initial["/api/pricing"].Header().Get("ETag"), priced.Header().Get("ETag"))
+	assert.NotEqual(t, initial["/api/pricing"].Body.String(), priced.Body.String())
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 1).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	for _, path := range []string{"/api/pricing", "/v1/models"} {
+		key := ""
+		if path == "/v1/models" {
+			key = tokens[0].Key
+		}
+		changed := read("route disabled "+path, path, key, initial[path].Header().Get("ETag"), nil)
+		assert.Equal(t, http.StatusOK, changed.Code)
+		assert.NotEqual(t, initial[path].Header().Get("ETag"), changed.Header().Get("ETag"))
+		assert.NotContains(t, changed.Body.String(), name)
+	}
+	require.NoError(t, db.Model(&model.Token{}).Where("id = ?", tokens[0].Id).Update("status", common.TokenStatusDisabled).Error)
+	denied := read("token revoked", "/v1/models", tokens[0].Key, initial["/v1/models"].Header().Get("ETag"), nil)
+	assert.Equal(t, http.StatusUnauthorized, denied.Code)
+	assert.Empty(t, denied.Header().Get("ETag"))
+	common.OptionMapRWMutex.Lock()
+	common.OptionMap["HeaderNavModules"] = `{"pricing":{"enabled":true,"requireAuth":true}}`
+	common.OptionMapRWMutex.Unlock()
+	denied = read("anonymous pricing now requires auth", "/api/pricing", "", initial["/api/pricing"].Header().Get("ETag"), nil)
+	assert.Equal(t, http.StatusUnauthorized, denied.Code)
+	assert.Empty(t, denied.Header().Get("ETag"))
+	if directory := os.Getenv("TEST_CATALOG_REVALIDATION_OUTPUT_DIR"); directory != "" {
+		body, err := common.Marshal(map[string]any{"synthetic": true, "layer": "actual controllers with normal TokenAuth/Nav middleware and in-memory synthetic DB; not production, provider or full native metadata qualification", "cases": observed, "native_model_count": 0, "generation_posts": 0, "provider_requests": 0})
+		require.NoError(t, err)
+		file, err := os.OpenFile(filepath.Join(directory, "ACTUAL-CONTROLLER-REVALIDATION-R01.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		require.NoError(t, err)
+		_, err = file.Write(body)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+	}
+}
 
 // This exporter uses a new synthetic database, normal draft validation and
 // publication, then the actual controller. It never reads a runtime credential

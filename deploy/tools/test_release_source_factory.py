@@ -457,5 +457,93 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
             self.render()
 
 
+FIVE_CASE_LIBRARY = EVIDENCE / 'h3-settlement-20261224-f192ce74/stage8-whole-sources-r07'
+
+
+@unittest.skipUnless((FIVE_CASE_LIBRARY/'SOURCE-GENERATION-RECEIPT.json').is_file(),
+                     'reviewed five-case text library required')
+class InheritedFiveCaseLibraryTests(unittest.TestCase):
+    def config(self):
+        request = '11111111-2222-4333-8444-555555555555'
+        return dict(schema=1, request_id=request, execution=False, new_backups=0,
+            production_db_copies=0, phase='image-seeder',
+            stage='/root/harnes-release-11111111-'+'1'*32,
+            case_scopes={case:'harnes-qual-11111111-'+str(i+2)*32
+                         for i,case in enumerate(factory.CASES+('queue-incident-new-writer',))},
+            port_base=59000, deployment_source='a'*40,
+            template_directory=str(FIVE_CASE_LIBRARY),
+            template_receipt={'path':str(FIVE_CASE_LIBRARY/'SOURCE-GENERATION-RECEIPT.json'),
+                              'sha256':factory.FIVE_CASE_TEMPLATE_RECEIPT_SHA},
+            actual_artifact_refs={name:{'path':'/synthetic/'+name,'sha256':'b'*64}
+                                  for name in factory.ARTIFACTS},
+            new_writer_incident_recovery=factory.INCIDENT_RECOVERY_CONTRACT,
+            incident_recovery_policy_sha256=factory.sha(Path(factory.incident_recovery.__file__).read_bytes()),
+            snapshot_planner_policy=factory.SNAPSHOT_PLANNER_POLICY,
+            runtime_policy_sha256=factory.sha(Path(policy.__file__).read_bytes()),
+            runtime_base='sha256:'+'c'*64, approved_runtime_base='sha256:'+'c'*64,
+            image_config={'path':'/synthetic/image-config','sha256':'b'*64},
+            baseline={'path':'/synthetic/baseline','sha256':'b'*64},
+            service_caps={'path':'/synthetic/service-caps','sha256':'b'*64})
+
+    def test_reviewed_library_requires_existing_recovery_policy_and_never_executes_it(self):
+        config=self.config()
+        with patch('builtins.exec', side_effect=AssertionError('historical text must not execute')):
+            original,receipt=factory.load_templates(config)
+        self.assertEqual(len(original),39)
+        self.assertEqual(receipt['app_source'],'63f3675a3fa3841bd3f2d508acd0c1e40355f8c6')
+        config.pop('new_writer_incident_recovery')
+        with self.assertRaisesRegex(ValueError,'five_case_policy_must_remain_enabled'):
+            factory.load_templates(config)
+
+    def test_inherited_five_cases_rebind_all_ports_without_duplicate_recovery(self):
+        config=self.config()
+        original,receipt=factory.load_templates(config)
+        old_build=json.loads(original['artifacts/BUILD-CLOSURE.json'])
+        base_ref=receipt['current_baseline_ref']
+        baseline=json.loads(Path(base_ref['path']).read_bytes())
+        image=json.loads(Path(receipt['current_image_config_ref']['path']).read_bytes())
+        old=dict(source=receipt['app_source'],version=old_build['version'],cid='d'*64,
+                 pid=222222,birth=333333,elf=old_build['artifact_sha256'],
+                 image=receipt['candidate_image'],log_config=policy.bounded_api_host_config({})['LogConfig'])
+        image['Labels']['org.opencontainers.image.revision']=old['source']
+        config['approved_image_config_sha256']=policy.image_config_sha256(image)
+        caps=json.loads(original['service-caps.json'])
+        baseline['request_id']=config['request_id']
+        baseline['live'].update(cid=old['cid'],pid=old['pid'],birth=old['birth'],source=old['source'])
+        app=dict(source='e'*40,version='new-synthetic-version',elf='f'*64,bytes=123456,
+                 count=old_build['source_tracked_count']+1,main='a'*64,
+                 frontend_count=old_build['frontend_files'],changed_files=[])
+        original_reference=factory.reference
+        def reference(row,expected=None):
+            if row['path']=='/synthetic/image-config':
+                return factory.canonical(image),copy.deepcopy(image)
+            if row['path'].startswith('/synthetic/'):
+                return b'{}',{}
+            return original_reference(row,expected)
+        # These two pure qualification inputs are synthetic stubs. This test
+        # qualifies source rendering only, never an application or live baseline.
+        with patch.object(factory,'reference',side_effect=reference), \
+                patch.object(factory,'application_build',return_value=app), \
+                patch.object(factory,'fresh_baseline',return_value=(factory.canonical(baseline).decode(),baseline,caps,old)), \
+                patch('builtins.exec',side_effect=AssertionError('no generated code executes')):
+            out,report=factory.prepare(config)
+        plan=json.loads(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+        self.assertEqual([r['case'] for r in plan['cases']],list(factory.selected_cases(config)))
+        self.assertEqual([r['api_port'] for r in plan['cases']],[59000,59004,59008,59012,59016])
+        self.assertEqual(len(out),39)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('def recover_verified_new_writer_incident('),1)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('INCIDENT_RECOVERY_POLICY_SHA256 = '),1)
+        self.assertIn('^(59001|59005|59009|59013|59017)$',out['seeder/main.go'])
+        self.assertIn('ports[0] in (59000,59004,59008,59012,59016)',out['qualifier-r05/harness.py'])
+        for name,text in out.items():
+            if name.startswith('artifacts/'):
+                continue
+            self.assertNotIn(receipt['request_id'],text)
+            self.assertNotIn('58216',text)
+            self.assertNotIn('58217',text)
+        self.assertEqual(report['planned_qualification_cases'],list(factory.selected_cases(config)))
+        self.assertEqual(report['execution'],0)
+
+
 if __name__ == '__main__':
     unittest.main()

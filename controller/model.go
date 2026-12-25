@@ -316,7 +316,7 @@ func ListModels(c *gin.Context, modelType int) {
 			firstID = useranthropicModels[0].ID
 			lastID = useranthropicModels[len(useranthropicModels)-1].ID
 		}
-		c.JSON(200, gin.H{
+		serveCatalogJSON(c, gin.H{
 			"data":     useranthropicModels,
 			"first_id": firstID,
 			"has_more": false,
@@ -330,7 +330,7 @@ func ListModels(c *gin.Context, modelType int) {
 				DisplayName: model.Id,
 			}
 		}
-		c.JSON(200, gin.H{
+		serveCatalogJSON(c, gin.H{
 			"models":        userGeminiModels,
 			"nextPageToken": nil,
 		})
@@ -450,7 +450,7 @@ func ListModels(c *gin.Context, modelType int) {
 		if revision != "" {
 			response["model_config_revision"] = revision
 		}
-		c.JSON(200, response)
+		serveCatalogJSON(c, response)
 	}
 }
 

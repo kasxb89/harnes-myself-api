@@ -226,7 +226,7 @@ func TestClientModelConfigDatabase(t *testing.T) {
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
 		assert.True(t, payload.Success)
 		assert.Equal(t, config, payload.Data.Config)
-		assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+		assert.Equal(t, "private, no-cache", recorder.Header().Get("Cache-Control"))
 		assert.NotContains(t, recorder.Body.String(), "not-a-provider-key")
 		assert.NotContains(t, recorder.Body.String(), "chat_eligible")
 	})
@@ -443,7 +443,7 @@ func TestClientModelPresentationDatabase(t *testing.T) {
 		assert.Len(t, threeFields, 3, "old strict clients still receive exactly three fields")
 		assert.NotContains(t, response.Body.String(), "ClientModelPresentation")
 		assert.NotContains(t, response.Body.String(), "not-a-provider-key")
-		assert.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+		assert.Equal(t, "private, no-cache", response.Header().Get("Cache-Control"))
 	})
 	t.Run("maximum Unicode map persists beyond MySQL TEXT size", func(t *testing.T) {
 		description, badge := strings.Repeat("汉", 500), strings.Repeat("新", 32)

@@ -120,5 +120,5 @@ func TestGetStatusAdvertisesBoundedUsageReceipts(t *testing.T) {
 		"max_request_ids": float64(100), "max_body_bytes": float64(16384), "max_consume_logs": float64(1000),
 		"refund_state": false, "final_settlement_state": false,
 	}, data["usage_receipts"])
-	assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	assert.Equal(t, "private, no-cache", response.Header().Get("Cache-Control"))
 }

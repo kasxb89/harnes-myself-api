@@ -22,6 +22,7 @@ import runtime_storage_policy as policy
 
 TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d616a76b70e'
 CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff9898561f4b0e5561ad'
+FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb80013bab1b28cd9e3df'
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
 CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
@@ -395,7 +396,8 @@ def validate_config(config):
 
 def load_templates(config):
     pin = config['template_receipt']['sha256']
-    need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA), 'unreviewed_template_receipt')
+    need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA, FIVE_CASE_TEMPLATE_RECEIPT_SHA),
+         'unreviewed_template_receipt')
     _, receipt = reference(config['template_receipt'], pin)
     names = ({'image/PREPARE-IMAGE.py', 'image/remote_guard.py', 'seeder/main.go',
               'templates-r09/FOUR-CASE-PLAN-R09.json', 'templates-r09/PREPARE-INPUT.UNARMED.template.json',
@@ -409,6 +411,12 @@ def load_templates(config):
          and all(receipt.get(k) == 0 for k in ('execution','approvals','operation_nonces',
              'database_creations','network','production_changes')), 'pinned_source_only_library_required')
     need(config['request_id'] != receipt['request_id'], 'historical_request_must_not_replay')
+    if pin == FIVE_CASE_TEMPLATE_RECEIPT_SHA:
+        need(receipt.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT
+             and receipt.get('planned_qualification_cases') == list(CASES) + ['queue-incident-new-writer']
+             and receipt.get('incident_recovery_policy_sha256') == sha(read(incident_recovery.__file__))
+             and config.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT,
+             'reviewed_five_case_policy_must_remain_enabled')
     root = Path(config['template_directory']).absolute()
     need(root == root.resolve(strict=True), 'direct_template_directory_required')
     original = {name:read(root/name, digest).decode() for name,digest in receipt['sources'].items()}
@@ -497,6 +505,7 @@ def prepare(config):
         need(config.get('incident_recovery_policy_sha256') == sha(recovery_raw),
              'explicit_current_incident_recovery_source_hash_required')
     original, receipt = load_templates(config)
+    inherited_recovery = config['template_receipt']['sha256'] == FIVE_CASE_TEMPLATE_RECEIPT_SHA
     artifacts = {name:reference(row)[0].decode() for name,row in config['actual_artifact_refs'].items()}
     config = dict(config, source_manifest=config['actual_artifact_refs']['SOURCE-MANIFEST.json'],
                   build_closure=config['actual_artifact_refs']['BUILD-CLOSURE.json'])
@@ -540,19 +549,24 @@ def prepare(config):
         mapping[binding['CANDIDATE_IMAGE']] = candidate_image
     numbers = {binding['OLD_PID']:old['pid'],binding['OLD_BIRTH']:old['birth'],
                qb_before['CANDIDATE_TRACKED_FILES']:app['count']}
-    numbers.update({plan['port_base']+i:config['port_base']+i for i in range(16)})
+    need([row['case'] for row in plan['cases']] == list(CASES) +
+         (['queue-incident-new-writer'] if inherited_recovery else []), 'exact_template_case_sequence_required')
+    numbers.update({plan['port_base']+i:config['port_base']+i for i in range(4*len(plan['cases']))})
     out = {name:rebind_text(text,mapping,numbers) for name,text in original.items()
            if not name.startswith('artifacts/')}
     out.update({'artifacts/'+name:raw for name,raw in artifacts.items()})
     path = 'qualifier-r05/harness.py'
     out[path] = reviewed_rewrite(out[path], "host['LogConfig'] = {'Type': 'json-file', 'Config': {}}",
-                     "host['LogConfig'] = "+repr(old['log_config']))
+                     "host['LogConfig'] = "+repr(decode(canonical(old['log_config']))))
     path = 'operator-r01/cutover_driver.py'
     out[path] = reviewed_rewrite(out[path], "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':False,",
         "return {'phase_contract':False,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
     out[path] = reviewed_rewrite(out[path], "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':False,",
         "return {'phase_contract':True,'raw_prestart_Config_HostConfig_equal':old['Config']==candidate['Config'] and old['HostConfig']==candidate['HostConfig'],")
-    if recovery_raw is not None:
+    if inherited_recovery:
+        need(constants(out[path]).get('INCIDENT_RECOVERY_POLICY_SHA256') == sha(recovery_raw),
+             'inherited_incident_policy_binding_changed')
+    elif recovery_raw is not None:
         out[path] = incident_recovery.render_driver(out[path], recovery_raw.decode(), sha(recovery_raw))
         fault_path = 'qualifier-r05/fault_wrapper.py'
         out[fault_path] = incident_recovery.render_fault_wrapper(out[fault_path])
@@ -632,7 +646,7 @@ def prepare(config):
                 oldelf=old['elf'],version=old['version'],sourcePending=False)
     out['spec.json'] = canonical(spec).decode()+'\n'
     plan = decode(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
-    if recovery_raw is not None:
+    if recovery_raw is not None and not inherited_recovery:
         fifth = dict(plan['cases'][-1])
         fifth.update(case=cases[-1], acceptance='Real post-warm health-GET queue overflow; original FAILED retained; one current-new-writer resume only; not smooth release PASS')
         plan['cases'].append(fifth)
