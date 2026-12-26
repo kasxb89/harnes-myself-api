@@ -72,3 +72,23 @@ def render(text):
               "    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests') OR\n"
               "    to_regclass('media_platform_refunds') IS DISTINCT FROM to_regclass('public.media_platform_refunds')\n")
     return text+WRAPPERS
+
+
+def render_synthetic_seed(text):
+    """Prepare ONLY the fresh qualification DB before its first fake user.
+
+    The normal old master has created its original schema and the seeder's
+    existing exact scope/DSN checks and all-empty row checks still apply.
+    This is not an application startup or production migration entry point.
+    """
+    before='''		need(n == 0, "database is not fresh for one-shot seed")
+	}
+'''
+    after=before+'''	// New qualification scope only: old63 cannot create this additive
+	// schema. Prepare it before any synthetic funding or cold capture.
+	need(!model.DB.Migrator().HasColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID"), "synthetic closing column already exists")
+	need(!model.DB.Migrator().HasTable(&model.MediaPlatformRefund{}), "synthetic platform refund table already exists")
+	need(model.DB.Migrator().AddColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID") == nil, "synthetic additive closing column failed")
+	need(model.DB.AutoMigrate(&model.MediaPlatformRefund{}) == nil, "synthetic independent refund schema failed")
+'''
+    return once(text,before,after)

@@ -651,6 +651,7 @@ def prepare(config):
         need(config.get('platform_refund_protection_source_sha256')==sha(refund_raw),
              'explicit_current_platform_refund_protection_source_required')
         out[path]=platform_refund_protection.render(out[path])
+        out['seeder/main.go']=platform_refund_protection.render_synthetic_seed(out['seeder/main.go'])
     render_recovery_allocation(out, recovery_allocation)
     path = 'operator-r01/runtime_io.py'
     out[path] = render_process_disappearance(out[path])

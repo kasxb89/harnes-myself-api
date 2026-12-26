@@ -785,6 +785,12 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.assertIn("'platform_refund_receipt_id' in names",source)
         self.assertIn("sha256(convert_to(to_jsonb(p)::text,'UTF8'))",source)
         self.assertIn('public.media_platform_refunds IN ACCESS SHARE MODE',source)
+        seed=out['seeder/main.go']
+        self.assertIn('database is not fresh for one-shot seed',seed)
+        self.assertIn('synthetic platform refund table already exists',seed)
+        self.assertIn('model.DB.AutoMigrate(&model.MediaPlatformRefund{})',seed)
+        self.assertLess(seed.index('database is not fresh for one-shot seed'),
+                        seed.index('synthetic additive closing column failed'))
         # Only the newly emitted pure validators are executed. The original
         # validators remain authoritative and must be invoked for both sides.
         tree=ast.parse(source)

@@ -1,0 +1,540 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+const fixtureOperationID = "123e4567-e89b-42d3-a456-426614174000"
+
+func baseArguments(mode string) []string {
+	return []string{"--mode", mode, "--dialect", "postgres", "--log-dialect", "same", "--user-id", "7", "--task-ids", "11", "--operation-id", fixtureOperationID}
+}
+
+func TestMutatingModeRequiresFrozenExplicitSelection(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{"apply flag absent", append(baseArguments("apply"), "--manifest", "/synthetic/frozen.json", "--authorization-sha256", strings.Repeat("a", 64), "--manifest-sha256", strings.Repeat("b", 64))},
+		{"apply flag on inspect", append(baseArguments("inspect"), "--apply-exact-platform-manifest")},
+		{"cache flag absent", append(baseArguments("invalidate-cache"), "--manifest", "/synthetic/frozen.json", "--authorization-sha256", strings.Repeat("a", 64), "--manifest-sha256", strings.Repeat("b", 64))},
+		{"cache must not apply funding", append(baseArguments("invalidate-cache"), "--invalidate-exact-platform-cache", "--apply-exact-platform-manifest")},
+		{"apply must not invalidate cache", append(baseArguments("apply"), "--apply-exact-platform-manifest", "--invalidate-exact-platform-cache")},
+		{"cache flag on status", append(baseArguments("status"), "--invalidate-exact-platform-cache")},
+		{"status cannot consume manifest", append(baseArguments("status"), "--manifest", "/synthetic/frozen.json")},
+		{"inspection needs authorization", append(baseArguments("inspect"), "--manifest", "/synthetic/frozen.json")},
+		{"unsorted selection", append(baseArguments("status"), "--task-ids", "12,11")},
+		{"duplicate selection", append(baseArguments("status"), "--task-ids", "11,11")},
+		{"noncanonical selection", append(baseArguments("status"), "--task-ids", "011")},
+		{"operation cannot be implicit", append(baseArguments("status"), "--operation-id", "")},
+		{"unbounded timeout", append(baseArguments("status"), "--timeout", "4m")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := run(test.args, &out); err == nil {
+				t.Fatal("invalid selection reached executable mode")
+			}
+			if out.Len() != 0 {
+				t.Fatal("invalid selection produced an operation result")
+			}
+		})
+	}
+}
+
+func syntheticReceipt(input model.MediaPlatformRefundInput) model.MediaPlatformRefund {
+	raw, _ := common.Marshal(input)
+	sum := sha256.Sum256(raw)
+	return model.MediaPlatformRefund{
+		ID: 23, TaskDBID: input.TaskDBID, TaskID: input.TaskID, UserID: input.UserID, TokenID: input.TokenID, ChannelID: input.ChannelID,
+		FundingRequestRowID: 29, FundingRequestID: input.FundingRequestID, Purpose: input.Purpose,
+		Resolution: model.MediaPlatformUndeliveredRefunded, OperationID: input.OperationID,
+		AuthorizationSHA256: input.AuthorizationSHA256, ManifestSHA256: input.ManifestSHA256, InputSHA256: hex.EncodeToString(sum[:]),
+		OriginalTaskIdentitySHA256: input.ExpectedTaskIdentitySHA256, OriginalTokenKeySHA256: input.ExpectedTokenKeySHA256,
+		OriginalAllocationsSHA256: input.ExpectedAllocationsSHA256, OriginalLogEvidenceSHA256: input.ExpectedLogEvidenceSHA256,
+		OriginalQuota: int64(input.ExpectedQuota), OriginalPaidQuota: input.ExpectedPaidQuota, OriginalGiftQuota: input.ExpectedGiftQuota,
+		OriginalUnknownQuota: input.ExpectedUnknownQuota, OriginalCashCNY: input.ExpectedCashCNY,
+		OriginalFundingEventID: input.ExpectedOriginalFundingEventID, RefundEventID: 31,
+		TokenRemainQuotaRefund: *input.Accounting.TokenRemainQuotaRefund, TokenUsedQuotaReversal: *input.Accounting.TokenUsedQuotaReversal,
+		UserUsedQuotaReversal: *input.Accounting.UserUsedQuotaReversal, ChannelUsedQuotaReversal: *input.Accounting.ChannelUsedQuotaReversal,
+		ProviderStatusAtRefund: model.TaskStatusUnknown,
+	}
+}
+
+func TestCachePhaseRequiresCompleteExactFrozenReceipts(t *testing.T) {
+	m, _ := syntheticManifest()
+	input := m.Inspection.Inputs[0]
+	input.ManifestSHA256 = strings.Repeat("f", 64)
+	receipt := syntheticReceipt(input)
+	if err := qualifyCacheReceipts([]model.MediaPlatformRefundInput{input}, []model.MediaPlatformRefund{receipt}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*model.MediaPlatformRefund)
+	}{
+		{"wrong operation", func(r *model.MediaPlatformRefund) { r.OperationID = "wrong" }},
+		{"wrong user", func(r *model.MediaPlatformRefund) { r.UserID++ }},
+		{"wrong original task", func(r *model.MediaPlatformRefund) { r.TaskDBID++ }},
+		{"wrong manifest", func(r *model.MediaPlatformRefund) { r.ManifestSHA256 = strings.Repeat("e", 64) }},
+		{"wrong authorization", func(r *model.MediaPlatformRefund) { r.AuthorizationSHA256 = strings.Repeat("e", 64) }},
+		{"wrong input digest", func(r *model.MediaPlatformRefund) { r.InputSHA256 = strings.Repeat("e", 64) }},
+		{"no closing refund event", func(r *model.MediaPlatformRefund) { r.RefundEventID = 0 }},
+		{"wrong funding", func(r *model.MediaPlatformRefund) { r.FundingRequestID = "other" }},
+		{"wrong cash", func(r *model.MediaPlatformRefund) { r.OriginalCashCNY = "2" }},
+		{"not platform resolution", func(r *model.MediaPlatformRefund) { r.Resolution = "provider_failure" }},
+		{"provider unknown retained", func(r *model.MediaPlatformRefund) { r.ProviderStatusAtRefund = "FAILURE" }},
+		{"wrong token reversal", func(r *model.MediaPlatformRefund) { r.TokenUsedQuotaReversal++ }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := receipt
+			test.change(&changed)
+			if err := qualifyCacheReceipts([]model.MediaPlatformRefundInput{input}, []model.MediaPlatformRefund{changed}); err == nil {
+				t.Fatal("mismatched cache qualification accepted")
+			}
+		})
+	}
+	if err := qualifyCacheReceipts([]model.MediaPlatformRefundInput{input}, nil); err == nil {
+		t.Fatal("partial receipts accepted")
+	}
+	if err := qualifyCacheReceipts([]model.MediaPlatformRefundInput{input, input}, []model.MediaPlatformRefund{receipt, receipt}); err == nil {
+		t.Fatal("duplicate receipts accepted")
+	}
+	input.Accounting.UserUsedQuotaReversal = nil
+	if err := qualifyCacheReceipts([]model.MediaPlatformRefundInput{input}, []model.MediaPlatformRefund{receipt}); err == nil {
+		t.Fatal("missing accounting accepted")
+	}
+}
+
+func TestCacheConfigurationRequiresExplicitOriginalSecretWithoutLeakingURL(t *testing.T) {
+	for _, pair := range [][3]string{
+		{"", "original", ""},
+		{"redis://synthetic.invalid:6379/0", "", ""},
+		{"redis://synthetic.invalid:6379/0", "", "random_string"},
+		{"http://private-user:private-password@private-host/0", "original", ""},
+	} {
+		_, _, err := cacheConnectionOptions(pair[0], pair[1], pair[2], textSHA256("original"))
+		if err == nil || strings.Contains(err.Error(), "private-") || strings.Contains(err.Error(), "synthetic.invalid") {
+			t.Fatal("invalid or private Redis configuration was accepted or disclosed")
+		}
+	}
+	opt, secret, err := cacheConnectionOptions("redis://synthetic.invalid:6379/0", "original-crypto", "original-session", textSHA256("original-crypto"))
+	if err != nil || secret != "original-crypto" || opt.MaxRetries != -1 || opt.PoolSize != 1 || opt.ReadTimeout <= 0 || opt.ReadTimeout > 3e9 {
+		t.Fatal("original crypto secret or finite Redis options not retained")
+	}
+	_, secret, err = cacheConnectionOptions("redis://synthetic.invalid:6379/0", "", "original-session", textSHA256("original-session"))
+	if err != nil || secret != "original-session" {
+		t.Fatal("original runtime session-secret fallback not retained")
+	}
+	for _, expected := range []string{"", strings.Repeat("A", 64), textSHA256("different-secret")} {
+		if _, _, err := cacheConnectionOptions("redis://synthetic.invalid:6379/0", "original-crypto", "original-session", expected); err == nil {
+			t.Fatal("missing, noncanonical or mismatching independently frozen secret digest accepted")
+		}
+	}
+	args := append(baseArguments("invalidate-cache"), "--invalidate-exact-platform-cache", "--manifest", "/synthetic/frozen.json", "--authorization-sha256", strings.Repeat("a", 64), "--manifest-sha256", strings.Repeat("b", 64))
+	if _, err := parseOptions(args); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func textSHA256(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func syntheticManifest() (*refundManifest, options) {
+	q, zero := int64(100), int64(0)
+	o := options{mode: "apply", userID: 7, operationID: fixtureOperationID, authorizationSHA: strings.Repeat("a", 64), taskIDs: []int64{11}}
+	input := model.MediaPlatformRefundInput{
+		TaskDBID: 11, TaskID: "synthetic-original-task", UserID: 7, TokenID: 9, ChannelID: 13,
+		FundingRequestID: "synthetic-original-funding", Purpose: "relay", OperationID: fixtureOperationID,
+		AuthorizationSHA256: o.authorizationSHA, ExpectedTaskIdentitySHA256: strings.Repeat("b", 64),
+		ExpectedTokenKeySHA256: strings.Repeat("c", 64), ExpectedAllocationsSHA256: strings.Repeat("d", 64),
+		ExpectedQuota: 100, ExpectedPaidQuota: 100, ExpectedCashCNY: "1.25", ExpectedOriginalFundingEventID: 17,
+		Accounting: model.MediaPlatformRefundAccounting{TokenRemainQuotaRefund: &q, TokenUsedQuotaReversal: &q, UserUsedQuotaReversal: &zero, ChannelUsedQuotaReversal: &zero},
+	}
+	evidence := model.MediaPlatformRefundAccountingEvidence{TaskDBID: input.TaskDBID, TaskID: input.TaskID, FundingRequestID: input.FundingRequestID, ExecutionRequestID: "synthetic-original-execution", OriginalErrorLogID: 19, OriginalErrorCode: "fail_to_fetch_task", OriginalHTTPStatus: 400}
+	raw, _ := common.Marshal(evidence)
+	sum := sha256.Sum256(raw)
+	input.ExpectedLogEvidenceSHA256 = hex.EncodeToString(sum[:])
+	return &refundManifest{SchemaVersion: 1, OperationID: o.operationID, AuthorizationSHA256: o.authorizationSHA, UserID: o.userID, TaskDBIDs: o.taskIDs, Inspection: &model.MediaPlatformRefundInspection{Inputs: []model.MediaPlatformRefundInput{input}, Evidence: []model.MediaPlatformRefundAccountingEvidence{evidence}}}, o
+}
+
+func exactBytes(t *testing.T, m *refundManifest, o options) ([]byte, options) {
+	t.Helper()
+	data, err := common.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	o.manifestSHA = hex.EncodeToString(sum[:])
+	return data, o
+}
+
+func TestFrozenManifestPreservesAuthorizationAndAccounting(t *testing.T) {
+	m, o := syntheticManifest()
+	data, o := exactBytes(t, m, o)
+	decoded, err := decodeManifest(data, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Inspection.Inputs[0].ManifestSHA256 != "" {
+		t.Fatal("file hash became self-referential")
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*refundManifest)
+	}{
+		{"different authorization", func(m *refundManifest) { m.Inspection.Inputs[0].AuthorizationSHA256 = strings.Repeat("e", 64) }},
+		{"different original task", func(m *refundManifest) { m.Inspection.Inputs[0].TaskDBID = 12 }},
+		{"different original owner", func(m *refundManifest) { m.Inspection.Inputs[0].UserID = 8 }},
+		{"gift must not masquerade as paid refund", func(m *refundManifest) {
+			m.Inspection.Inputs[0].ExpectedPaidQuota = 0
+			m.Inspection.Inputs[0].ExpectedGiftQuota = 100
+		}},
+		{"missing usage evidence cannot imply zero", func(m *refundManifest) { m.Inspection.Inputs[0].Accounting.UserUsedQuotaReversal = nil }},
+		{"new usage reversal outside this command", func(m *refundManifest) {
+			value := int64(100)
+			m.Inspection.Inputs[0].Accounting.UserUsedQuotaReversal = &value
+		}},
+		{"cash must not become unknown", func(m *refundManifest) { m.Inspection.Inputs[0].ExpectedCashCNY = "" }},
+		{"changed error evidence", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalErrorLogID++ }},
+		{"actual consume cannot be ignored", func(m *refundManifest) { m.Inspection.Evidence[0].ConsumeLogCount = 1 }},
+		{"missing evidence cannot imply zero", func(m *refundManifest) { m.Inspection.Evidence = nil }},
+		{"file hash must be assigned only in memory", func(m *refundManifest) { m.Inspection.Inputs[0].ManifestSHA256 = strings.Repeat("f", 64) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed, opt := syntheticManifest()
+			test.change(changed)
+			encoded, opt := exactBytes(t, changed, opt)
+			if _, err := decodeManifest(encoded, opt); err == nil {
+				t.Fatal("changed original evidence was accepted")
+			}
+		})
+	}
+	for _, changed := range [][]byte{append(bytes.Clone(data), '\n'), bytes.Replace(data, []byte(`"schema_version":1`), []byte(`"schema_version":1,"schema_version":1`), 1), bytes.Replace(data, []byte(`"schema_version":1`), []byte(`"schema_version":1,"unsupported":true`), 1)} {
+		sum := sha256.Sum256(changed)
+		opt := o
+		opt.manifestSHA = hex.EncodeToString(sum[:])
+		if _, err := decodeManifest(changed, opt); err == nil {
+			t.Fatal("noncanonical or unsupported frozen bytes were accepted")
+		}
+	}
+}
+
+func TestPrivateManifestIsWriteOnceAndRejectsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "manifest.json")
+	data := []byte(`{"synthetic":true}`)
+	if err := writePrivateManifest(path, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateManifest(path, []byte(`{"replacement":true}`)); err == nil {
+		t.Fatal("existing manifest was replaced")
+	}
+	actual, err := readPrivateManifest(path)
+	if err != nil || !bytes.Equal(data, actual) {
+		t.Fatal("original private bytes changed")
+	}
+	link := filepath.Join(root, "link.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPrivateManifest(link); err == nil {
+		t.Fatal("symlink was accepted as a frozen manifest")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPrivateManifest(path); err == nil {
+		t.Fatal("non-private manifest was accepted")
+	}
+}
+
+// This opt-in integration never opens a supplied production DSN. Its complete
+// database is initialized from the public models below in one fresh t.TempDir.
+// The runner supplies a registered task scratch root; t.TempDir removes all
+// synthetic DB/manifest files even after a failed assertion. Miniredis is local.
+func TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T) {
+	scratch := os.Getenv("MEDIA_PLATFORM_REFUND_TEST_SCRATCH")
+	if scratch == "" {
+		t.Skip("requires an explicitly registered MEDIA_PLATFORM_REFUND_TEST_SCRATCH")
+	}
+	require.True(t, filepath.IsAbs(scratch))
+	info, err := os.Lstat(scratch)
+	require.NoError(t, err)
+	require.True(t, info.IsDir() && info.Mode()&os.ModeSymlink == 0)
+	t.Setenv("TMPDIR", scratch)
+	root := t.TempDir()
+	relative, err := filepath.Rel(scratch, root)
+	require.NoError(t, err)
+	require.False(t, relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)))
+	origin, err := json.Marshal(map[string]any{
+		"origin":               "TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle: fresh public-model synthetic schema and paid lot only",
+		"status":               "active; all generated descendants removed by t.TempDir cleanup",
+		"ephemeral_disposable": true, "path": root,
+		"generated_leaves": []string{"synthetic-cli.db", "synthetic-cli.db-journal", "synthetic-cli.db-wal", "synthetic-cli.db-shm", "frozen-manifest.json", "task.json"},
+		"production_data":  false, "production_connections": false,
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "task.json"), origin, 0600))
+
+	oldDB, oldLogDB := model.DB, model.LOG_DB
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldRedis, oldRDB, oldBatch, oldDebug := common.RedisEnabled, common.RDB, common.BatchUpdateEnabled, common.DebugEnabled
+	oldCrypto, oldSession := common.CryptoSecret, common.SessionSecret
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLogDB
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+		common.RedisEnabled, common.RDB, common.BatchUpdateEnabled, common.DebugEnabled = oldRedis, oldRDB, oldBatch, oldDebug
+		common.CryptoSecret, common.SessionSecret = oldCrypto, oldSession
+	})
+	common.RedisEnabled, common.BatchUpdateEnabled, common.DebugEnabled = false, false, false
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	dbPath := filepath.Join(root, "synthetic-cli.db")
+	db, err := gorm.Open(sqlite.Open(dbPath+"?_pragma=busy_timeout(30000)&_txlock=immediate"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	model.DB, model.LOG_DB = db, db
+	models := append([]any{&model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}, &model.H3Account{}, &model.H3Admission{}, &model.Log{}, &model.UserSession{}}, model.WalletFundingModels()...)
+	require.NoError(t, db.AutoMigrate(models...)) // brand-new synthetic file only
+
+	user := model.User{Username: "synthetic-cli-owner", Password: "synthetic-password-hash", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 7, Group: "default", UsedQuota: 50}
+	require.NoError(t, db.Create(&user).Error)
+	cash := decimal.RequireFromString("80.5")
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return model.CreditWalletFundingWithTx(tx, user.Id, 1000, model.WalletFundingPaid, "synthetic-cli-paid-lot", &cash)
+	}))
+	var lotsBefore []model.WalletFundingLot
+	require.NoError(t, db.Where("user_id = ?", user.Id).Order("id ASC").Find(&lotsBefore).Error)
+	var paidLotBefore model.WalletFundingLot
+	require.NoError(t, db.Where("user_id = ? AND source = ? AND source_key = ?", user.Id, model.WalletFundingPaid, "synthetic-cli-paid-lot").First(&paidLotBefore).Error)
+	token := model.Token{UserId: user.Id, Key: "synthetic-cli-owned-token", Name: "synthetic-cli", Status: common.TokenStatusEnabled, RemainQuota: 5000, ExpiredTime: -1}
+	require.NoError(t, db.Create(&token).Error)
+	channel := model.Channel{Name: "synthetic-cli-H3", UsedQuota: 70}
+	require.NoError(t, db.Create(&channel).Error)
+	requestID := "synthetic-cli-original-request"
+	const originalQuota = 300
+	require.NoError(t, model.PrepareWalletFundingRequest(user.Id, requestID, "relay", "MiniMax-H3", channel.Id))
+	funding, err := model.ApplyWalletFundingTarget(user.Id, requestID, "relay", originalQuota, true)
+	require.NoError(t, err)
+	require.Equal(t, "24.15", funding.Total.CashRevenueCNY.String())
+	require.NoError(t, model.DecreaseTokenQuota(token.Id, token.Key, originalQuota))
+	task := model.Task{TaskID: "task_synthetic_cli_platform_unknown", UserId: user.Id, Platform: "35", ChannelId: channel.Id,
+		Status: model.TaskStatusUnknown, Quota: originalQuota,
+		Properties:  model.Properties{OriginModelName: "MiniMax-H3", UpstreamModelName: "MiniMax-H3", Input: "synthetic-original-material-unchanged"},
+		PrivateData: model.TaskPrivateData{BillingSource: "wallet", FundingRequestId: requestID, TokenId: token.Id, H3AdmissionID: "task_synthetic_cli_platform_unknown", Key: "synthetic-cli-provider-key", Execution: &model.TaskExecutionSnapshot{RequestID: requestID}},
+		Data:        common.RawMessage(`{}`)}
+	require.NoError(t, db.Create(&task).Error)
+	require.NoError(t, db.Create(&model.H3Account{ID: "synthetic-cli-provider", ChannelID: channel.Id, Limit: 4, Occupied: 1}).Error)
+	require.NoError(t, db.Create(&model.H3Admission{ID: task.TaskID, TaskDBID: task.ID, ChannelID: channel.Id, AccountID: "synthetic-cli-provider", State: model.H3Unknown, BillingState: "reserved", SendingAt: 1}).Error)
+	require.NoError(t, db.Create(&model.Log{UserId: user.Id, ChannelId: channel.Id, TokenId: token.Id, RequestId: requestID, ModelName: "MiniMax-H3", Type: model.LogTypeError,
+		Other: `{"task_id":"` + task.TaskID + `","error_code":"fail_to_fetch_task","status_code":400}`}).Error)
+	session := model.UserSession{SID: "synthetic-existing-sid", UserID: user.Id, Version: 3, UserAuthVersion: user.AuthVersion,
+		Status: "active", RefreshHash: strings.Repeat("c", 64), PreviousRefreshHash: strings.Repeat("d", 64), PreviousValidUntil: 123,
+		LoginMethod: "synthetic-password", IP: "127.0.0.1", UserAgent: "synthetic-existing-agent", CreatedAt: 100, LastActiveAt: 110, ExpiresAt: 9999999999}
+	require.NoError(t, db.Create(&session).Error)
+	var sessionBefore model.UserSession
+	require.NoError(t, db.First(&sessionBefore, "sid = ?", session.SID).Error)
+	var originalDebit model.WalletFundingEvent
+	require.NoError(t, db.Where("request_id = ? AND purpose = ?", requestID, "relay").First(&originalDebit).Error)
+	beforePrivate, err := common.Marshal(task.PrivateData)
+	require.NoError(t, err)
+
+	t.Setenv("MEDIA_PLATFORM_REFUND_DSN", dbPath)
+	t.Setenv("MEDIA_PLATFORM_REFUND_LOG_DSN", "")
+	t.Setenv("MEDIA_PLATFORM_REFUND_REDIS_URL", "")
+	t.Setenv("CRYPTO_SECRET", "")
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("MEDIA_PLATFORM_REFUND_EXPECTED_CRYPTO_SHA256", "")
+	base := func(mode string) []string {
+		return []string{"--mode", mode, "--dialect", "sqlite", "--log-dialect", "same", "--user-id", strconv.Itoa(user.Id), "--task-ids", strconv.FormatInt(task.ID, 10), "--operation-id", fixtureOperationID, "--timeout", "20s"}
+	}
+	invoke := func(args []string) (string, error) {
+		t.Helper()
+		var out bytes.Buffer
+		err := run(args, &out)
+		model.DB, model.LOG_DB = db, db // the finite command closed its own handles
+		for _, private := range []string{token.Key, task.PrivateData.Key, session.RefreshHash, session.PreviousRefreshHash} {
+			require.NotContains(t, out.String(), private)
+		}
+		return out.String(), err
+	}
+	manifestPath := filepath.Join(root, "frozen-manifest.json")
+	authorizationSHA := textSHA256("synthetic-explicit-platform-nondelivery-authorization")
+	inspectionOutput, err := invoke(append(base("inspect"), "--authorization-sha256", authorizationSHA, "--manifest", manifestPath))
+	require.NoError(t, err)
+	var inspected struct {
+		ManifestSHA256 string `json:"manifest_sha256"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(inspectionOutput), &inspected))
+	require.True(t, validSHA256(inspected.ManifestSHA256))
+	manifestInfo, err := os.Stat(manifestPath)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), manifestInfo.Mode().Perm())
+	var count int64
+	require.NoError(t, db.Model(&model.MediaPlatformRefund{}).Count(&count).Error)
+	require.Zero(t, count, "inspection must be read-only")
+	frozenFlags := []string{"--authorization-sha256", authorizationSHA, "--manifest", manifestPath, "--manifest-sha256", inspected.ManifestSHA256}
+	applyArgs := append(append(base("apply"), frozenFlags...), "--apply-exact-platform-manifest")
+	applyOutput, err := invoke(applyArgs)
+	require.NoError(t, err)
+	var applied struct {
+		Complete     bool `json:"complete"`
+		CachePending bool `json:"cache_invalidation_pending"`
+		Results      []struct {
+			Applied bool                      `json:"applied"`
+			Receipt model.MediaPlatformRefund `json:"receipt"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(applyOutput), &applied))
+	require.True(t, applied.Complete)
+	require.True(t, applied.CachePending)
+	require.Len(t, applied.Results, 1)
+	require.True(t, applied.Results[0].Applied)
+	receipt := applied.Results[0].Receipt
+	require.Equal(t, "24.15", receipt.OriginalCashCNY)
+	statusOutput, err := invoke(base("status"))
+	require.NoError(t, err)
+	var status struct {
+		Receipts []model.MediaPlatformRefund `json:"receipts"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(statusOutput), &status))
+	require.Len(t, status.Receipts, 1)
+	require.Equal(t, receipt.ID, status.Receipts[0].ID)
+
+	// Lost-response recovery must return the original receipt, never credit twice.
+	replayOutput, err := invoke(applyArgs)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(replayOutput), &applied))
+	require.Len(t, applied.Results, 1)
+	require.False(t, applied.Results[0].Applied)
+	require.Equal(t, receipt.ID, applied.Results[0].Receipt.ID)
+	server := miniredis.RunT(t)
+	const runtimeSecret = "synthetic-trusted-original-runtime-crypto"
+	userKey := fmt.Sprintf("user:%d", user.Id)
+	tokenKey := "token:" + common.GenerateHMACWithKey([]byte(runtimeSecret), token.Key)
+	fenceKey := "token:fence:{" + tokenKey + "}"
+	server.HSet(userKey, "Quota", "700", "AuthVersion", "7")
+	server.HSet(tokenKey, "RemainQuota", "4700", "UsedQuota", "300")
+	require.NoError(t, server.Set("synthetic-unrelated-key", "keep"))
+	t.Setenv("MEDIA_PLATFORM_REFUND_REDIS_URL", "redis://"+server.Addr()+"/0")
+	t.Setenv("MEDIA_PLATFORM_REFUND_EXPECTED_CRYPTO_SHA256", textSHA256(runtimeSecret))
+	cacheArgs := append(append(base("invalidate-cache"), frozenFlags...), "--invalidate-exact-platform-cache")
+	keysBefore, commandsBefore := server.Keys(), server.CommandCount()
+	slices.Sort(keysBefore)
+	t.Setenv("CRYPTO_SECRET", "synthetic-wrong-runtime-crypto")
+	wrongOutput, err := invoke(cacheArgs)
+	require.Error(t, err)
+	require.Empty(t, wrongOutput)
+	require.Equal(t, commandsBefore, server.CommandCount(), "wrong secret must make zero Redis commands")
+	keysAfter := server.Keys()
+	slices.Sort(keysAfter)
+	require.Equal(t, keysBefore, keysAfter)
+	require.True(t, server.Exists(userKey) && server.Exists(tokenKey))
+	t.Setenv("CRYPTO_SECRET", runtimeSecret)
+	t.Setenv("MEDIA_PLATFORM_REFUND_EXPECTED_CRYPTO_SHA256", "")
+	missingOutput, err := invoke(cacheArgs)
+	require.Error(t, err)
+	require.Empty(t, missingOutput)
+	require.Equal(t, commandsBefore, server.CommandCount(), "missing trusted digest must make zero Redis commands")
+	t.Setenv("MEDIA_PLATFORM_REFUND_EXPECTED_CRYPTO_SHA256", textSHA256(runtimeSecret))
+	cacheOutput, err := invoke(cacheArgs)
+	require.NoError(t, err)
+	var cached struct {
+		Pending  bool `json:"cache_invalidation_pending"`
+		Verified bool `json:"original_user_and_token_cache_absence_verified"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(cacheOutput), &cached))
+	require.False(t, cached.Pending)
+	require.True(t, cached.Verified)
+	require.False(t, server.Exists(userKey))
+	require.False(t, server.Exists(tokenKey))
+	require.True(t, server.Exists(fenceKey))
+	require.Equal(t, 10*time.Second, server.TTL(fenceKey))
+	require.True(t, server.Exists("synthetic-unrelated-key"))
+
+	// Financial and provider state stay independent through the entire CLI path.
+	var userAfter model.User
+	require.NoError(t, db.First(&userAfter, user.Id).Error)
+	require.Equal(t, 1000, userAfter.Quota)
+	require.Equal(t, 50, userAfter.UsedQuota)
+	require.Equal(t, user.AuthVersion, userAfter.AuthVersion)
+	require.Equal(t, user.Status, userAfter.Status)
+	var tokenAfter model.Token
+	require.NoError(t, db.First(&tokenAfter, token.Id).Error)
+	require.Equal(t, 5000, tokenAfter.RemainQuota)
+	require.Zero(t, tokenAfter.UsedQuota)
+	var channelAfter model.Channel
+	require.NoError(t, db.First(&channelAfter, channel.Id).Error)
+	require.Equal(t, channel.UsedQuota, channelAfter.UsedQuota)
+	var lot model.WalletFundingLot
+	require.NoError(t, db.Where("id = ? AND user_id = ? AND source = ? AND source_key = ?", paidLotBefore.ID, user.Id, model.WalletFundingPaid, "synthetic-cli-paid-lot").First(&lot).Error)
+	require.Equal(t, model.WalletFundingPaid, lot.Source)
+	require.True(t, lot.CashKnown)
+	require.EqualValues(t, 1000, lot.RemainingQuota)
+	require.Equal(t, "80.5", lot.RemainingCashCNY)
+	var lotsAfter []model.WalletFundingLot
+	require.NoError(t, db.Where("user_id = ?", user.Id).Order("id ASC").Find(&lotsAfter).Error)
+	require.Equal(t, lotsBefore, lotsAfter, "all original lot identities, sources, quota and cash must be restored; zero opening lot remains unchanged")
+	var fr model.WalletFundingRequest
+	require.NoError(t, db.Where("user_id = ? AND request_id = ? AND purpose = ?", user.Id, requestID, "relay").First(&fr).Error)
+	require.Zero(t, fr.Quota)
+	require.Equal(t, receipt.ID, fr.PlatformRefundReceiptID)
+	require.Equal(t, receipt.RefundEventID, fr.LastEventID)
+	var events []model.WalletFundingEvent
+	require.NoError(t, db.Where("funding_request_id = ?", fr.ID).Order("id ASC").Find(&events).Error)
+	require.Len(t, events, 2)
+	require.Equal(t, originalDebit, events[0], "original debit event must remain immutable")
+	require.EqualValues(t, -originalQuota, events[1].DeltaQuota)
+	require.EqualValues(t, -originalQuota, events[1].PaidQuota)
+	require.Equal(t, "-24.15", events[1].KnownCashRevenueCNY)
+	require.NoError(t, db.Model(&model.WalletFundingAllocation{}).Where("funding_request_id = ? AND quota <> 0", fr.ID).Count(&count).Error)
+	require.Zero(t, count)
+	var taskAfter model.Task
+	require.NoError(t, db.First(&taskAfter, task.ID).Error)
+	require.EqualValues(t, model.TaskStatusUnknown, taskAfter.Status)
+	require.Zero(t, taskAfter.Quota)
+	require.Equal(t, task.Data, taskAfter.Data)
+	require.Equal(t, task.Properties, taskAfter.Properties)
+	afterPrivate, err := common.Marshal(taskAfter.PrivateData)
+	require.NoError(t, err)
+	require.Equal(t, beforePrivate, afterPrivate)
+	var admission model.H3Admission
+	require.NoError(t, db.First(&admission, "id = ?", task.TaskID).Error)
+	require.Equal(t, model.H3Unknown, admission.State)
+	require.Equal(t, "reserved", admission.BillingState)
+	var sessionAfter model.UserSession
+	require.NoError(t, db.First(&sessionAfter, "sid = ?", session.SID).Error)
+	require.Equal(t, sessionBefore, sessionAfter, "all original SID/refresh/auth fields must remain unchanged")
+	_, err = model.ApplyWalletFundingTarget(user.Id, requestID, "relay", 1, true)
+	require.ErrorIs(t, err, model.ErrMediaPlatformRefundClosed)
+	require.NoError(t, db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ?", fr.ID).Count(&count).Error)
+	require.EqualValues(t, 2, count, "a closed original task cannot obtain another positive funding invoke")
+	require.NoError(t, db.Model(&model.Task{}).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.NoError(t, db.Model(&model.Log{}).Where("type IN ?", []int{model.LogTypeConsume, model.LogTypeRefund}).Count(&count).Error)
+	require.Zero(t, count)
+}
