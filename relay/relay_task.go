@@ -779,13 +779,16 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		response = sanitized.(map[string]any)
 		if receipt != nil {
 			response["submission_receipt"] = receipt
+			if originTask.PrivateData.SubmissionErrorCode == "h3_material_aspect_ratio_invalid" || originTask.PrivateData.SubmissionErrorCode == "h3_material_duration_invalid" || originTask.PrivateData.SubmissionErrorCode == "h3_material_total_duration_invalid" {
+				response["failure_code"] = originTask.PrivateData.SubmissionErrorCode
+			}
 		}
 		if mediaReceipt != nil {
 			response["media_submission_receipt"] = mediaReceipt
 			response["model"] = originTask.Properties.OriginModelName
 			response["media_kind"] = mediaReceipt.MediaKind
 			if model.IsH3Task(originTask) && mediaReceipt.RejectionReason == "upstream_create_rejected" {
-				response["failure_code"] = model.H3MaterialRejectedCode
+				response["failure_code"] = model.H3MaterialFailureCode(originTask)
 			}
 		}
 		if providerTerminal {

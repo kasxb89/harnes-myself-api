@@ -33,7 +33,14 @@ type Metadata struct {
 }
 
 func Inspect(ctx context.Context, _ string, content []byte) (Metadata, error) {
-	return inspect(ctx, bytes.NewReader(content), int64(len(content)), MaxBytes)
+	return inspect(ctx, bytes.NewReader(content), int64(len(content)), MaxBytes, false)
+}
+
+// InspectComplete scans all supplied packets before using stream durations.
+// Fragmented MP4 pipe inputs can expose only the first fragment's duration in
+// format metadata. The same byte-only, timeout and allocation bounds apply.
+func InspectComplete(ctx context.Context, content []byte) (Metadata, error) {
+	return inspect(ctx, bytes.NewReader(content), int64(len(content)), MaxBytes, true)
 }
 
 // InspectFile measures a private regular file without loading it into memory.
@@ -47,10 +54,10 @@ func InspectFile(ctx context.Context, file *os.File, maxBytes int64) (Metadata, 
 	if err != nil || !info.Mode().IsRegular() {
 		return Metadata{}, ErrUnsupported
 	}
-	return inspect(ctx, file, info.Size(), maxBytes)
+	return inspect(ctx, file, info.Size(), maxBytes, false)
 }
 
-func inspect(ctx context.Context, content io.ReadSeeker, size, maxBytes int64) (Metadata, error) {
+func inspect(ctx context.Context, content io.ReadSeeker, size, maxBytes int64, complete bool) (Metadata, error) {
 	var m Metadata
 	if err := ctx.Err(); err != nil {
 		return m, err
@@ -86,7 +93,11 @@ func inspect(ctx context.Context, content io.ReadSeeker, size, maxBytes int64) (
 	if err != nil {
 		return m, err
 	}
-	cmd := byteProbeCommand(bounded, reader, "-show_entries", "format=format_name,duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,time_base", "-of", "json", "pipe:0")
+	arguments := []string{"-show_entries", "format=format_name,duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,time_base", "-of", "json", "pipe:0"}
+	if complete {
+		arguments = append([]string{"-count_packets"}, arguments...)
+	}
+	cmd := byteProbeCommand(bounded, reader, arguments...)
 	var out cappedWriter
 	cmd.Stdout = &out
 	cmd.Stderr = &discardWriter{}
@@ -118,6 +129,23 @@ func inspect(ctx context.Context, content io.ReadSeeker, size, maxBytes int64) (
 		return m, ErrUnsupported
 	}
 	duration, _ := strconv.ParseFloat(p.Format.Duration, 64)
+	if complete {
+		if !finite(duration) || duration < 0 {
+			return m, ErrUnsupported
+		}
+		for _, stream := range p.Streams {
+			if stream.Type != "video" && stream.Type != "audio" || stream.Duration == "" || stream.Duration == "N/A" {
+				continue
+			}
+			seconds, err := strconv.ParseFloat(stream.Duration, 64)
+			if err != nil || !finite(seconds) || seconds < 0 {
+				return m, ErrUnsupported
+			}
+			// Packet scanning updates stream timing even when format.duration
+			// remains the first MP4 fragment. Never infer time from count/FPS.
+			duration = max(duration, seconds)
+		}
+	}
 	audioTimeBase := float64(0)
 	for _, s := range p.Streams {
 		if s.Type == "video" && s.Width > 0 && s.Height > 0 {

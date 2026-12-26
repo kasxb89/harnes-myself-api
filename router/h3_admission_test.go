@@ -3,6 +3,7 @@ package router
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -12,6 +13,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +29,8 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -204,7 +209,34 @@ func newH3RouterFixture(t *testing.T, accountCount int) *h3RouterFixture {
 			if strings.HasPrefix(fixture.postMode, "material-") {
 				status := http.StatusBadRequest
 				rejection := fmt.Sprintf(`{"type":"error","error":{"type":"bad_request_error","message":"media aspect ratio must be between 0.4 and 2.5 (2013)","http_code":"400"},"request_id":"synthetic-h3-provider-%d"}`, fixture.posts)
-				switch fixture.postMode {
+				mode := fixture.postMode
+				if strings.HasPrefix(mode, "material-duration-") {
+					rejection = strings.ReplaceAll(rejection, "media aspect ratio must be between 0.4 and 2.5 (2013)", "media duration must be between 2 and 15.5 seconds (2013)")
+					mode = strings.Replace(mode, "material-duration-", "material-", 1)
+				}
+				if strings.HasPrefix(mode, "material-duration15-") {
+					rejection = strings.ReplaceAll(rejection, "media aspect ratio must be between 0.4 and 2.5 (2013)", "media duration must be between 2 and 15 seconds (2013)")
+					mode = strings.Replace(mode, "material-duration15-", "material-", 1)
+				}
+				if strings.HasPrefix(mode, "material-400-wrong-") {
+					var original model.Task
+					if err := fixture.db.Where("user_id = ? AND status = ?", 791, model.TaskStatusUnknown).Order("id DESC").First(&original).Error; err != nil {
+						fixture.historyWriteError = err
+					} else {
+						changes := map[string]any{}
+						switch mode {
+						case "material-400-wrong-request":
+							original.PrivateData.Execution.RequestID = "synthetic-different-original-request"
+							changes["private_data"] = original.PrivateData
+						case "material-400-wrong-owner":
+							changes["user_id"] = 792
+						case "material-400-wrong-channel":
+							changes["channel_id"] = original.ChannelId + 1
+						}
+						fixture.historyWriteError = fixture.db.Model(&model.Task{}).Where("id = ?", original.ID).Updates(changes).Error
+					}
+				}
+				switch mode {
 				case "material-503":
 					status = http.StatusServiceUnavailable
 				case "material-400-receipt":
@@ -215,6 +247,7 @@ func newH3RouterFixture(t *testing.T, accountCount int) *h3RouterFixture {
 					rejection = strings.ReplaceAll(rejection, `"http_code":"400"`, `"http_code":"401"`)
 				case "material-400-unrelated":
 					rejection = strings.ReplaceAll(rejection, "media aspect ratio must be between 0.4 and 2.5 (2013)", "provider returned an unrecognized error")
+					rejection = strings.ReplaceAll(rejection, "media duration must be between 2 and 15.5 seconds (2013)", "provider returned an unrecognized error")
 				}
 				w.WriteHeader(status)
 				_, _ = io.WriteString(w, rejection)
@@ -1435,7 +1468,7 @@ func TestH3AdmissionMaterialAspectPrecheckPreventsFundingAndPreservesReferences(
 }
 
 func TestH3AdmissionUnprovenMaterialRefusalRemainsUnknown(t *testing.T) {
-	for _, mode := range []string{"material-400-receipt", "material-400-duplicate", "material-400-mismatch", "material-400-unrelated", "material-503"} {
+	for _, mode := range []string{"material-400-receipt", "material-400-duplicate", "material-400-mismatch", "material-400-unrelated", "material-503", "material-duration-400-receipt", "material-duration-400-duplicate", "material-duration-400-mismatch", "material-duration-400-unrelated", "material-duration-503"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newH3RouterFixture(t, 1)
 			f.postMode = mode
@@ -1459,6 +1492,227 @@ func TestH3AdmissionUnprovenMaterialRefusalRemainsUnknown(t *testing.T) {
 			walletAfter, tokenAfter := f.balance(t)
 			assert.Equal(t, wallet, walletAfter)
 			assert.Equal(t, token, tokenAfter)
+		})
+	}
+}
+
+func TestH3AdmissionDurationRejectionRefundsOriginalAndRecoversOnce(t *testing.T) {
+	for _, tc := range []struct{ mode, message, providerMessage string }{
+		{"material-duration-400", "Reference media duration must be between 2 and 15.5 seconds", "media duration must be between 2 and 15.5 seconds (2013)"},
+		{"material-duration15-400", "Reference media duration must be between 2 and 15 seconds", "media duration must be between 2 and 15 seconds (2013)"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = tc.mode
+			beforeWallet, beforeToken := f.balance(t)
+			w := f.request(t, http.MethodPost, "/v1/video/generations", `{"model":"MiniMax-H3","prompt":"synthetic original duration refusal","seconds":5}`, "h3routeradmin")
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var body map[string]any
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, service.MediaRejectedCode, body["code"])
+			assert.Equal(t, "h3_upstream_material_duration_rejected", body["failure_code"])
+			assert.Equal(t, tc.message, body["message"])
+			assert.Equal(t, false, body["resubmittable"])
+			assert.Equal(t, true, body["refund_confirmed"])
+			captureH3ReceiptFixture(t, "post_h3_"+tc.mode+"_refunded", w)
+			id := w.Header().Get("X-New-Api-Task-Id")
+			require.NotEmpty(t, id)
+			task := f.task(t, id)
+			assert.EqualValues(t, model.TaskStatusFailure, task.Status)
+			assert.Zero(t, task.Quota)
+			assert.Equal(t, tc.message, task.FailReason)
+			require.NotNil(t, task.PrivateData.H3CreateRejection)
+			assert.Contains(t, task.PrivateData.H3CreateRejection.Body, tc.providerMessage)
+			assert.Empty(t, task.PrivateData.UpstreamTaskID)
+			wallet, token := f.balance(t)
+			assert.Equal(t, beforeWallet, wallet)
+			assert.Equal(t, beforeToken, token)
+			var funding model.WalletFundingRequest
+			require.NoError(t, f.db.Where("user_id = ? AND request_id = ?", task.UserId, task.PrivateData.FundingRequestId).First(&funding).Error)
+			assert.Zero(t, funding.Quota)
+			for pass := range 2 {
+				get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routeradmin")
+				require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+				assert.Contains(t, get.Body.String(), `"refund_confirmed":true`)
+				assert.Contains(t, get.Body.String(), `"status":"FAILURE"`)
+				assert.Contains(t, get.Body.String(), `"failure_code":"h3_upstream_material_duration_rejected"`)
+				assert.NotContains(t, get.Body.String(), "synthetic-h3-provider-1")
+				if pass == 0 {
+					captureH3ReceiptFixture(t, "get_h3_"+tc.mode+"_refunded", get)
+				}
+				service.RunTaskPollingOnce(context.Background(), nil)
+			}
+			other := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routermember")
+			assert.Equal(t, http.StatusNotFound, other.Code, "another user cannot recover this receipt")
+			var refunds int64
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ? AND delta_quota < 0", funding.ID).Count(&refunds).Error)
+			assert.EqualValues(t, 1, refunds)
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+			assert.Zero(t, f.occupied(t))
+		})
+	}
+}
+
+func TestH3AdmissionReferenceDurationPrecheckPreventsFundingAndPreservesOriginals(t *testing.T) {
+	for _, binary := range []string{"ffmpeg", "ffprobe"} {
+		_, err := exec.LookPath(binary)
+		require.NoError(t, err, "actual synthetic media measurement requires %s", binary)
+	}
+	var imageBytes bytes.Buffer
+	require.NoError(t, png.Encode(&imageBytes, image.NewNRGBA(image.Rect(0, 0, 256, 256))))
+	imageURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageBytes.Bytes())
+	media := map[string]string{}
+	for _, kind := range []string{"video", "audio"} {
+		for _, seconds := range []string{"1.5", "2", "8", "14", "15", "16"} {
+			args := []string{"-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=256x256:r=24:d=" + seconds, "-c:v", "mpeg4", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"}
+			mime := "video/mp4"
+			if kind == "audio" {
+				args = []string{"-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=" + seconds, "-ar", "16000", "-f", "wav", "pipe:1"}
+				mime = "audio/wav"
+			}
+			data, err := exec.CommandContext(t.Context(), "ffmpeg", args...).Output()
+			require.NoError(t, err)
+			media[kind+seconds] = "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+		}
+	}
+	for _, tc := range []struct {
+		name, kind, code string
+		seconds          []string
+		valid            bool
+	}{
+		{"video-minimum", "video", "", []string{"2"}, true},
+		{"video-maximum", "video", "", []string{"15"}, true},
+		{"video-too-short", "video", "h3_material_duration_invalid", []string{"1.5"}, false},
+		{"video-too-long", "video", "h3_material_duration_invalid", []string{"16"}, false},
+		{"video-total-too-long", "video", "h3_material_total_duration_invalid", []string{"2", "14"}, false},
+		{"audio-minimum", "audio", "", []string{"2"}, true},
+		{"audio-maximum", "audio", "", []string{"15"}, true},
+		{"audio-too-short", "audio", "h3_material_duration_invalid", []string{"1.5"}, false},
+		{"audio-too-long", "audio", "h3_material_duration_invalid", []string{"16"}, false},
+		{"audio-total-too-long", "audio", "h3_material_total_duration_invalid", []string{"8", "8"}, false},
+		{"independent-video-and-audio", "video", "", []string{"2"}, true},
+		{"video-unmeasurable", "video", "h3_material_unavailable", []string{"invalid"}, false},
+		{"audio-unmeasurable", "audio", "h3_material_unavailable", []string{"invalid"}, false},
+		{"video-nonfinite-duration", "video", "h3_material_unavailable", []string{"invalid"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+			previous := settings.PluginBillingExpr
+			t.Cleanup(func() { settings.PluginBillingExpr = previous })
+			settings.PluginBillingExpr = map[string]string{"hailuo::MiniMax-H3": `u("long_video") ? tier("long", u("seconds") * 0.02) : tier("base", u("seconds") * 0.01)`}
+			if tc.name == "video-nonfinite-duration" {
+				probe := t.TempDir()
+				t.Setenv("PATH", probe+string(os.PathListSeparator)+os.Getenv("PATH"))
+				script := "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"streams\":[{\"codec_type\":\"video\",\"width\":256,\"height\":256,\"duration\":\"NaN\"}],\"format\":{\"format_name\":\"mp4\",\"duration\":\"1\"}}'\n"
+				require.NoError(t, os.WriteFile(filepath.Join(probe, "ffprobe"), []byte(script), 0700))
+			}
+			beforeWallet, beforeToken := f.balance(t)
+			refs := make([]string, len(tc.seconds))
+			for index, seconds := range tc.seconds {
+				refs[index] = media[tc.kind+seconds]
+				if seconds == "invalid" {
+					refs[index] = "data:" + tc.kind + "/" + map[string]string{"video": "mp4", "audio": "wav"}[tc.kind] + ";base64," + base64.StdEncoding.EncodeToString([]byte("synthetic truncated media"))
+				}
+			}
+			metadata := map[string]any{"reference_image": []string{imageURL}, "reference_" + tc.kind: refs}
+			expectedReferences := []struct{ kind, url string }{{"image", imageURL}}
+			for _, ref := range refs {
+				expectedReferences = append(expectedReferences, struct{ kind, url string }{tc.kind, ref})
+			}
+			if tc.name == "independent-video-and-audio" {
+				metadata["reference_audio"] = []string{media["audio15"]}
+				expectedReferences = append(expectedReferences, struct{ kind, url string }{"audio", media["audio15"]})
+			}
+			body, err := common.Marshal(map[string]any{"model": "MiniMax-H3", "prompt": "Keep output and reference bytes", "seconds": 30, "resolution": "768P", "metadata": metadata})
+			require.NoError(t, err)
+			w := f.request(t, http.MethodPost, "/v1/video/generations", string(body), "h3routeradmin")
+			if !tc.valid {
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				var response map[string]any
+				require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+				assert.Equal(t, tc.code, response["code"])
+				if tc.code != "h3_material_unavailable" {
+					measured, ok := response["material_error"].(map[string]any)
+					require.True(t, ok)
+					assert.Equal(t, tc.kind, measured["kind"])
+					assert.Equal(t, float64(15), measured["maximum_seconds"])
+					assert.Equal(t, float64(len(refs)), measured["index"])
+					if tc.code == "h3_material_duration_invalid" {
+						assert.Equal(t, float64(2), measured["minimum_seconds"])
+					}
+				}
+				posts, gets := f.counts()
+				assert.Zero(t, posts)
+				assert.Zero(t, gets)
+				wallet, token := f.balance(t)
+				assert.Equal(t, beforeWallet, wallet)
+				assert.Equal(t, beforeToken, token)
+				var requests, events int64
+				require.NoError(t, f.db.Model(&model.WalletFundingRequest{}).Where("user_id = ?", 791).Count(&requests).Error)
+				require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("user_id = ?", 791).Count(&events).Error)
+				assert.Zero(t, requests)
+				assert.Zero(t, events)
+				if tc.name == "video-too-long" || tc.name == "audio-total-too-long" {
+					captureH3ReceiptFixture(t, "post_h3_"+tc.name+"_not_charged", w)
+					id := w.Header().Get("X-New-Api-Task-Id")
+					require.NotEmpty(t, id)
+					get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routeradmin")
+					require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+					assert.Contains(t, get.Body.String(), `"failure_code":"`+tc.code+`"`)
+					captureH3ReceiptFixture(t, "get_h3_"+tc.name+"_not_charged", get)
+				}
+				return
+			}
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			require.Len(t, f.bodies, 1)
+			assert.Equal(t, float64(30), f.bodies[0]["duration"], "reference limits never downgrade output duration")
+			assert.Equal(t, "768P", f.bodies[0]["resolution"])
+			content, ok := f.bodies[0]["content"].([]any)
+			require.True(t, ok)
+			require.Len(t, content, len(expectedReferences)+1)
+			for index, ref := range expectedReferences {
+				item := content[index+1].(map[string]any)
+				actual := item[ref.kind+"_url"].(map[string]any)["url"].(string)
+				assert.Equal(t, sha256.Sum256([]byte(ref.url)), sha256.Sum256([]byte(actual)), "original ordered reference bytes remain exact")
+			}
+		})
+	}
+}
+
+func TestH3AdmissionDurationRejectionBindingMismatchDoesNotRefund(t *testing.T) {
+	for _, mismatch := range []string{"request", "owner", "channel"} {
+		t.Run(mismatch, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = "material-duration-400-wrong-" + mismatch
+			beforeWallet, beforeToken := f.balance(t)
+			w := f.request(t, http.MethodPost, "/v1/video/generations", `{"model":"MiniMax-H3","prompt":"synthetic mismatched original proof","seconds":5}`, "h3routeradmin")
+			require.NoError(t, f.historyWriteError)
+			id := w.Header().Get("X-New-Api-Task-Id")
+			assertH3UnknownEnvelope(t, w, id)
+			task := f.task(t, id)
+			assert.EqualValues(t, model.TaskStatusUnknown, task.Status)
+			assert.Greater(t, task.Quota, 0)
+			var funding model.WalletFundingRequest
+			require.NoError(t, f.db.Where("user_id = ? AND request_id = ?", 791, task.PrivateData.FundingRequestId).First(&funding).Error)
+			assert.Greater(t, funding.Quota, int64(0))
+			var refunds int64
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ? AND delta_quota < 0", funding.ID).Count(&refunds).Error)
+			assert.Zero(t, refunds)
+			wallet, token := f.balance(t)
+			assert.Less(t, wallet, beforeWallet)
+			assert.Less(t, token, beforeToken)
+			assert.NotContains(t, w.Body.String(), `"refund_confirmed":true`)
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
 		})
 	}
 }

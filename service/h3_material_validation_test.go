@@ -239,7 +239,7 @@ func TestH3MaterialVideoUsesExistingByteOnlyProbe(t *testing.T) {
 		wantError  bool
 	}{{"valid", "48x32", false}, {"too-wide", "120x32", true}} {
 		t.Run(test.name, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s="+test.size+":r=24:d=0.2", "-c:v", "mpeg4", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1")
+			cmd := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s="+test.size+":r=24:d=2", "-c:v", "mpeg4", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1")
 			data, err := cmd.Output()
 			require.NoError(t, err)
 			body := map[string]any{"content": []any{map[string]any{"type": "video_url", "role": "reference_video", "video_url": map[string]any{"url": "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(data)}}}}

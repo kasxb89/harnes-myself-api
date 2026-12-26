@@ -26,6 +26,10 @@ func TaskSubmissionFailure(code string) (string, string) {
 	switch {
 	case code == "h3_material_aspect_ratio_invalid":
 		return code, "Reference media aspect ratio must be between 0.4 and 2.5"
+	case code == "h3_material_duration_invalid":
+		return code, "Reference media duration must be between 2 and 15 seconds"
+	case code == "h3_material_total_duration_invalid":
+		return code, "Reference media total duration must not exceed 15 seconds"
 	case code == "h3_material_invalid":
 		return code, "Reference media could not be decoded"
 	case code == "h3_material_unavailable":

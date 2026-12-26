@@ -29,6 +29,15 @@ const H3Released = "released"
 
 const H3MaterialRejectedCode = "h3_upstream_material_rejected"
 const H3MaterialRejectedMessage = "Reference media aspect ratio must be between 0.4 and 2.5"
+const H3MaterialDurationRejectedCode = "h3_upstream_material_duration_rejected"
+
+// H3MaterialRejection contains only finite reviewed classifications, never
+// arbitrary upstream prose. It is not itself proof of a particular submission.
+type H3MaterialRejection struct {
+	ProviderRequestID string
+	Code              string
+	Message           string
+}
 
 // H3CreateRejection is host-owned evidence of a complete response to the exact
 // authenticated create POST. The only retained body is the finite, non-secret
@@ -55,25 +64,51 @@ var h3ProviderRequestID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`
 // refusal. Counting actual JSON members prevents duplicate keys from hiding a
 // receipt or a contradictory error. Other HTTP 400 responses remain unknown.
 func H3MaterialRejectionBody(body []byte) (string, bool) {
+	rejection, accepted := ParseH3MaterialRejectionBody(body)
+	return rejection.ProviderRequestID, accepted
+}
+
+func ParseH3MaterialRejectionBody(body []byte) (H3MaterialRejection, bool) {
 	if len(body) == 0 || len(body) > 4096 || !utf8.Valid(body) {
-		return "", false
+		return H3MaterialRejection{}, false
 	}
 	var value map[string]any
 	if common.Unmarshal(body, &value) != nil || len(value) != 3 || refusalMembers(string(body)) != 6 || value["type"] != "error" {
-		return "", false
+		return H3MaterialRejection{}, false
 	}
 	requestID, ok := value["request_id"].(string)
 	if !ok || !h3ProviderRequestID.MatchString(requestID) {
-		return "", false
+		return H3MaterialRejection{}, false
 	}
 	errValue, ok := value["error"].(map[string]any)
-	if !ok || len(errValue) != 3 || errValue["type"] != "bad_request_error" || errValue["message"] != "media aspect ratio must be between 0.4 and 2.5 (2013)" {
-		return "", false
+	if !ok || len(errValue) != 3 || errValue["type"] != "bad_request_error" {
+		return H3MaterialRejection{}, false
 	}
 	if errValue["http_code"] != "400" && errValue["http_code"] != float64(400) {
-		return "", false
+		return H3MaterialRejection{}, false
 	}
-	return requestID, true
+	rejection := H3MaterialRejection{ProviderRequestID: requestID}
+	switch errValue["message"] {
+	case "media aspect ratio must be between 0.4 and 2.5 (2013)":
+		rejection.Code, rejection.Message = H3MaterialRejectedCode, H3MaterialRejectedMessage
+	case "media duration must be between 2 and 15 seconds (2013)":
+		rejection.Code, rejection.Message = H3MaterialDurationRejectedCode, "Reference media duration must be between 2 and 15 seconds"
+	case "media duration must be between 2 and 15.5 seconds (2013)":
+		rejection.Code, rejection.Message = H3MaterialDurationRejectedCode, "Reference media duration must be between 2 and 15.5 seconds"
+	default:
+		return H3MaterialRejection{}, false
+	}
+	return rejection, true
+}
+
+// H3MaterialFailureCode projects only a task's original authenticated refusal.
+// A nearby log line or a current channel can never supply this classification.
+func H3MaterialFailureCode(task *Task) string {
+	if task == nil || !validH3CreateRejection(task, task.PrivateData.H3CreateRejection) {
+		return ""
+	}
+	rejection, _ := ParseH3MaterialRejectionBody([]byte(task.PrivateData.H3CreateRejection.Body))
+	return rejection.Code
 }
 
 func validH3CreateRejection(task *Task, proof *H3CreateRejection) bool {
@@ -883,8 +918,9 @@ func RejectH3Submission(ctx context.Context, task *Task) error {
 				return ErrH3AdmissionUnavailable
 			}
 			persisted.PrivateData.H3CreateRejection = proof
+			rejection, _ := ParseH3MaterialRejectionBody([]byte(proof.Body))
 			if err := tx.Model(&Task{}).Where("id = ? AND status = ?", persisted.ID, TaskStatusUnknown).
-				Updates(map[string]any{"private_data": persisted.PrivateData, "fail_reason": H3MaterialRejectedMessage}).Error; err != nil {
+				Updates(map[string]any{"private_data": persisted.PrivateData, "fail_reason": rejection.Message}).Error; err != nil {
 				return err
 			}
 		}

@@ -323,7 +323,7 @@ func ClassifyH3SubmitMaterialRejection(c *gin.Context, info *relaycommon.RelayIn
 		resp == nil || resp.Request == nil || resp.Request.URL == nil || resp.StatusCode != http.StatusBadRequest {
 		return false
 	}
-	providerID, accepted := model.H3MaterialRejectionBody(body)
+	rejection, accepted := model.ParseH3MaterialRejectionBody(body)
 	if !accepted {
 		return false
 	}
@@ -363,12 +363,12 @@ func ClassifyH3SubmitMaterialRejection(c *gin.Context, info *relaycommon.RelayIn
 	task.PrivateData.H3CreateRejection = &model.H3CreateRejection{
 		SchemaVersion: 1, TaskID: task.TaskID, RequestID: execution.RequestID, RouteDigest: task.PrivateData.RouteDigest,
 		PluginVersion: plugin.Version, PluginSourceHash: plugin.SourceHash, PluginGeneration: plugin.Generation,
-		URL: req.URL.String(), Method: req.Method, HTTPStatus: resp.StatusCode, ProviderRequestID: providerID,
+		URL: req.URL.String(), Method: req.Method, HTTPStatus: resp.StatusCode, ProviderRequestID: rejection.ProviderRequestID,
 		Body: string(body), BodySHA256: hex.EncodeToString(hash[:]),
 	}
 	submission.Rejected, submission.RejectedHTTPStatus = true, resp.StatusCode
-	submission.RejectedCode, submission.RejectedMessage = model.H3MaterialRejectedCode, model.H3MaterialRejectedMessage
-	c.Set(common.UpstreamRequestIdKey, providerID)
+	submission.RejectedCode, submission.RejectedMessage = rejection.Code, rejection.Message
+	c.Set(common.UpstreamRequestIdKey, rejection.ProviderRequestID)
 	return true
 }
 
@@ -378,7 +378,7 @@ func H3SubmitRejectionError(c *gin.Context) *dto.TaskError {
 		return nil
 	}
 	status := http.StatusBadGateway
-	if submission.RejectedCode == model.H3MaterialRejectedCode {
+	if submission.RejectedCode == model.H3MaterialRejectedCode || submission.RejectedCode == model.H3MaterialDurationRejectedCode {
 		status = http.StatusBadRequest
 	}
 	rejected := TaskErrorWrapperLocal(errors.New(submission.RejectedMessage), submission.RejectedCode, status)

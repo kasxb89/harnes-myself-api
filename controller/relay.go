@@ -1531,23 +1531,25 @@ func respondMediaNotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, p
 
 func respondH3CreateRejectionError(c *gin.Context, taskErr *taskdto.TaskError, protocol bool) bool {
 	h3 := service.H3SubmissionFromContext(c)
-	if h3 == nil || taskErr == nil || taskErr.Code != model.H3MaterialRejectedCode || !h3.Rejected || !h3.SlotReleased || !h3.RefundConfirmed {
+	if h3 == nil || taskErr == nil || (taskErr.Code != model.H3MaterialRejectedCode && taskErr.Code != model.H3MaterialDurationRejectedCode) || !h3.Rejected || !h3.SlotReleased || !h3.RefundConfirmed {
 		return false
 	}
 	receipt, err := service.H3CreateRejectionReceipt(c.Request.Context(), h3.Task)
-	if err != nil || receipt == nil {
+	failureCode := model.H3MaterialFailureCode(h3.Task)
+	if err != nil || receipt == nil || failureCode == "" {
 		service.PreserveH3Unknown(h3)
 		presentH3Unknown(c, h3)
 		return true
 	}
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("X-New-Api-Task-Id", h3.Task.TaskID)
-	body := gin.H{"code": service.MediaRejectedCode, "failure_code": model.H3MaterialRejectedCode,
-		"message": model.H3MaterialRejectedMessage, "model": h3.Task.Properties.OriginModelName, "media_kind": model.MediaVideo,
+	rejection, _ := model.ParseH3MaterialRejectionBody([]byte(h3.Task.PrivateData.H3CreateRejection.Body))
+	body := gin.H{"code": service.MediaRejectedCode, "failure_code": failureCode,
+		"message": rejection.Message, "model": h3.Task.Properties.OriginModelName, "media_kind": model.MediaVideo,
 		"id": h3.Task.TaskID, "task_id": h3.Task.TaskID, "submission_state": "not_submitted", "refund_confirmed": true,
 		"retryable": false, "resubmittable": false, "media_submission_receipt": receipt}
 	if protocol {
-		body["error"] = gin.H{"code": service.MediaRejectedCode, "type": "invalid_request_error", "message": model.H3MaterialRejectedMessage}
+		body["error"] = gin.H{"code": service.MediaRejectedCode, "type": "invalid_request_error", "message": rejection.Message}
 	}
 	c.JSON(http.StatusBadRequest, body)
 	return true
@@ -1566,10 +1568,18 @@ func respondH3NotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, prot
 	body := gin.H{"code": taskErr.Code, "message": taskErr.Message, "data": taskErr.Data}
 	receipt := h3.NotSubmittedReceipt
 	var material *service.H3MaterialValidationError
-	if taskErr.Code == "h3_material_aspect_ratio_invalid" && errors.As(taskErr.Error, &material) && material.Code == taskErr.Code {
-		body["material_error"] = gin.H{
-			"kind": material.Kind, "index": material.KindIndex, "content_index": material.ContentIndex,
-			"width": material.Width, "height": material.Height,
+	if errors.As(taskErr.Error, &material) && material.Code == taskErr.Code {
+		details := gin.H{"kind": material.Kind, "index": material.KindIndex, "content_index": material.ContentIndex}
+		switch material.Code {
+		case "h3_material_aspect_ratio_invalid":
+			details["width"], details["height"] = material.Width, material.Height
+			body["material_error"] = details
+		case "h3_material_duration_invalid":
+			details["duration_seconds"], details["minimum_seconds"], details["maximum_seconds"] = material.DurationSeconds, 2, 15
+			body["material_error"] = details
+		case "h3_material_total_duration_invalid":
+			details["duration_seconds"], details["total_duration_seconds"], details["maximum_seconds"] = material.DurationSeconds, material.TotalDurationSeconds, 15
+			body["material_error"] = details
 		}
 	}
 	body["id"], body["task_id"] = receipt.ID, receipt.TaskID

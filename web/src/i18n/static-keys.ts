@@ -19,6 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Safe H3 reference-media validation and confirmed refusal messages.
+  'Reference media duration must be between 2 and 15 seconds',
+  'Reference media total duration must not exceed 15 seconds',
+  'Reference media duration must be between 2 and 15.5 seconds',
   // Server load monitor and compact model-profit accounting disclosure.
   'API process',
   'API service running',

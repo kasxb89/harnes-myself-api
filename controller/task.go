@@ -103,12 +103,12 @@ func GetTask(c *gin.Context) {
 	}
 	if h3.Unsent != nil {
 		response["submission_receipt"] = h3.Unsent
-		if task.PrivateData.SubmissionErrorCode == "h3_material_aspect_ratio_invalid" {
+		if task.PrivateData.SubmissionErrorCode == "h3_material_aspect_ratio_invalid" || task.PrivateData.SubmissionErrorCode == "h3_material_duration_invalid" || task.PrivateData.SubmissionErrorCode == "h3_material_total_duration_invalid" {
 			response["failure_code"] = task.PrivateData.SubmissionErrorCode
 		}
 	}
 	if h3.Rejected != nil {
-		response["failure_code"] = model.H3MaterialRejectedCode
+		response["failure_code"] = model.H3MaterialFailureCode(task)
 	}
 	// Identity alone lets the client keep observing an uncertain H3 task.
 	// It never asserts that the provider accepted it or that funds were returned.

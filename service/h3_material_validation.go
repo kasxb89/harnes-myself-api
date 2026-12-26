@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -23,23 +24,30 @@ import (
 // H3MaterialValidationError names the original content position, never its
 // private URL, inline bytes or multipart filename.
 type H3MaterialValidationError struct {
-	Code          string
-	Kind          string
-	ContentIndex  int
-	KindIndex     int
-	Width, Height int
+	Code                                  string
+	Kind                                  string
+	ContentIndex                          int
+	KindIndex                             int
+	Width, Height                         int
+	DurationSeconds, TotalDurationSeconds float64
 }
 
 func (e *H3MaterialValidationError) Error() string {
 	if e.Code == "h3_material_aspect_ratio_invalid" {
 		return fmt.Sprintf("MiniMax-H3 input %s at content position %d must have an aspect ratio between 0.4 and 2.5; received %dx%d", e.Kind, e.ContentIndex, e.Width, e.Height)
 	}
+	if e.Code == "h3_material_duration_invalid" {
+		return "Reference media duration must be between 2 and 15 seconds"
+	}
+	if e.Code == "h3_material_total_duration_invalid" {
+		return "Reference media total duration must not exceed 15 seconds"
+	}
 	return fmt.Sprintf("MiniMax-H3 input %s at content position %d could not be validated", e.Kind, e.ContentIndex)
 }
 
-// ValidateH3MaterialAspectRatios measures the material in the final H3 submit
-// descriptor before funding. It does not change the client body, descriptor,
-// roles, order or any reference. A mutable external URL may change after this
+// ValidateH3MaterialAspectRatios measures dimensions and timed-reference limits
+// in the final H3 submit descriptor before funding. It does not change the
+// client body, descriptor, roles, order or any reference. A mutable external URL may change after this
 // read; its later supplier rejection must still be settled from exact evidence.
 func ValidateH3MaterialAspectRatios(c *gin.Context, body any) error {
 	var object map[string]any
@@ -84,14 +92,15 @@ func ValidateH3MaterialAspectRatios(c *gin.Context, body any) error {
 			_ = form.RemoveAll()
 		}
 	}()
-	counts := make(map[string]int, 2)
+	counts := make(map[string]int, 3)
+	durations := make(map[string]float64, 2)
 	for index, raw := range items {
 		item, ok := raw.(map[string]any)
 		if !ok {
 			return &H3MaterialValidationError{Code: "h3_material_invalid", Kind: "media", ContentIndex: index + 1}
 		}
 		kind, _ := item["type"].(string)
-		if kind != "image_url" && kind != "video_url" {
+		if kind != "image_url" && kind != "video_url" && kind != "audio_url" {
 			continue
 		}
 		kind = strings.TrimSuffix(kind, "_url")
@@ -103,6 +112,8 @@ func ValidateH3MaterialAspectRatios(c *gin.Context, body any) error {
 			if item["role"] == "reference_image" {
 				limit = 30 << 20
 			}
+		} else if kind == "audio" {
+			limit = 15 << 20
 		}
 		if constant.MaxFileDownloadMB > 0 && constant.MaxFileDownloadMB < 50 {
 			limit = min(limit, int64(constant.MaxFileDownloadMB)<<20)
@@ -135,9 +146,30 @@ func ValidateH3MaterialAspectRatios(c *gin.Context, body any) error {
 			}
 			width, height = config.Width, config.Height
 		} else {
-			metadata, err := mediaprobe.Inspect(ctx, "", content)
-			if err != nil || metadata.Kind != "video" {
+			metadata, err := mediaprobe.InspectComplete(ctx, content)
+			if err != nil || metadata.Kind != kind {
 				return failure
+			}
+			seconds := metadata.DurationSeconds
+			if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 {
+				return failure
+			}
+			failure.DurationSeconds = seconds
+			// This is the source-media limit, independent of requested output.
+			// Keep the published nominal 15s cap: no invented container-tail
+			// tolerance and no implicit trimming or replacement of the reference.
+			if seconds < 2 || seconds > 15 {
+				failure.Code = "h3_material_duration_invalid"
+				return failure
+			}
+			durations[kind] += seconds
+			if durations[kind] > 15 {
+				failure.Code = "h3_material_total_duration_invalid"
+				failure.TotalDurationSeconds = durations[kind]
+				return failure
+			}
+			if kind == "audio" {
+				continue
 			}
 			width, height = metadata.Width, metadata.Height
 		}
