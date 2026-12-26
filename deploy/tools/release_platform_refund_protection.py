@@ -92,6 +92,10 @@ def render(text):
               'SELECT e.* FROM wallet_funding_events e WHERE e.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
     text=once(text,'SELECT a.* FROM wallet_funding_allocations a JOIN selected_funding_ids f ON f.id=a.funding_request_id',
               'SELECT a.* FROM wallet_funding_allocations a WHERE a.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
+    # DISTINCT (user_id,request_id) gives the original JOIN zero/one matches per
+    # funding row. EXISTS retains both comparisons, empty keys and the UNION.
+    text=once(text,'SELECT f.id FROM wallet_funding_requests f JOIN task_funding_refs r ON r.user_id=f.user_id AND r.request_id=f.request_id',
+              'SELECT f.id FROM wallet_funding_requests f WHERE EXISTS (SELECT 1 FROM task_funding_refs r WHERE r.user_id=f.user_id AND r.request_id=f.request_id)')
     text=once(text,'    return _replace_once(sql, old_ctes, new_ctes)\n',
               '    return _task_projection_sql(_replace_once(sql, old_ctes, new_ctes))\n')
     text=once(text,"len(relations) == 2, 'two_schema_relations_required'",
@@ -113,6 +117,15 @@ def render(text):
     text=once(text,"    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests')\n",
               "    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests') OR\n"
               "    to_regclass('media_platform_refunds') IS DISTINCT FROM to_regclass('public.media_platform_refunds')\n")
+    # Keep the original DO/schema/bound assertions and the exact JSON value.
+    # The normal PG adapter returns buffered output only after ON_ERROR_STOP,
+    # FETCH, CLOSE and COMMIT exit zero. The cursor cannot survive this TX.
+    text=once(text,'DECLARE schema_before jsonb; schema_after jsonb; ledger json;',
+              "DECLARE schema_before jsonb; schema_after jsonb; ledger json;\n        capture_cursor refcursor := 'release_complete_capture';")
+    text=once(text,"PERFORM set_config('harnes.task_capture_envelope',json_build_object(\n   'schema_before',schema_before,'ledger',ledger,'schema_after',schema_after)::text,true);",
+              "OPEN capture_cursor NO SCROLL FOR SELECT json_build_object(\n   'schema_before',schema_before,'ledger',ledger,'schema_after',schema_after);")
+    text=once(text,"SELECT current_setting('harnes.task_capture_envelope')::json",
+              'FETCH ALL FROM release_complete_capture;\nCLOSE release_complete_capture')
     return text+TASK_PROJECTION+WRAPPERS
 
 

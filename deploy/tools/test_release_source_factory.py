@@ -921,14 +921,77 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         # Selection remains purpose-agnostic, DISTINCT/UNION and the fixed
         # UID277 rows are retained; every output/hash expression is identical.
         self.assertIn('r.user_id=f.user_id AND r.request_id=f.request_id',new_sql)
+        self.assertIn('SELECT f.id FROM wallet_funding_requests f WHERE EXISTS '
+                      '(SELECT 1 FROM task_funding_refs r WHERE r.user_id=f.user_id AND r.request_id=f.request_id)',new_sql)
+        self.assertNotIn('SELECT f.id FROM wallet_funding_requests f JOIN task_funding_refs',new_sql)
         self.assertIn('UNION SELECT f.id FROM wallet_funding_requests f WHERE f.id IN (733227,733229,733435,733563)',new_sql)
         for setting in ('SET LOCAL jit=off;','SET LOCAL enable_mergejoin=off;',
                         'SET LOCAL enable_nestloop=off;','SET LOCAL enable_hashjoin=on;'):
             self.assertIn(setting,before);self.assertIn(setting,after)
-        for old,_ in replacements:
+        for old,_ in replacements+(
+            ('SELECT f.id FROM wallet_funding_requests f JOIN task_funding_refs r ON r.user_id=f.user_id AND r.request_id=f.request_id',''),):
             for changed in (before.replace(old,old.replace('SELECT','SELECT /* changed */',1),1),before+old):
                 with self.subTest(old=old,changed=changed[-60:]),self.assertRaisesRegex(ValueError,'platform_refund_protection_fragment_changed'):
                     refund_protection.render(changed)
+
+    def test_platform_refund_cursor_changes_only_result_transport_after_all_original_assertions(self):
+        original,_=self.render()
+        self.config.update(platform_refund_protection_policy=refund_protection.POLICY,
+            platform_refund_protection_source_sha256=factory.sha(Path(refund_protection.__file__).read_bytes()))
+        out,_=self.render()
+        def capture(text):
+            calls=[]
+            nodes=[n for n in ast.parse(text).body if isinstance(n,ast.FunctionDef)
+                   and n.name in ('_sql_text','capture_sql')]
+            namespace=dict(hashlib=__import__('hashlib'),json=json,need=factory.need,
+                validate_schema_closure=lambda value:calls.append(value),
+                schema_closure_sql=lambda:'SELECT synthetic_complete_schema',
+                protection_sql=lambda _:'''SELECT '{"duplicate":1,"duplicate":2}'::json''')
+            exec(compile(ast.Module(body=nodes,type_ignores=[]),'<pure-complete-cursor-capture>','exec'),namespace)
+            result=namespace['capture_sql']({'synthetic_schema':True})
+            self.assertEqual(calls,[{'synthetic_schema':True}])
+            return result
+        before=original['operator-r01/protection.py'];after=out['operator-r01/protection.py']
+        expected=capture(before)
+        changes=(
+            ('LOCK TABLE public.tasks,public.wallet_funding_requests IN ACCESS SHARE MODE;',
+             'LOCK TABLE public.tasks,public.wallet_funding_requests,public.media_platform_refunds IN ACCESS SHARE MODE;'),
+            ("    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests')\n",
+             "    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests') OR\n"
+             "    to_regclass('media_platform_refunds') IS DISTINCT FROM to_regclass('public.media_platform_refunds')\n"),
+            ('DECLARE schema_before jsonb; schema_after jsonb; ledger json;',
+             "DECLARE schema_before jsonb; schema_after jsonb; ledger json;\n        capture_cursor refcursor := 'release_complete_capture';"),
+            ("PERFORM set_config('harnes.task_capture_envelope',json_build_object(\n   'schema_before',schema_before,'ledger',ledger,'schema_after',schema_after)::text,true);",
+             "OPEN capture_cursor NO SCROLL FOR SELECT json_build_object(\n   'schema_before',schema_before,'ledger',ledger,'schema_after',schema_after);"),
+            ("SELECT current_setting('harnes.task_capture_envelope')::json",
+             'FETCH ALL FROM release_complete_capture;\nCLOSE release_complete_capture'))
+        for old,new in changes:
+            self.assertEqual(expected.count(old),1);expected=expected.replace(old,new,1)
+        actual=capture(after);self.assertEqual(actual,expected)
+        self.assertLess(actual.index("complete_schema_closure_changed_after_capture"),actual.index('OPEN capture_cursor'))
+        self.assertLess(actual.index('$captureca711$;'),actual.index('FETCH ALL FROM'))
+        self.assertTrue(actual.endswith('CLOSE release_complete_capture'))
+        self.assertIn('IF ledger IS NULL OR pg_column_size(ledger)>33554432 THEN',actual)
+        self.assertNotIn('WITH HOLD',actual);self.assertNotIn('harnes.task_capture_envelope',actual)
+        for fragment,keyword in ((changes[2][0],'DECLARE'),(changes[3][0],'PERFORM'),(changes[4][0],'SELECT')):
+            for changed in (before.replace(fragment,fragment.replace(keyword,keyword+' /* changed */',1),1),before+fragment):
+                with self.subTest(fragment=fragment[:30]),self.assertRaisesRegex(ValueError,'platform_refund_protection_fragment_changed'):
+                    refund_protection.render(changed)
+
+    def test_platform_refund_semijoin_keeps_pair_null_empty_and_fixed_union_semantics(self):
+        # The source predicate is checked above; this compact relational
+        # counterexample protects its DISTINCT-pair/existential contract.
+        refs={(53,'same'),(54,'other'),(53,''),(None,'same')}
+        fundings=[(1,53,'same'),(2,54,'same'),(3,53,'other'),(4,54,'other'),
+                  (5,53,''),(6,54,''),(7,53,None),(8,None,'same'),(733227,99,'fixed')]
+        def match(user,request,ref_user,ref_request):
+            return user is not None and request is not None and ref_user is not None and ref_request is not None and user==ref_user and request==ref_request
+        joined=[f[0] for f in fundings for user,request in refs if match(f[1],f[2],user,request)]
+        semi=[f[0] for f in fundings if any(match(f[1],f[2],user,request)for user,request in refs)]
+        self.assertEqual(joined,semi);self.assertEqual(set(semi)|{733227},{1,4,5,733227})
+        wrong_request_only={f[0]for f in fundings if f[2] in {r[1]for r in refs}}
+        wrong_user_only={f[0]for f in fundings if f[1] in {r[0]for r in refs}}
+        self.assertNotEqual(set(semi),wrong_request_only);self.assertNotEqual(set(semi),wrong_user_only)
 
     def test_old_image_bad_seeder_and_incomplete_artifacts_are_rejected(self):
         self.config.update(phase='whole', candidate_image=self.fresh['api_image'])
