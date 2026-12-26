@@ -52,6 +52,16 @@ def compare_protection(cold, warm, require_uid277=True):
 
 
 def render(text):
+    # selected_funding_ids is a UNION of primary keys: its rows are unique
+    # and non-null. ANY therefore preserves each original join's 0/1 row
+    # multiplicity, while allowing the existing keyed indexes with hash-only
+    # planner settings. The selected set and every projection stay unchanged.
+    text=once(text,'SELECT f.* FROM wallet_funding_requests f JOIN selected_funding_ids s ON s.id=f.id',
+              'SELECT f.* FROM wallet_funding_requests f WHERE f.id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
+    text=once(text,'SELECT e.* FROM wallet_funding_events e JOIN selected_funding_ids f ON f.id=e.funding_request_id',
+              'SELECT e.* FROM wallet_funding_events e WHERE e.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
+    text=once(text,'SELECT a.* FROM wallet_funding_allocations a JOIN selected_funding_ids f ON f.id=a.funding_request_id',
+              'SELECT a.* FROM wallet_funding_allocations a WHERE a.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
     text=once(text,"len(relations) == 2, 'two_schema_relations_required'",
               "len(relations) == 3, 'three_schema_relations_required'")
     text=once(text,"name in ('tasks', 'wallet_funding_requests')",

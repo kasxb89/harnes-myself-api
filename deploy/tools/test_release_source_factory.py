@@ -838,6 +838,48 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.config.pop('platform_refund_protection_source_sha256')
         self.assertEqual(self.render()[0],original)
 
+    def test_platform_refund_keyed_memberships_change_only_three_return_joins(self):
+        self.config['snapshot_planner_policy']=factory.SNAPSHOT_PLANNER_POLICY
+        original,_=self.render()
+        self.config.update(platform_refund_protection_policy=refund_protection.POLICY,
+            platform_refund_protection_source_sha256=factory.sha(Path(refund_protection.__file__).read_bytes()))
+        out,_=self.render()
+        before=original['operator-r01/protection.py'];after=out['operator-r01/protection.py']
+        reference={}
+        exec(compile(self.original['operator-r01/reference_protection.py'],
+                     '<frozen-pure-membership-reference>','exec'),reference)
+        def rendered_sql(text):
+            nodes=[node for node in ast.parse(text).body if isinstance(node,ast.FunctionDef)
+                   and node.name in ('_replace_once','_optimized_sql')]
+            namespace=dict(need=factory.need,reference_protection_sql=reference['protection_sql'])
+            exec(compile(ast.Module(body=nodes,type_ignores=[]),'<pure-keyed-memberships>','exec'),namespace)
+            return namespace['_optimized_sql']('t.id AS id')
+        old_sql=rendered_sql(before);new_sql=rendered_sql(after)
+        replacements=(
+            ('SELECT f.* FROM wallet_funding_requests f JOIN selected_funding_ids s ON s.id=f.id',
+             'SELECT f.* FROM wallet_funding_requests f WHERE f.id = ANY(ARRAY(SELECT id FROM selected_funding_ids))'),
+            ('SELECT e.* FROM wallet_funding_events e JOIN selected_funding_ids f ON f.id=e.funding_request_id',
+             'SELECT e.* FROM wallet_funding_events e WHERE e.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))'),
+            ('SELECT a.* FROM wallet_funding_allocations a JOIN selected_funding_ids f ON f.id=a.funding_request_id',
+             'SELECT a.* FROM wallet_funding_allocations a WHERE a.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))'))
+        expected=old_sql
+        for old,new in replacements:
+            self.assertEqual(expected.count(old),1)
+            expected=expected.replace(old,new,1)
+            self.assertIn(new,new_sql)
+        self.assertEqual(new_sql,expected)
+        # Selection remains purpose-agnostic, DISTINCT/UNION and the fixed
+        # UID277 rows are retained; every output/hash expression is identical.
+        self.assertIn('r.user_id=f.user_id AND r.request_id=f.request_id',new_sql)
+        self.assertIn('UNION SELECT f.id FROM wallet_funding_requests f WHERE f.id IN (733227,733229,733435,733563)',new_sql)
+        for setting in ('SET LOCAL jit=off;','SET LOCAL enable_mergejoin=off;',
+                        'SET LOCAL enable_nestloop=off;','SET LOCAL enable_hashjoin=on;'):
+            self.assertIn(setting,before);self.assertIn(setting,after)
+        for old,_ in replacements:
+            for changed in (before.replace(old,old.replace('SELECT','SELECT /* changed */',1),1),before+old):
+                with self.subTest(old=old,changed=changed[-60:]),self.assertRaisesRegex(ValueError,'platform_refund_protection_fragment_changed'):
+                    refund_protection.render(changed)
+
     def test_old_image_bad_seeder_and_incomplete_artifacts_are_rejected(self):
         self.config.update(phase='whole', candidate_image=self.fresh['api_image'])
         with self.assertRaisesRegex(ValueError, 'new_actual_candidate_image'):
