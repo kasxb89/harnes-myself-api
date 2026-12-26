@@ -279,6 +279,7 @@ func TestH3MaterialRefusalRequiresOriginalAuthenticatedPost(t *testing.T) {
 func truncate(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
+		model.DB.Exec("DELETE FROM media_platform_refunds")
 		model.DB.Exec("DELETE FROM wallet_funding_allocations")
 		model.DB.Exec("DELETE FROM wallet_funding_events")
 		model.DB.Exec("DELETE FROM wallet_funding_requests")
@@ -1659,6 +1660,67 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	assert.Equal(t, "test-model", log.ModelName)
 	assert.Zero(t, task.Quota)
 	assert.Zero(t, getTaskQuota(t, task.ID))
+}
+
+func TestPlatformRefundClosesLaterTaskBillingWithoutChangingProviderOutcome(t *testing.T) {
+	truncate(t)
+	seedUser(t, 1, 0)
+	seedToken(t, 1, 1, "synthetic-platform-refund-token", 4700)
+	seedChannel(t, 1)
+	cash := decimal.RequireFromString("80.5")
+	require.NoError(t, model.DB.Transaction(func(tx *gorm.DB) error {
+		return model.CreditWalletFundingWithTx(tx, 1, 1000, model.WalletFundingPaid, "synthetic-platform-refund-paid", &cash)
+	}))
+	const requestID = "synthetic-platform-refund-original-request"
+	require.NoError(t, model.PrepareWalletFundingRequest(1, requestID, "relay", "MiniMax-H3", 1))
+	_, err := model.ApplyWalletFundingTarget(1, requestID, "relay", 300, true)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("id = ?", 1).Update("used_quota", 300).Error)
+	task := makeTask(1, 1, 300, 1, BillingSourceWallet, 0)
+	task.TaskID = "task_synthetic_platform_refund_closed"
+	task.Platform = "35"
+	task.Status = model.TaskStatusUnknown
+	task.Properties.OriginModelName = "MiniMax-H3"
+	task.Properties.UpstreamModelName = "MiniMax-H3"
+	task.PrivateData.FundingRequestId = requestID
+	task.PrivateData.H3AdmissionID = task.TaskID
+	task.PrivateData.Execution = &model.TaskExecutionSnapshot{RequestID: requestID}
+	require.NoError(t, model.DB.Create(task).Error)
+	require.NoError(t, model.DB.Create(&model.Log{UserId: 1, TokenId: 1, ChannelId: 1, ModelName: "MiniMax-H3", RequestId: requestID, Type: model.LogTypeError, Other: `{"task_id":"` + task.TaskID + `","error_code":"fail_to_fetch_task","status_code":400}`}).Error)
+	inspection, err := model.InspectMediaPlatformRefund(t.Context(), 1, []int64{task.ID}, strings.Repeat("a", 64), "109a00da-c4ab-4f49-9d69-7e6495677c5e")
+	require.NoError(t, err)
+	inspection.Inputs[0].ManifestSHA256 = strings.Repeat("b", 64)
+	_, err = model.ApplyMediaPlatformRefund(t.Context(), inspection.Inputs[0])
+	require.NoError(t, err)
+	var beforeEvents, beforeLogs int64
+	require.NoError(t, model.DB.Model(&model.WalletFundingEvent{}).Count(&beforeEvents).Error)
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&beforeLogs).Error)
+	for _, actual := range []int{300, 400, 0} {
+		stale := *task
+		RecalculateTaskQuota(t.Context(), &stale, actual, common.NewMessage("synthetic late provider usage"))
+		assert.Zero(t, stale.Quota)
+	}
+	stale := *task
+	assert.True(t, RefundTaskQuota(t.Context(), &stale, "synthetic late refusal"))
+	assert.Zero(t, stale.Quota)
+	assert.Equal(t, 1000, getUserQuota(t, 1))
+	assert.Equal(t, 5000, getTokenRemainQuota(t, 1))
+	assert.Zero(t, getTokenUsedQuota(t, 1))
+	assert.Zero(t, getChannelUsedQuota(t, 1))
+	u, r := getUserUsageAccounting(t, 1)
+	assert.Zero(t, u)
+	assert.Zero(t, r)
+	var afterEvents, afterLogs int64
+	require.NoError(t, model.DB.Model(&model.WalletFundingEvent{}).Count(&afterEvents).Error)
+	assert.Equal(t, beforeEvents, afterEvents)
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Count(&afterLogs).Error)
+	assert.Equal(t, beforeLogs, afterLogs)
+	var original model.Task
+	require.NoError(t, model.DB.First(&original, task.ID).Error)
+	assert.EqualValues(t, model.TaskStatusUnknown, original.Status)
+	assert.Empty(t, original.PrivateData.UpstreamTaskID)
+	assert.Nil(t, original.PrivateData.H3CreateRejection)
+	assert.Zero(t, original.Quota)
 }
 
 func TestRefundTaskQuota_Subscription(t *testing.T) {

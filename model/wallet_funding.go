@@ -40,19 +40,20 @@ type WalletFundingLot struct {
 }
 
 type WalletFundingRequest struct {
-	ID                     int64  `gorm:"primaryKey"`
-	UserID                 int    `gorm:"index;uniqueIndex:,composite:wallet_request_identity,priority:1;not null"`
-	IdentityHash           string `gorm:"type:varchar(64);uniqueIndex:,composite:wallet_request_identity,priority:2;not null"`
-	RequestID              string `gorm:"type:varchar(191);not null"`
-	Purpose                string `gorm:"type:varchar(32);not null"`
-	ModelName              string `gorm:"type:varchar(255);not null"`
-	InitialModelName       string `gorm:"type:varchar(255);not null"`
-	LegacyBaselineImported bool   `gorm:"not null;default:false"`
-	ChannelID              int    `gorm:"not null"`
-	Quota                  int64  `gorm:"not null"`
-	LastEventID            int64  `gorm:"not null"`
-	CreatedAt              int64  `gorm:"not null"`
-	UpdatedAt              int64  `gorm:"not null"`
+	PlatformRefundReceiptID int64  `json:"-" gorm:"not null;default:0"`
+	ID                      int64  `gorm:"primaryKey"`
+	UserID                  int    `gorm:"index;uniqueIndex:,composite:wallet_request_identity,priority:1;not null"`
+	IdentityHash            string `gorm:"type:varchar(64);uniqueIndex:,composite:wallet_request_identity,priority:2;not null"`
+	RequestID               string `gorm:"type:varchar(191);not null"`
+	Purpose                 string `gorm:"type:varchar(32);not null"`
+	ModelName               string `gorm:"type:varchar(255);not null"`
+	InitialModelName        string `gorm:"type:varchar(255);not null"`
+	LegacyBaselineImported  bool   `gorm:"not null;default:false"`
+	ChannelID               int    `gorm:"not null"`
+	Quota                   int64  `gorm:"not null"`
+	LastEventID             int64  `gorm:"not null"`
+	CreatedAt               int64  `gorm:"not null"`
+	UpdatedAt               int64  `gorm:"not null"`
 }
 
 type WalletFundingAllocation struct {
@@ -105,7 +106,7 @@ type WalletFundingResult struct {
 }
 
 func WalletFundingModels() []any {
-	return []any{&WalletFundingLot{}, &WalletFundingRequest{}, &WalletFundingAllocation{}, &WalletFundingEvent{}, &ModelProfitBillingRecord{}}
+	return []any{&WalletFundingLot{}, &WalletFundingRequest{}, &WalletFundingAllocation{}, &WalletFundingEvent{}, &ModelProfitBillingRecord{}, &MediaPlatformRefund{}}
 }
 
 func walletFundingUserForUpdate(tx *gorm.DB, userID int) (*User, error) {
@@ -373,6 +374,9 @@ func walletFundingRestore(tx *gorm.DB, request *WalletFundingRequest, amount int
 }
 
 func walletFundingApplyTargetTx(tx *gorm.DB, user *User, request *WalletFundingRequest, targetQuota int, requireAvailable bool) (*WalletFundingResult, error) {
+	if targetQuota > 0 && request.PlatformRefundReceiptID != 0 {
+		return nil, ErrMediaPlatformRefundClosed
+	}
 	before, err := walletFundingAmounts(tx, request)
 	if err != nil {
 		return nil, err

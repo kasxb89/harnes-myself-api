@@ -462,6 +462,13 @@ func acquireH3Admission(db *gorm.DB, task *Task, selectedKey string) error {
 
 func SaveH3BillingReservation(ctx context.Context, task *Task) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		closed, err := protectMediaPlatformRefundTaskWrite(tx, task)
+		if err != nil {
+			return err
+		}
+		if closed {
+			return ErrMediaPlatformRefundClosed
+		}
 		update := tx.Model(&H3Admission{}).Where("id = ? AND state = ?", task.PrivateData.H3AdmissionID, H3Reserved).Updates(map[string]any{"billing_state": "reserved", "updated_at": time.Now().Unix()})
 		if update.Error != nil {
 			return update.Error
@@ -498,6 +505,16 @@ func HoldH3Unknown(ctx context.Context, task *Task) error {
 // terminal releases in the same transaction; uncertain results never do.
 func CompleteH3Submission(ctx context.Context, task *Task, terminal bool) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		closed, err := protectMediaPlatformRefundTaskWrite(tx, task)
+		if err != nil {
+			return err
+		}
+		// A platform financial closure is not a provider acceptance. Ignore
+		// an obsolete create snapshot without reactivating UNKNOWN capacity,
+		// overwriting original receipt state or restoring billing reserved.
+		if closed {
+			return nil
+		}
 		var admission H3Admission
 		if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
 			return err
@@ -525,6 +542,15 @@ func CompleteH3Submission(ctx context.Context, task *Task, terminal bool) error 
 func UpdateH3TaskWithStatus(ctx context.Context, task *Task, from TaskStatus, terminalConfirmed bool) (bool, error) {
 	var won bool
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := protectMediaPlatformRefundTaskWrite(tx, task); err != nil {
+			return err
+		}
+		var admission H3Admission
+		if task.PrivateData.H3AdmissionID != "" {
+			if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
+				return err
+			}
+		}
 		result := tx.Model(task).Where("status = ?", from).Select("*").Updates(task)
 		if result.Error != nil {
 			return result.Error
@@ -533,9 +559,8 @@ func UpdateH3TaskWithStatus(ctx context.Context, task *Task, from TaskStatus, te
 		if !won || !terminalConfirmed {
 			return nil
 		}
-		var admission H3Admission
-		if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
-			return err
+		if admission.ID == "" {
+			return ErrH3AdmissionUnavailable
 		}
 		return releaseH3Admission(tx, &admission)
 	})

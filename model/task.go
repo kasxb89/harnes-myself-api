@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"gorm.io/gorm"
 	"strings"
 	"time"
 
@@ -627,13 +628,21 @@ func (t *Task) Snapshot() taskSnapshot {
 }
 
 func (Task *Task) Update() error {
-	var err error
-	err = DB.Save(Task).Error
-	return err
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := protectMediaPlatformRefundTaskWrite(tx, Task); err != nil {
+			return err
+		}
+		return tx.Save(Task).Error
+	})
 }
 
 func (t *Task) UpdateQuota() error {
-	return DB.Model(t).Update("quota", t.Quota).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := protectMediaPlatformRefundTaskWrite(tx, t); err != nil {
+			return err
+		}
+		return tx.Model(t).Update("quota", t.Quota).Error
+	})
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
@@ -649,11 +658,19 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 	if t.PrivateData.MediaAdmissionID != "" {
 		return UpdateMediaTaskWithStatus(context.Background(), t, fromStatus, false)
 	}
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
-	if result.Error != nil {
-		return false, result.Error
+	if t.PrivateData.H3AdmissionID != "" {
+		return UpdateH3TaskWithStatus(context.Background(), t, fromStatus, false)
 	}
-	return result.RowsAffected > 0, nil
+	var won bool
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := protectMediaPlatformRefundTaskWrite(tx, t); err != nil {
+			return err
+		}
+		result := tx.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+		won = result.RowsAffected > 0
+		return result.Error
+	})
+	return won, err
 }
 
 // TaskBulkUpdateByID performs an unconditional bulk UPDATE by primary key IDs.
