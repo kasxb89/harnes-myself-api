@@ -17,6 +17,8 @@ import stat
 import uuid
 
 import bridge_incident_recovery as incident_recovery
+import release_prestart_protection as prestart_protection
+import release_platform_refund_protection as platform_refund_protection
 import runtime_storage_policy as policy
 
 
@@ -26,6 +28,7 @@ FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb8
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
 RECOVERY_ALLOCATION_POLICY = 'recovery_8000_within_11000_v1'
+FRONTEND_BUILD_POLICY = 'current_source_normal_frontend_v1'
 CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
 OPS = ('cutover_driver.py', 'runtime_io.py', 'protection.py', 'auth_capture.py',
        'auth_session_evidence.py', 'prepare_cas.py', 'shutdown_tail.py',
@@ -278,7 +281,7 @@ def manifest_files(manifest):
         files[name]=row['sha256']
     return files
 
-def validate_normal_frontend(raws, source, tree, closure, parent):
+def validate_normal_frontend(raws, source, tree, closure, parent, current_source=False, files=None):
     front=decode(raws['FRONTEND-MANIFEST.json'])
     baseline=decode(raws['FRONTEND-BASELINE.json'])
     physical=decode(raws['FRONTEND-PHYSICAL-IDENTITY.json'])
@@ -327,6 +330,26 @@ def validate_normal_frontend(raws, source, tree, closure, parent):
     total=sum(r['bytes'] for r in front_rows.values())
     need(len(modes)==1 and all(doc.get('total_bytes')==total for doc in (front,baseline,physical)),
          'actual_frontend_total_or_uniform_mode_changed')
+    if current_source:
+        proof=baseline.get('frontend_build_result',{})
+        need(closure.get('frontend_origin')=='own_normal_frontend_build'
+             and closure.get('old_frontend_reused') is False
+             and proof.get('source')==source and proof.get('command')==['bun','run','build']
+             and type(proof.get('exit')) is int and proof['exit']==0
+             and type(files) is dict and files,
+             'actual_current_source_frontend_build_required')
+        web_sources={k:v for k,v in files.items() if k.startswith('web/')}
+        need(web_sources and proof.get('web_source_sha256')==sha(canonical(web_sources)),
+             'actual_current_frontend_source_binding_required')
+        log=proof.get('log',{})
+        need(type(log) is dict and set(log)=={'path','sha256'}
+             and HEX64.fullmatch(log['sha256'] or ''),'actual_current_frontend_log_binding_required')
+        raw=read(log['path'],log['sha256'])
+        need(b'$ rsbuild build' in raw
+             and len(re.findall(rb'(?m)^ready[ \t]+built in [0-9]+(?:\.[0-9]+)?s[ \t]*$',raw))==1
+             and not re.search(rb'(?m)^(?:error|ERROR)[ \t:]',raw),
+             'actual_current_normal_frontend_success_required')
+        return
     old_front=decode(parent['artifacts/FRONTEND-MANIFEST.json'])
     projection=lambda rows:{r['path']:(r['bytes'],r['sha256']) for r in rows}
     need(projection(front['files'])==projection(old_front['files']),
@@ -342,6 +365,9 @@ def validate_normal_frontend(raws, source, tree, closure, parent):
          'actual_frontend_original_reuse_provenance_required')
 
 def application_build(config, original, raws, artifact_mode):
+    frontend_policy=config.get('frontend_build_policy')
+    need(frontend_policy in (None,FRONTEND_BUILD_POLICY),'unknown_frontend_build_policy')
+    current_frontend=frontend_policy==FRONTEND_BUILD_POLICY
     manifest_raw=raws['SOURCE-MANIFEST.json'];manifest=decode(manifest_raw)
     closure_raw=raws['BUILD-CLOSURE.json'];closure=decode(closure_raw)
     files=manifest_files(manifest)
@@ -383,8 +409,9 @@ def application_build(config, original, raws, artifact_mode):
                      ('operator-r01/reference_protection.py','ASSET_SOURCE_CLOSURE')]:
         for name,digest in constants(original[file])[key]['candidate'].items():
             need(files.get(name)==digest,'protected_app_source_changed:'+name)
-    need({k:v for k,v in files.items() if k.startswith('web/')}==
-         {k:v for k,v in parent_files.items() if k.startswith('web/')},'frontend_source_changed')
+    if not current_frontend:
+        need({k:v for k,v in files.items() if k.startswith('web/')}==
+             {k:v for k,v in parent_files.items() if k.startswith('web/')},'frontend_source_changed')
     frontend=decode(raws['FRONTEND-MANIFEST.json'])
     for key,name in [('frontend_manifest_sha256','FRONTEND-MANIFEST.json'),
                      ('frontend_baseline_manifest_sha256','FRONTEND-BASELINE.json'),
@@ -392,9 +419,10 @@ def application_build(config, original, raws, artifact_mode):
         need(closure.get(key)==sha(raws[name].encode()),
              'normal_build_must_reference_selected_frontend:'+key)
     need(closure.get('frontend_files')==frontend['count'] and closure.get('frontend_bytes')==frontend['total_bytes']
-         and closure.get('old_frontend_reused') is True,'normal_build_reused_frontend_facts_required')
+         and closure.get('old_frontend_reused') is (not current_frontend),
+         'normal_build_frontend_origin_facts_required')
     if artifact_mode=='actual_five_normal_build':
-        validate_normal_frontend(raws,source,manifest['tree'],closure,original)
+        validate_normal_frontend(raws,source,manifest['tree'],closure,original,current_frontend,files)
     changed=[{'path':name,'before_sha256':parent_files.get(name),'after_sha256':files.get(name)}
              for name in sorted(set(parent_files)|set(files)) if parent_files.get(name)!=files.get(name)]
     need(changed,'new_application_source_difference_required')
@@ -407,6 +435,7 @@ def validate_config(config):
     need(config.get('schema') == 1 and config.get('execution') is False
          and config.get('phase') in ('image-seeder', 'whole'), 'source_only_phase_required')
     selected_snapshot_planner_policy(config)
+    prestart_protection.selected(config)
     request = config.get('request_id')
     need(type(request) is str and str(uuid.UUID(request)) == request, 'canonical_new_request_required')
     need(config.get('new_backups') == config.get('production_db_copies') == 0,
@@ -532,10 +561,17 @@ def nested_assignment(text, name, value):
 
 def prepare(config):
     prefix, qual_prefix = validate_config(config)
+    refund_policy=platform_refund_protection.selected(config)
     recovery_allocation = config.get('recovery_allocation_policy')
     need(recovery_allocation in (None, RECOVERY_ALLOCATION_POLICY), 'unknown_recovery_allocation_policy')
     cases = selected_cases(config)
     snapshot_planner_policy = selected_snapshot_planner_policy(config)
+    prestart_budgets = prestart_protection.selected(config)
+    prestart_raw = None
+    if prestart_budgets is not None:
+        prestart_raw = read(prestart_protection.__file__)
+        need(config.get('prestart_protection_source_sha256') == sha(prestart_raw),
+             'explicit_current_prestart_protection_source_hash_required')
     recovery_raw = None
     if config.get('new_writer_incident_recovery') is not None:
         recovery_raw = read(incident_recovery.__file__)
@@ -610,9 +646,16 @@ def prepare(config):
         render_incident_qualification(out, cases, sha(recovery_raw), config['port_base'])
     path = 'operator-r01/protection.py'
     out[path] = render_snapshot_planner_policy(out[path], snapshot_planner_policy)
+    if refund_policy is not None:
+        refund_raw=read(platform_refund_protection.__file__)
+        need(config.get('platform_refund_protection_source_sha256')==sha(refund_raw),
+             'explicit_current_platform_refund_protection_source_required')
+        out[path]=platform_refund_protection.render(out[path])
     render_recovery_allocation(out, recovery_allocation)
     path = 'operator-r01/runtime_io.py'
     out[path] = render_process_disappearance(out[path])
+    if prestart_budgets is not None:
+        prestart_protection.render(out, prestart_budgets, prestart_raw.decode(), sha(prestart_raw))
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})
@@ -743,6 +786,20 @@ def prepare(config):
         report.update(recovery_allocation_policy=recovery_allocation,
             recovery_allocation_runtime_qualified=False,
             recovery_allocation_scope='8000ms reserve/maximum inside unchanged 11000ms hold, 12000ms client, 750ms resume margin, 6500ms forwarding; fresh qualification required')
+    if prestart_budgets is not None:
+        report.update(prestart_protection_policy=prestart_protection.POLICY,
+            prestart_protection_source_sha256=sha(prestart_raw),
+            prestart_protection_budgets=prestart_budgets,
+            prestart_protection_runtime_qualified=False,
+            prestart_protection_scope='Full original auth/ledger in one RO/RR query; same ordinary cutoff; separate bounded definite-prestart FAILED recovery only, never a longer successful release')
+    if config.get('frontend_build_policy') is not None:
+        report.update(frontend_build_policy=FRONTEND_BUILD_POLICY,
+            frontend_build_scope='Current tracked web sources and normal successful compiler log; exact physical output before and after Go build; no old frontend substitution')
+    if refund_policy is not None:
+        report.update(platform_refund_protection_policy=refund_policy,
+            platform_refund_protection_source_sha256=sha(refund_raw),
+            platform_refund_protection_runtime_qualified=False,
+            platform_refund_protection_scope='Original full auth/task/financial proofs plus whole independent refund rows, closing funding marker and full three-relation schema; no refund executed by release')
     return out, report
 
 

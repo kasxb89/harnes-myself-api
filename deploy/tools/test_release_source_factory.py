@@ -11,12 +11,288 @@ import unittest
 from unittest.mock import patch
 
 import release_source_factory as factory
+import release_prestart_protection as prestart
+import release_platform_refund_protection as refund_protection
 import runtime_storage_policy as policy
 
 
 EVIDENCE = Path('/Users/kasxbls/Documents/新科技/output/diagnostics')
 TEMPLATES = EVIDENCE / 'server-disk-governance-20261221-eedcd4dd/stage2-whole-sources-r01'
 CURRENT = EVIDENCE / 'yc-error-release-20261223-737674df'
+PRESTART_LIBRARY = EVIDENCE / 'catalog-polling-20261225-573aad38/stage4-whole-sources-r02'
+
+
+class FullProofPrestartTests(unittest.TestCase):
+    def test_policy_is_explicit_and_does_not_accept_unbound_options(self):
+        self.assertIsNone(prestart.selected({}))
+        for config in ({'prestart_protection_policy':'unknown'},
+                       {'prestart_non_capture_budget_ms':100},
+                       {'prestart_protection_policy':prestart.POLICY,
+                        'prestart_non_capture_budget_ms':True,'prestart_restore_only_budget_ms':30000},
+                       {'prestart_protection_policy':prestart.POLICY,
+                        'prestart_non_capture_budget_ms':500,'prestart_restore_only_budget_ms':60001}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                prestart.selected(config)
+
+    def test_complete_prehold_cost_rejects_before_hold_at_the_same_ordinary_cutoff(self):
+        timing=dict(hold_ms=11000,recovery_reserve_ms=8000,resume_margin_ms=750)
+        self.assertEqual(prestart.allocation_ms(timing),2000)
+        self.assertEqual(prestart.admit_prehold(timing,1200,500)['available_ms'],2000)
+        for captured in (1500,1759.922,2234.263,float('nan')):
+            with self.subTest(captured=captured), self.assertRaises(ValueError):
+                prestart.admit_prehold(timing,captured,500)
+        # This reproduces the real 250ms deadzone: the old post-cold check
+        # admitted 8784ms, while its next ordinary RPC needed >9000ms.
+        self.assertGreater(8784,8000+750)
+        self.assertLessEqual(8784,8000+750+250)
+
+    def test_pair_uses_one_explicit_nul_query_and_preserves_both_raw_records(self):
+        auth_sql='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT AUTH;\nCOMMIT;\n'
+        auth=b'{"auth": [\n1,2]}'
+        ledger=b'{"ledger":{"duplicate":1,"duplicate":2}}'
+        calls=[]
+        def query(**kwargs):
+            calls.append(kwargs); return auth+b'\0'+ledger+b'\0'
+        pg=types.SimpleNamespace(database='synthetic',query=query)
+        a,b=prestart.capture_pair(pg,auth_sql,'SELECT LEDGER',100,100)
+        self.assertEqual((a,b),(auth,ledger))
+        self.assertEqual(len(calls),1)
+        self.assertIs(calls[0]['record_separator_zero'],True)
+        self.assertNotIn('COMMIT',calls[0]['sql'])
+        self.assertIn('SELECT AUTH;',calls[0]['sql'])
+        self.assertIn('SELECT LEDGER',calls[0]['sql'])
+        # The existing strict decoder still sees duplicate keys unchanged.
+        with self.assertRaisesRegex(ValueError,'duplicate_json_key'):
+            factory.decode(b)
+        callback=prestart.CapturedAuthQuery('synthetic',auth_sql,100,a)
+        with self.assertRaises(ValueError):
+            callback(database='other',sql=auth_sql,max_result_bytes=100)
+        self.assertFalse(callback.consumed)
+        self.assertEqual(callback(database='synthetic',sql=auth_sql,max_result_bytes=100),auth)
+        with self.assertRaises(ValueError):
+            callback(database='synthetic',sql=auth_sql,max_result_bytes=100)
+
+    def test_two_frame_transport_refuses_missing_extra_oversized_or_invalid_utf8(self):
+        sql='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT 1;\nCOMMIT;\n'
+        for raw in (b'{}\0{}',b'{}\0{}\0{}\0',b'\0{}\0',b'{"too_long":1}\0{}\0',b'\xff\0{}\0'):
+            pg=types.SimpleNamespace(database='synthetic',query=lambda **_:raw)
+            with self.subTest(raw=raw), self.assertRaises((ValueError,UnicodeDecodeError)):
+                prestart.capture_pair(pg,sql,'SELECT 2',8,8)
+
+    def test_restore_bridge_allows_only_same_hold_or_one_exact_expiry(self):
+        held=dict(mode='committed_hold',epoch=3,deadline_unix_nano=100,alarm='',
+                  rejected=0,upstream_errors=0,prepare_aborts=0,commit_alarms=0)
+        expired=dict(held,epoch=4,deadline_unix_nano=0,alarm=prestart.EXPIRY_ALARM,
+                     rejected=8,commit_alarms=1)
+        self.assertEqual(prestart.restore_bridge_state(expired,3,100,held),expired)
+        for changed in (dict(expired,epoch=5),dict(expired,commit_alarms=2),
+                        dict(expired,upstream_errors=1),dict(expired,alarm='unknown'),
+                        dict(held,deadline_unix_nano=101)):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                prestart.restore_bridge_state(changed,3,100,held)
+
+    @unittest.skipUnless((PRESTART_LIBRARY/'operator-r01/cutover_driver.py').is_file(),
+                         'pinned local source text required')
+    def test_generated_driver_preserves_full_readers_and_default_pg_mode(self):
+        original={name:(PRESTART_LIBRARY/name).read_text() for name in
+                  ('operator-r01/runtime_io.py','operator-r01/cutover_driver.py')}
+        out=dict(original)
+        policy_source=Path(prestart.__file__).read_text()
+        prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),policy_source,'a'*64)
+        for text in out.values(): ast.parse(text)
+        self.assertIn('record_separator_zero=False',out['operator-r01/runtime_io.py'])
+        driver=out['operator-r01/cutover_driver.py']
+        for unchanged in ("protection.assert_schema_pair(self.task_schema,envelope['schema_before'])",
+                          "protection.assert_schema_pair(self.task_schema,envelope['schema_after'])",
+                          "protection.validate_protection(ledger,self.c['require_uid277'])",
+                          "evidence_module=evidence,evidence_module_sha256=auth_capture.MODULE_SHA256,key=self.key",
+                          "self.compare(self.cold if self.cold is not None else self.prehold,recovered)"):
+            self.assertIn(unchanged,driver)
+        self.assertIn('ordinary_recovery_failed=True',driver)
+        self.assertLess(driver.index("durable(self.j.path/'FAILED.json'"),
+                        driver.index('try: self.restore_prestart_only()'))
+        with self.assertRaisesRegex(ValueError,'source_fragment_changed'):
+            prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),policy_source,'a'*64)
+
+    @unittest.skipUnless((PRESTART_LIBRARY/'operator-r01/runtime_io.py').is_file(),
+                         'pinned local source text required')
+    def test_actual_pg_adapter_default_stays_text_and_explicit_batch_uses_one_ro_rr_transaction(self):
+        out={name:(PRESTART_LIBRARY/name).read_text() for name in
+             ('operator-r01/runtime_io.py','operator-r01/cutover_driver.py')}
+        prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),
+                        Path(prestart.__file__).read_text(),'a'*64)
+        tree=ast.parse(out['operator-r01/runtime_io.py'])
+        pg_class=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='PG')
+        calls=[]
+        def command(argv,**kwargs):
+            calls.append((argv,kwargs));return b'{}\0{}\0' if '--record-separator-zero' in argv else b'{}\n'
+        namespace=dict(need=prestart.need,command=command)
+        exec(compile(ast.Module(body=[pg_class],type_ignores=[]),'<pure-PG-adapter>','exec'),namespace)
+        pg=namespace['PG'].__new__(namespace['PG']);pg.database='synthetic'
+        pg.cfg=dict(id='syntheticPG',socket_directory='/synthetic');pg.timeout=lambda:1
+        pg.user='synthetic';pg.password='synthetic-not-a-real-secret'
+        self.assertEqual(pg.query(database=pg.database,sql='SELECT 1',max_result_bytes=100),b'{}\n')
+        sql='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT AUTH;\nCOMMIT;\n'
+        self.assertEqual(prestart.capture_pair(pg,sql,'SELECT LEDGER',100,100),(b'{}',b'{}'))
+        self.assertNotIn('--record-separator-zero',calls[0][0])
+        self.assertEqual(calls[1][0].count('--record-separator-zero'),1)
+        statement=calls[1][1]['stdin'].decode()
+        self.assertEqual(statement.count('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;'),1)
+        self.assertEqual(statement.count('COMMIT;'),1)
+        self.assertIn('SELECT AUTH;',statement)
+        self.assertIn('SELECT LEDGER',statement)
+
+    @unittest.skipUnless((PRESTART_LIBRARY/'operator-r01/cutover_driver.py').is_file(),
+                         'pinned local source text required')
+    def test_nonparent_bridge_close_observes_gone_once_without_inventing_exit_code(self):
+        out={name:(PRESTART_LIBRARY/name).read_text() for name in
+             ('operator-r01/runtime_io.py','operator-r01/cutover_driver.py')}
+        prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),
+                        Path(prestart.__file__).read_text(),'a'*64)
+        tree=ast.parse(out['operator-r01/cutover_driver.py'])
+        cls=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='Driver')
+        method=next(node for node in cls.body if isinstance(node,ast.FunctionDef) and node.name=='close_idle_bridge')
+        events=[]; signals=[]; observations=iter((True,False,False))
+        namespace=dict(need=prestart.need,time=types.SimpleNamespace(monotonic=lambda:1,sleep=lambda _:None),
+            same_proc=lambda _:next(observations),sha_file=lambda _:'bridgeSHA',FIXED_BRIDGE='bridgeSHA',
+            os=types.SimpleNamespace(kill=lambda *args:signals.append(args)),signal=types.SimpleNamespace(SIGTERM=15),
+            GAUGES=('active','queued','queued_reserved_bytes','buffered_reserved_bytes'),
+            INCIDENTS=('rejected','upstream_errors','prepare_aborts','commit_alarms'))
+        exec(compile(ast.Module(body=[method],type_ignores=[]),'<pure-close-method>','exec'),namespace)
+        state=dict(mode='forwarding',alarm='',deadline_unix_nano=0,rejected=0,upstream_errors=0,
+                   prepare_aborts=0,commit_alarms=0,active=0,queued=0,queued_reserved_bytes=0,
+                   buffered_reserved_bytes=0,proxy_idle=True)
+        d=types.SimpleNamespace(c=dict(timing=dict(postopen_drain_ms=1000)),state=lambda:state,
+            clean_state=lambda *args:None,bridge_identity=dict(pid=1,birth=2),bridge_child=None,
+            j=types.SimpleNamespace(event=lambda *args:events.append(args)))
+        namespace['close_idle_bridge'](d,[])
+        self.assertEqual(signals,[(1,15)])
+        absent=next(row[1] for row in events if row[0]=='nonparent-bridge-absence-observed')
+        self.assertIsNone(absent['exit_code'])
+        self.assertTrue(absent['exit_status_not_observed'])
+
+    def driver_for_restore(self, running=False, confirmed=False):
+        """Execute only the newly rendered method with inert in-memory adapters."""
+        namespace=dict(need=prestart.need,restore_bridge_state=prestart.restore_bridge_state,
+            incident_lock_held=lambda _:True,sha_file=lambda _:'a'*64,
+            decode=json.loads,durable=lambda *args:args[1],time=types.SimpleNamespace(monotonic=lambda:1000.0),
+            PRESTART_RESTORE_ONLY_BUDGET_MS=30000,quote=lambda x,**_:x,
+            INCIDENTS=('rejected','upstream_errors','prepare_aborts','commit_alarms'),
+            compare_recovered_receipts=lambda actual,expected,degraded:self.assertEqual(actual,expected))
+        text='class Driver:\n'+prestart.RESTORE_METHOD
+        exec(compile(text,'<pure-new-restore-method>','exec'),namespace)
+        d=namespace['Driver'](); calls=[]
+        old=dict(Id='old',Name='/api',Image='image',State=dict(Running=running,Pid=10 if running else 0,
+                 ExitCode=0,OOMKilled=False),RestartCount=0)
+        candidate=dict(Id='candidate',Name='/new',State=dict(Status='created',Running=False,Pid=0,
+                      StartedAt='0001-01-01T00:00:00Z'),RestartCount=0)
+        d.c=dict(recovery=dict(enabled=True),runtime=dict(old=dict(id='old',source='old-source',version='old-v'),
+            candidate=dict(id='candidate',name='new')),bridge=dict(backend='127.0.0.1:1'),
+            timing=dict(hold_ms=11000),public_base='https://synthetic.invalid')
+        d.j=types.SimpleNamespace(path=Path('/not-used'),event=lambda *x:calls.append(x))
+        d.docker=types.SimpleNamespace(inspect=lambda cid:old if cid=='old' else candidate)
+        d.old=old; d.env={}; namespace['environment']=lambda _:{ }
+        d.old_exited=True;d.candidate_may_write=False;d.inflight=None;d.resumed=False
+        d.incident_lock_identity=('unused',1,1);d.commit_epoch=3;d.deadline=100;d.hold_start=900
+        d.old_recovery_start_confirmed=confirmed;d.cold=dict(full='cold');d.nginx_master=None
+        d.before_receipts=dict(original='receipt');d.degraded_old_health=None
+        bridge=dict(mode='committed_hold',epoch=4,deadline_unix_nano=0,alarm=prestart.EXPIRY_ALARM,
+                    rejected=2,upstream_errors=0,prepare_aborts=0,commit_alarms=1)
+        failure=dict(old_exited=True,candidate_may_write=False,inflight=None,resumed=False,
+                     observations=dict(bridge=bridge))
+        namespace['private_read']=lambda _:json.dumps(failure).encode()
+        d.state=lambda:dict(bridge)
+        d.assert_bindings=lambda actual,expected,active:actual
+        d.protected=lambda:calls.append(('protected',))
+        d.one_writer=lambda active=None:calls.append(('one_writer',active))
+        d.no_pg_activity=lambda:calls.append(('no_pg_activity',))
+        d.ready=lambda _:calls.append(('ready',))
+        d.capture=lambda phase,source:calls.append(('capture',phase)) or dict(full='warm')
+        d.compare=lambda before,after:calls.append(('compare',before,after))
+        d.receipts=lambda *args:d.before_receipts
+        d.docker_mutate=lambda label,path:calls.append(('docker_mutate',label,path))
+        # Actual fixed984 /resume returns this bounded control envelope, not
+        # the /state counters. Cleanup must use the verified pre-resume state.
+        d.mutate=lambda *args:calls.append(('resume',)) or dict(mode='forwarding',epoch=5,
+                                                            deadline_unix_nano=0,alarm='')
+        d.nginx_switch=lambda _:calls.append(('nginx_restore',))
+        d.close_idle_bridge=lambda *args,**kwargs:calls.append(('bridge_close',kwargs['recovery_incidents']))
+        return d,calls,candidate,namespace
+
+    def test_restore_only_continues_confirmed_old_start_without_second_start(self):
+        d,calls,_,_=self.driver_for_restore(running=True,confirmed=True)
+        d.restore_prestart_only()
+        self.assertFalse(any(row[0]=='docker_mutate' for row in calls))
+        self.assertEqual(sum(row[0]=='resume' for row in calls),1)
+        self.assertIn(('bridge_close',dict(rejected=2,upstream_errors=0,prepare_aborts=0,commit_alarms=1)),calls)
+        self.assertTrue(d.resumed)
+        with self.assertRaises(ValueError):d.restore_prestart_only()
+
+    def test_restore_only_stopped_old_captures_missing_cold_then_starts_once(self):
+        d,calls,_,_=self.driver_for_restore();d.cold=None
+        d.restore_prestart_only()
+        starts=[row for row in calls if row[0]=='docker_mutate']
+        self.assertEqual(starts,[('docker_mutate','restore-only-old-current-DB-once','/containers/old/start')])
+        self.assertLess(calls.index(('capture','restore-only-authoritative-cold')),
+                        calls.index(starts[0]))
+
+    def test_restore_only_unknown_candidate_or_inflight_never_starts_or_resumes(self):
+        for condition in ('inflight','candidate','unconfirmed-running','proof'):
+            d,calls,candidate,_=self.driver_for_restore(running=condition=='unconfirmed-running')
+            if condition=='inflight':d.inflight='old-start-POSSIBLE'
+            if condition=='candidate':candidate['State']['Pid']=10
+            if condition=='proof':d.compare=lambda *_:(_ for _ in ()).throw(ValueError('full_proof_failed'))
+            with self.subTest(condition=condition),self.assertRaises(ValueError):d.restore_prestart_only()
+            if condition!='proof':self.assertFalse(any(row[0]=='docker_mutate' for row in calls))
+            self.assertFalse(any(row[0]=='resume' for row in calls))
+
+    def test_restore_only_unknown_resume_cannot_be_reissued_or_start_old_twice(self):
+        d,calls,_,_=self.driver_for_restore(running=True,confirmed=True)
+        def unknown(*args):
+            calls.append(('resume-unknown',));d.inflight='restore-only-resume-old'
+            raise TimeoutError('original acknowledgement unknown')
+        d.mutate=unknown
+        with self.assertRaises(TimeoutError):d.restore_prestart_only()
+        with self.assertRaises(ValueError):d.restore_prestart_only()
+        self.assertEqual(sum(row[0]=='resume-unknown' for row in calls),1)
+        self.assertFalse(any(row[0]=='docker_mutate' for row in calls))
+
+    @unittest.skipUnless((PRESTART_LIBRARY/'operator-r01/cutover_driver.py').is_file(),
+                         'pinned local source text required')
+    def test_normal_recovery_runs_first_and_failed_is_durable_before_restore_only(self):
+        out={name:(PRESTART_LIBRARY/name).read_text() for name in
+             ('operator-r01/runtime_io.py','operator-r01/cutover_driver.py')}
+        prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),
+                        Path(prestart.__file__).read_text(),'a'*64)
+        tree=ast.parse(out['operator-r01/cutover_driver.py'])
+        cls=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=='Driver')
+        method=next(node for node in cls.body if isinstance(node,ast.FunctionDef) and node.name=='execute')
+        for inflight in (None,'unknown-start-POSSIBLE'):
+            calls=[];written={}
+            class GateError(RuntimeError):pass
+            def durable(path,value):
+                calls.append(('durable',path.name));written[path.name]=value;return value
+            namespace=dict(GateError=GateError,durable=durable)
+            exec(compile(ast.Module(body=[method],type_ignores=[]),'<pure-execute-method>','exec'),namespace)
+            d=types.SimpleNamespace(old_exited=True,candidate_may_write=False,resumed=False,
+                inflight=inflight,old_signal_possible=True,recovered_old=False,bridge_identity=None,
+                incident_warm_verified=None,c=dict(recovery=dict(enabled=True),runtime=dict(old=dict(id='old'),
+                candidate=dict(id='new'))),j=types.SimpleNamespace(path=Path('/not-used'),event=lambda *x:calls.append(x)))
+            d.preflight=lambda:None;d.launch_bridge=lambda:None;d.drain_prepare=lambda:None
+            d.switch=lambda:(_ for _ in ()).throw(GateError('original_phase_cutoff'))
+            def ordinary():
+                calls.append(('ordinary',));raise GateError('recovery_would_exceed_11s')
+            d.recover_before_start=ordinary
+            d.restore_prestart_only=lambda:calls.append(('restore-only',))
+            d.docker=types.SimpleNamespace(inspect=lambda _:dict(State=dict(Running=False),RestartCount=0))
+            with self.subTest(inflight=inflight),self.assertRaisesRegex(GateError,'original_phase_cutoff'):
+                namespace['execute'](d)
+            self.assertEqual(written['FAILED.json']['error_code'],'original_phase_cutoff')
+            if inflight is None:
+                self.assertLess(calls.index(('ordinary',)),calls.index(('durable','FAILED.json')))
+                self.assertLess(calls.index(('durable','FAILED.json')),calls.index(('restore-only',)))
+            else:
+                self.assertNotIn(('ordinary',),calls);self.assertNotIn(('restore-only',),calls)
 
 
 class PureReleaseSourceTests(unittest.TestCase):
@@ -443,6 +719,118 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.replace_document('BUILD-CLOSURE.json', build, artifact=True)
         with self.assertRaisesRegex(ValueError, 'protected_app_source_changed'):
             self.render()
+
+    def test_changed_frontend_requires_its_own_normal_build_and_exact_source_log(self):
+        raws={name:Path(row['path']).read_text() for name,row in self.closed['artifact_refs'].items()}
+        manifest=json.loads(raws['SOURCE-MANIFEST.json'])
+        changed=next(r for r in manifest['tracked_files'] if r['path'].startswith('web/src/'))
+        changed['sha256']='1'*64
+        raws['SOURCE-MANIFEST.json']=factory.canonical(manifest).decode()
+        closure=json.loads(raws['BUILD-CLOSURE.json'])
+        baseline=json.loads(raws['FRONTEND-BASELINE.json'])
+        log=b'$ rsbuild build\nready   built in 1.2s\n'
+        proof=dict(command=['bun','run','build'],exit=0,source=manifest['source'],
+            web_source_sha256=factory.sha(factory.canonical({r['path']:r['sha256'] for r in manifest['tracked_files']
+                                                           if r['path'].startswith('web/')})),
+            log=dict(path='/synthetic/own-frontend-build.log',sha256=factory.sha(log)))
+        baseline['frontend_build_result']=proof
+        raws['FRONTEND-BASELINE.json']=factory.canonical(baseline).decode()
+        physical=json.loads(raws['FRONTEND-PHYSICAL-IDENTITY.json'])
+        physical['frontend_baseline_manifest_sha256']=factory.sha(raws['FRONTEND-BASELINE.json'].encode())
+        raws['FRONTEND-PHYSICAL-IDENTITY.json']=factory.canonical(physical).decode()
+        closure.update(frontend_origin='own_normal_frontend_build',old_frontend_reused=False,
+            source_manifest_sha256=factory.sha(raws['SOURCE-MANIFEST.json'].encode()),
+            frontend_baseline_manifest_sha256=factory.sha(raws['FRONTEND-BASELINE.json'].encode()),
+            frontend_physical_identity_sha256=factory.sha(raws['FRONTEND-PHYSICAL-IDENTITY.json'].encode()))
+        raws['BUILD-CLOSURE.json']=factory.canonical(closure).decode()
+        config=dict(self.config,source_manifest={'sha256':closure['source_manifest_sha256']})
+        with self.assertRaisesRegex(ValueError,'frontend_source_changed'):
+            factory.application_build(config,self.original,raws,'actual_five_normal_build')
+        config['frontend_build_policy']=factory.FRONTEND_BUILD_POLICY
+        original_read=factory.read
+        def read(path,expected=None,maximum=8<<20):
+            if path==proof['log']['path']:
+                self.assertEqual(expected,factory.sha(log));return log
+            return original_read(path,expected,maximum)
+        with patch.object(factory,'read',side_effect=read):
+            app=factory.application_build(config,self.original,raws,'actual_five_normal_build')
+        self.assertEqual(app['source'],manifest['source'])
+        self.assertIn(changed['path'],{r['path'] for r in app['changed_files']})
+        # Current output may legitimately have different bytes, but its source,
+        # actual compiler log and physical before/after proof may not be guessed.
+        for key,value in [('source','0'*40),('web_source_sha256','0'*64),('exit',None)]:
+            with self.subTest(key=key):
+                bad=copy.deepcopy(baseline);bad['frontend_build_result'][key]=value
+                bad_raws=dict(raws,**{'FRONTEND-BASELINE.json':factory.canonical(bad).decode()})
+                physical_bad=copy.deepcopy(physical)
+                physical_bad['frontend_baseline_manifest_sha256']=factory.sha(bad_raws['FRONTEND-BASELINE.json'].encode())
+                bad_raws['FRONTEND-PHYSICAL-IDENTITY.json']=factory.canonical(physical_bad).decode()
+                closure_bad=copy.deepcopy(closure)
+                closure_bad['frontend_baseline_manifest_sha256']=physical_bad['frontend_baseline_manifest_sha256']
+                closure_bad['frontend_physical_identity_sha256']=factory.sha(bad_raws['FRONTEND-PHYSICAL-IDENTITY.json'].encode())
+                bad_raws['BUILD-CLOSURE.json']=factory.canonical(closure_bad).decode()
+                with patch.object(factory,'read',side_effect=read),self.assertRaises(ValueError):
+                    factory.application_build(config,self.original,bad_raws,'actual_five_normal_build')
+
+    def test_platform_refund_policy_preserves_original_proofs_and_adds_whole_resolution_rows(self):
+        original,_=self.render()
+        self.config.update(platform_refund_protection_policy=refund_protection.POLICY,
+            platform_refund_protection_source_sha256=factory.sha(Path(refund_protection.__file__).read_bytes()))
+        with patch('builtins.exec',side_effect=AssertionError('rendering executes no source')):
+            out,_=self.render()
+        self.assertEqual(len(out),39)
+        source=out['operator-r01/protection.py']
+        self.assertIn("len(relations) == 3",source)
+        self.assertIn("'public.media_platform_refunds'::regclass",source)
+        self.assertIn("'platform_refund_receipt_id' in names",source)
+        self.assertIn("sha256(convert_to(to_jsonb(p)::text,'UTF8'))",source)
+        self.assertIn('public.media_platform_refunds IN ACCESS SHARE MODE',source)
+        # Only the newly emitted pure validators are executed. The original
+        # validators remain authoritative and must be invoked for both sides.
+        tree=ast.parse(source)
+        selected=[node for node in tree.body if isinstance(node,ast.FunctionDef)
+                  and node.name in ('validate_protection','compare_protection')]
+        self.assertEqual(len(selected),2)
+        calls=[]
+        def validate(snapshot,required):calls.append(('validate',required))
+        def compare(cold,warm,required):
+            calls.append(('compare',required));return {'original_full_proofs':True}
+        namespace=dict(need=factory.need,_original_validate_protection=validate,
+                       _original_compare_protection=compare)
+        exec(compile(ast.Module(body=selected,type_ignores=[]),'<pure-full-refund-validators>','exec'),namespace)
+        before={'platform_refunds':[{'id':1,'sha256':'a'*64}]}
+        result=namespace['compare_protection'](before,copy.deepcopy(before),True)
+        self.assertTrue(result['original_full_proofs'])
+        self.assertEqual(result['platform_refund_full_rows_preserved'],1)
+        self.assertIn(('compare',True),calls)
+        self.assertEqual(calls.count(('validate',True)),2)
+        for rows in (None,[{'id':1,'sha256':'b'*64}],[],
+                     [{'id':1,'sha256':'a'*64},{'id':1,'sha256':'a'*64}]):
+            with self.subTest(rows=rows),self.assertRaises(ValueError):
+                namespace['compare_protection'](before,{'platform_refunds':rows},True)
+        # Run the exact original pure validators too: an extra field must not
+        # be assumed compatible merely because stubs accepted its arguments.
+        reference={}
+        exec(compile(self.original['operator-r01/reference_protection.py'],
+                     '<frozen-pure-reference-protection>','exec'),reference)
+        actual=dict(need=factory.need,
+            _original_validate_protection=reference['validate_protection'],
+            _original_compare_protection=reference['compare_protection'])
+        exec(compile(ast.Module(body=selected,type_ignores=[]),'<pure-wrapped-exact-validators>','exec'),actual)
+        snap={k:[] for k in ('policy_channels','policy_abilities','policy_options','native_quotes',
+            'native_assets','native_uploads','h3_admissions','media_admissions','h3_pools','media_pools',
+            'fundings','events','allocations','uid277_tasks','uid277_admissions','uid277_fundings',
+            'uid277_allocations','uid277_events')}
+        snap.update(captured_server_epoch=1,platform_refunds=copy.deepcopy(before['platform_refunds']),
+            tasks=[dict(id=1,task_id='synthetic-original',user_id=1,channel_id=1,quota=0,status='UNKNOWN',
+                start_time=0,updated_at=1,identity_hash='1'*64,funding_request_id='',h3_admission_id='',
+                media_admission_id='',has_provider_receipt=False)])
+        result=actual['compare_protection'](snap,copy.deepcopy(snap),False)
+        self.assertEqual(result['original_task_rows'],1)
+        self.assertEqual(result['platform_refund_full_rows_preserved'],1)
+        self.config.pop('platform_refund_protection_policy')
+        self.config.pop('platform_refund_protection_source_sha256')
+        self.assertEqual(self.render()[0],original)
 
     def test_old_image_bad_seeder_and_incomplete_artifacts_are_rejected(self):
         self.config.update(phase='whole', candidate_image=self.fresh['api_image'])
