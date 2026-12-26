@@ -350,6 +350,7 @@ func migrateDB() error {
 		&WalletFundingRequest{},
 		&WalletFundingAllocation{},
 		&WalletFundingEvent{},
+		&MediaPlatformRefund{},
 		&ModelProfitBillingRecord{},
 		&UserSession{},
 		&ClientActivitySession{},
