@@ -227,7 +227,9 @@ RESTORE_METHOD = '''    def restore_prestart_only(self):
             self.old_recovery_start_confirmed=True
         self.ready(r['old']['version']); self.one_writer(old['Id']); self.protected()
         self.assert_bindings(self.docker.inspect(old['Id']),expected,True)
-        receipts=self.receipts('recovered','http://'+self.c['bridge']['backend'])
+        self.restore_only_prior_degraded_old_health=self.degraded_old_health
+        self.degraded_old_health=None
+        receipts=self.receipts('restore-only-recovered','http://'+self.c['bridge']['backend'])
         compare_recovered_receipts(receipts,self.before_receipts,self.degraded_old_health)
         warm=self.capture('restore-only-old-warm',r['old']['source']); self.compare(self.cold,warm)
         need(incident_lock_held(self.incident_lock_identity),'restore_only_lock_lost')
@@ -240,7 +242,7 @@ RESTORE_METHOD = '''    def restore_prestart_only(self):
         need(resumed['mode']=='forwarding' and resumed['epoch']==state['epoch']+1
              and resumed['deadline_unix_nano']==0 and resumed['alarm']=='','restore_only_OPEN_unknown')
         actual_hold_ms=(time.monotonic()-self.hold_start)*1000
-        self.recovered_old=True; self.resumed=True; self.postopen_health_deadline=time.monotonic()+30
+        self.recovered_old=True; self.resumed=True; self.postopen_health_deadline=self.restore_only_deadline
         workers=self.nginx_workers() if self.nginx_master else []
         self.nginx_switch(False)
         result={'status':'FAILED_RECOVERY_ONLY','original_failed_sha256':sha_file(failed_path),
@@ -251,7 +253,7 @@ RESTORE_METHOD = '''    def restore_prestart_only(self):
         self.j.event('DEFINITE-PRESTART-RESTORE-ONLY-OPEN',result)
         durable(self.j.path/'PRESTART-RESTORE-ONLY-RESULT.json',result)
         self.restore_only_deadline=None; self.hold_start=None; self.deadline=None
-        need(self.receipts('recovered-public',self.c['public_base'])==self.before_receipts,
+        need(self.receipts('restore-only-recovered-public',self.c['public_base'])==self.before_receipts,
              'restore_only_public_original_receipt_changed')
         self.close_idle_bridge(workers,recovery_incidents={k:state[k] for k in INCIDENTS})
 
@@ -269,10 +271,52 @@ def render(out, budgets, policy_source, source_sha256):
         "        need(type(record_separator_zero) is bool, 'explicit_record_separator_mode_required')\n"
         "        if record_separator_zero: argv.append('--record-separator-zero')\n"
         "        return command(argv, timeout=timeout + .1, stdin=(self.password+'\\n'+statement).encode(), maximum=max_result_bytes)\n")
+    runtime = replace_once(runtime, 'def durable(path, value):\n',
+                           'def durable(path, value, *, return_digest=False):\n')
+    runtime = replace_once(runtime, '    return decode(Path(path).read_bytes())\n',
+        "    readback_raw = Path(path).read_bytes()\n"
+        "    readback = decode(readback_raw)\n"
+        "    if return_digest:\n"
+        "        need(readback_raw == raw, 'durable_canonical_bytes_readback_differs')\n"
+        "        return readback, hashlib.sha256(memoryview(raw)[:-1]).hexdigest()\n"
+        "    return readback\n")
     runtime += '\n\n' + source_fragment(policy_source, {'capture_pair', 'CapturedAuthQuery'})
     driver = out['operator-r01/cutover_driver.py']
     driver = replace_once(driver, '                        validate_api_host_config_transition)\n',
         '                        validate_api_host_config_transition, capture_pair, CapturedAuthQuery)\n')
+    driver = replace_once(driver,
+        '        self.path = Path(directory); self.path.mkdir(mode=0o700, exist_ok=False); self.sequence = 0\n',
+        '        self.path = Path(directory); self.path.mkdir(mode=0o700, exist_ok=False); self.sequence = 0\n'
+        '        self.snapshot_digests = {}\n')
+    driver = replace_once(driver,
+        "        readback = durable(self.path/(label+'.PRIVATE.json'), value)\n"
+        "        need(readback == value, 'durable_readback_differs'); return readback\n",
+        "        readback, value_digest = durable(self.path/(label+'.PRIVATE.json'), value, return_digest=True)\n"
+        "        need(readback == value, 'durable_readback_differs')\n"
+        "        self.snapshot_digests[label] = value_digest\n"
+        "        return readback\n")
+    driver = replace_method(driver, 'receipts', '        rows = {}\n',
+        "        semantic_phase={'restore-only-recovered':'recovered',\n"
+        "            'restore-only-recovered-public':'recovered-public'}.get(phase,phase)\n"
+        "        if semantic_phase!=phase:\n"
+        "            need(getattr(self,'restore_only_attempted',False) and self.old_exited\n"
+        "                 and self.old_recovery_start_confirmed and not self.candidate_may_write\n"
+        "                 and self.inflight is None and self.c['runtime']['old']['source']==binding.OLD_SOURCE,\n"
+        "                 'restore_only_receipt_requires_original_old_writer')\n"
+        "            need((semantic_phase=='recovered' and self.recovering and not self.resumed)\n"
+        "                 or (semantic_phase=='recovered-public' and self.recovered_old and self.resumed),\n"
+        "                 'restore_only_receipt_stage_changed')\n"
+        "        rows = {}\n")
+    for before,after in (
+        ("anonymous and not prod and phase=='recovered'", "anonymous and not prod and semantic_phase=='recovered'"),
+        ("elif (phase=='recovered-public'", "elif (semantic_phase=='recovered-public'"),
+        ("if (phase=='recovered' and (prod or not anonymous)", "if (semantic_phase=='recovered' and (prod or not anonymous)"),
+        ("if (phase=='recovered-public'", "if (semantic_phase=='recovered-public'"),
+        ("self.j.snapshot('OLD-RECOVERY-ACTUAL-CPU503',record)",
+         "self.j.snapshot('RESTORE-ONLY-OLD-RECOVERY-ACTUAL-CPU503' if phase=='restore-only-recovered' else 'OLD-RECOVERY-ACTUAL-CPU503',record)"),
+        ("self.j.snapshot(('POSTOPEN-ANONYMOUS-OLD-HEALTH-ATTEMPT-' if anonymous else 'POSTOPEN-OLD-HEALTH-ATTEMPT-')+str(attempt),{",
+         "self.j.snapshot(('RESTORE-ONLY-' if phase=='restore-only-recovered-public' else '')+('POSTOPEN-ANONYMOUS-OLD-HEALTH-ATTEMPT-' if anonymous else 'POSTOPEN-OLD-HEALTH-ATTEMPT-')+str(attempt),{")):
+        driver = replace_method(driver, 'receipts', before, after)
     definitions = source_fragment(policy_source, {'allocation_ms', 'admit_prehold', 'wait_prehold_quiet', 'restore_bridge_state'})
     driver = replace_once(driver, '\n\nclass Driver:\n',
         '\n\nPRESTART_PROTECTION_POLICY_SHA256 = '+repr(source_sha256)+'\n'
@@ -391,6 +435,9 @@ def render(out, budgets, policy_source, source_sha256):
             if phase == 'prehold': self.timeout()
 '''
     driver = driver[:begin] + replacement + driver[end:]
+    driver = replace_method(driver, 'capture',
+        "'ledger_sha256':digest(ledger)",
+        "'ledger_sha256':self.j.snapshot_digests[phase+'-task-finance']")
     driver = replace_once(driver, '    def execute(self):\n', RESTORE_METHOD + '    def execute(self):\n')
     # Keep ordinary 11s recovery exactly as the first path, including its
     # existing start fence. Only after its actual failure and durable FAILED

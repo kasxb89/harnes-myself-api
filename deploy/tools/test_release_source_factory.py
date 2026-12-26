@@ -1,9 +1,12 @@
 """Pure local source rendering: no SSH, HTTP, VM, database or operator entry."""
 import ast
+import base64
 import contextlib
 import copy
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import types
@@ -262,6 +265,187 @@ class FullProofPrestartTests(unittest.TestCase):
         self.assertIn(('bridge_close',dict(rejected=2,upstream_errors=0,prepare_aborts=0,commit_alarms=1)),calls)
         self.assertTrue(d.resumed)
         with self.assertRaises(ValueError):d.restore_prestart_only()
+
+    def test_restore_only_keeps_already_written_ordinary_receipts_and_CPU_proof(self):
+        d,calls,_,namespace=self.driver_for_restore(running=True,confirmed=True)
+        written={'recovered':b'original ordinary receipt','recovered-public':b'original ordinary public receipt'}
+        original=copy.deepcopy(written);labels=[];cpu={'original_cpu503_sha256':'a'*64}
+        d.degraded_old_health=cpu
+        def receipts(label,*args):
+            if label in written:raise FileExistsError('original receipt already exists')
+            labels.append(label);written[label]=b'new separate restore receipt';return d.before_receipts
+        d.receipts=receipts
+        namespace['compare_recovered_receipts']=lambda actual,expected,degraded:calls.append(('CPU_proof',degraded))
+        d.restore_prestart_only()
+        self.assertEqual(labels,['restore-only-recovered','restore-only-recovered-public'])
+        self.assertEqual({k:written[k]for k in original},original)
+        self.assertIn(('CPU_proof',None),calls)
+        self.assertEqual(d.restore_only_prior_degraded_old_health,cpu);self.assertTrue(d.resumed)
+
+    def test_restore_only_public_health_inherits_original_absolute_deadline(self):
+        d,calls,_,namespace=self.driver_for_restore(running=True,confirmed=True)
+        clock=[1000.0];namespace['time']=types.SimpleNamespace(monotonic=lambda:clock[0])
+        d.ready=lambda _:clock.__setitem__(0,1010.0)
+        d.restore_prestart_only()
+        self.assertEqual(d.postopen_health_deadline,1030)
+        self.assertIsNone(d.restore_only_deadline)
+
+    @unittest.skipUnless((PRESTART_LIBRARY/'operator-r01/cutover_driver.py').is_file(),
+                         'pinned local source text required')
+    def test_restore_only_receipt_semantics_keep_old_proofs_separate_and_reject_unknown(self):
+        out={name:(PRESTART_LIBRARY/name).read_text() for name in
+             ('operator-r01/runtime_io.py','operator-r01/cutover_driver.py')}
+        prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),
+                        Path(prestart.__file__).read_text(),'a'*64)
+        tree=ast.parse(out['operator-r01/cutover_driver.py'])
+        cls=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='Driver')
+        method=next(n for n in cls.body if isinstance(n,ast.FunctionDef)and n.name=='receipts')
+        functions=[n for n in tree.body if isinstance(n,ast.FunctionDef)and n.name in
+            ('known_cpu503','old_degraded_restore_allowed','postopen_old_health_get','pointer','compare_recovered_receipts')]
+        cpu=b'{"error":{"code":"system_cpu_overloaded"}}';ok=b'{"data":{"marker":"preserved"}}'
+        old={'contract':'old_only_known_cpu_503_v1','http_status':503,'name':'performance','phase':'recovered','body_sha256':'a'*64}
+        case={'name':'performance','path':'/v1/media-v2/models','stable_pointers':['/data/marker']}
+        anonymous={'name':'anonymous-performance','path':'/v1/media-v2/models'}
+        def fixture(responses):
+            clock=[1000.0];calls=[];records={'OLD-RECOVERY-ACTUAL-CPU503':copy.deepcopy(old)}
+            def snapshot(label,value):
+                if label in records:raise FileExistsError('original proof exists')
+                records[label]=copy.deepcopy(value);return value
+            def get(*args):
+                calls.append(args)
+                if not args[2]:return 401,b'{"error":"unauthorized"}'
+                return responses.pop(0)
+            namespace=dict(need=prestart.need,GateError=ValueError,json=json,decode=json.loads,
+                base64=base64,hashlib=hashlib,binding=types.SimpleNamespace(OLD_SOURCE='old-source'),
+                OLD_RECOVERY_HEALTH_CONTRACT='old_only_known_cpu_503_v1',get_url=get,
+                service_receipts=lambda:[anonymous],verify_denial=lambda path,status,raw:self.assertEqual(status,401),
+                time=types.SimpleNamespace(monotonic=lambda:clock[0],time=lambda:10000,sleep=lambda seconds:clock.__setitem__(0,clock[0]+seconds)))
+            exec(compile(ast.Module(body=functions+[method],type_ignores=[]),'<pure-original-receipt-semantics>','exec'),namespace)
+            d=types.SimpleNamespace(c=dict(domain='synthetic',receipts=[case],recovery_health_contract='old_only_known_cpu_503_v1',
+                runtime=dict(old=dict(source='old-source'))),header_cache={'performance':{'Authorization':'synthetic-no-credential'}},
+                j=types.SimpleNamespace(event=lambda *args:None,snapshot=snapshot),degraded_old_health=None,
+                recovering=True,candidate_may_write=False,inflight=None,old_exited=True,resumed=False,
+                old_recovery_start_confirmed=True,restore_only_attempted=True,recovered_old=False,
+                postopen_health_deadline=None,before_receipts={'performance':{'/data/marker':'preserved'}},timeout=lambda:10)
+            return d,namespace,records,calls,clock
+        # Run the real restore-only caller with the actual rendered receipts
+        # and comparison functions: an ordinary proof must not decide today's
+        # GET outcome, while its original file/history reference stays intact.
+        for first_status,first_body in ((503,cpu),(200,ok)):
+            pd,n,records,calls,_=fixture([(first_status,first_body),(200,ok)])
+            d,_,_,restore_namespace=self.driver_for_restore(running=True,confirmed=True)
+            d.c.update(domain='synthetic',receipts=[case],recovery_health_contract='old_only_known_cpu_503_v1')
+            d.header_cache=pd.header_cache;d.timeout=pd.timeout;d.before_receipts=pd.before_receipts
+            d.degraded_old_health=copy.deepcopy(old);d.j.snapshot=pd.j.snapshot
+            d.receipts=types.MethodType(n['receipts'],d)
+            restore_namespace['compare_recovered_receipts']=n['compare_recovered_receipts']
+            d.restore_prestart_only()
+            with self.subTest(original_503_then_current=first_status):
+                self.assertTrue(d.resumed);self.assertEqual(d.restore_only_prior_degraded_old_health,old)
+                self.assertEqual(records['OLD-RECOVERY-ACTUAL-CPU503'],old)
+                if first_status==200:self.assertIsNone(d.degraded_old_health)
+                else:self.assertEqual(d.degraded_old_health['phase'],'restore-only-recovered')
+        d,n,records,calls,_=fixture([(503,cpu)])
+        rows=n['receipts'](d,'restore-only-recovered','http://synthetic.invalid')
+        self.assertEqual(rows,{})
+        self.assertEqual(records['OLD-RECOVERY-ACTUAL-CPU503'],old)
+        self.assertEqual(d.degraded_old_health['phase'],'restore-only-recovered')
+        self.assertIn('RESTORE-ONLY-OLD-RECOVERY-ACTUAL-CPU503',records)
+        self.assertEqual(len(calls),1)  # Original degraded rule skips anonymous second call.
+        d,n,records,calls,_=fixture([(200,ok)])
+        self.assertEqual(n['receipts'](d,'restore-only-recovered','http://synthetic.invalid'),d.before_receipts)
+        self.assertIsNone(d.degraded_old_health);self.assertEqual(records['OLD-RECOVERY-ACTUAL-CPU503'],old)
+        for change in ('unknown','new-writer','wrong-old-source'):
+            d,n,records,calls,_=fixture([(503,b'{"error":{"code":"unknown"}}'if change=='unknown'else cpu)])
+            if change=='new-writer':d.candidate_may_write=True
+            if change=='wrong-old-source':d.c['runtime']['old']['source']='other-source'
+            with self.subTest(change=change),self.assertRaises(ValueError):n['receipts'](d,'restore-only-recovered','http://synthetic.invalid')
+            self.assertEqual(records,{'OLD-RECOVERY-ACTUAL-CPU503':old})
+        d,n,records,calls,clock=fixture([(503,cpu),(200,ok)])
+        d.resumed=d.recovered_old=True;d.postopen_health_deadline=1000.75
+        records['POSTOPEN-OLD-HEALTH-ATTEMPT-1']={'ordinary_proof':'unchanged'}
+        self.assertEqual(n['receipts'](d,'restore-only-recovered-public','http://synthetic.invalid'),d.before_receipts)
+        self.assertEqual(d.postopen_health_deadline,1000.75)
+        self.assertEqual(records['POSTOPEN-OLD-HEALTH-ATTEMPT-1'],{'ordinary_proof':'unchanged'})
+        self.assertIn('RESTORE-ONLY-POSTOPEN-OLD-HEALTH-ATTEMPT-1',records)
+        self.assertEqual(len([c for c in calls if c[2]]),2)
+        self.assertTrue(all(c[3]<=.75 for c in calls if c[2]))
+        d,n,records,calls,clock=fixture([(200,ok)])
+        d.resumed=d.recovered_old=True;d.postopen_health_deadline=999
+        with self.assertRaises(ValueError):n['receipts'](d,'restore-only-recovered-public','http://synthetic.invalid')
+        self.assertEqual(calls,[])
+
+    @unittest.skipUnless((PRESTART_LIBRARY/'operator-r01/runtime_io.py').is_file(),
+                         'pinned local source text required')
+    def test_snapshot_digest_reuses_exact_canonical_bytes_only_after_durable_validation(self):
+        out={name:(PRESTART_LIBRARY/name).read_text() for name in
+             ('operator-r01/runtime_io.py','operator-r01/cutover_driver.py')}
+        prestart.render(out,dict(non_capture_ms=500,restore_only_ms=30000),
+                        Path(prestart.__file__).read_text(),'a'*64)
+        files={};opened={};calls=[];fault=[None];count=[10]
+        class MemoryPath:
+            def __init__(self,path):self.value=path.value if isinstance(path,MemoryPath)else str(path)
+            def __truediv__(self,name):return MemoryPath(self.value+'/'+name)
+            @property
+            def parent(self):return MemoryPath(self.value.rsplit('/',1)[0])
+            def read_bytes(self):
+                calls.append(('readback',self.value))
+                if fault[0]=='wrong':return b'{"truth":2}\n'
+                if fault[0]=='equal-different-type':return b'{"truth":true}\n'
+                if fault[0]=='decode':return b'not JSON'
+                return files[self.value]
+        class Writer:
+            def __init__(self,fd):self.fd=fd
+            def __enter__(self):return self
+            def __exit__(self,*args):return False
+            def write(self,raw):files[opened[self.fd]]=raw;calls.append(('write',raw))
+            def flush(self):calls.append(('flush',self.fd))
+            def fileno(self):return self.fd
+        def opening(path,flags,mode=None):
+            count[0]+=1;opened[count[0]]=MemoryPath(path).value
+            if flags&os.O_EXCL and opened[count[0]]in files:raise FileExistsError('existing snapshot')
+            calls.append(('open',flags,mode));return count[0]
+        def sync(fd):
+            calls.append(('fsync',fd))
+            if fault[0]=='fsync':raise OSError('synthetic fsync failure')
+        fake_os=types.SimpleNamespace(open=opening,fdopen=lambda fd,_:Writer(fd),fsync=sync,
+            close=lambda fd:calls.append(('close',fd)),O_WRONLY=os.O_WRONLY,O_CREAT=os.O_CREAT,
+            O_EXCL=os.O_EXCL,O_NOFOLLOW=os.O_NOFOLLOW,O_RDONLY=os.O_RDONLY,O_DIRECTORY=os.O_DIRECTORY)
+        names={'canonical','decode','unique','durable'}
+        nodes=[n for n in ast.parse(out['operator-r01/runtime_io.py']).body if isinstance(n,ast.FunctionDef)and n.name in names]
+        namespace=dict(json=json,hashlib=hashlib,os=fake_os,Path=MemoryPath,need=prestart.need)
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),'<pure-durable-with-memory-files>','exec'),namespace)
+        journal=next(n for n in ast.parse(out['operator-r01/cutover_driver.py']).body if isinstance(n,ast.ClassDef)and n.name=='Journal')
+        exec(compile(ast.Module(body=[journal],type_ignores=[]),'<pure-Journal-snapshot>','exec'),namespace)
+        value={'zh':'字','truth':1};expected=json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode()
+        self.assertEqual(namespace['durable'](MemoryPath('/memory/default'),value),value)
+        calls.clear()
+        readback,digest=namespace['durable'](MemoryPath('/memory/optional'),value,return_digest=True)
+        self.assertEqual(readback,value);self.assertEqual(digest,hashlib.sha256(expected).hexdigest())
+        self.assertNotEqual(digest,hashlib.sha256(expected+b'\n').hexdigest())
+        self.assertEqual(files['/memory/optional'],expected+b'\n')
+        self.assertEqual(sum(c[0]=='fsync'for c in calls),2)
+        self.assertEqual(sum(c[0]=='readback'for c in calls),1)
+        canonical_function=namespace['canonical'];encoded=[]
+        namespace['canonical']=lambda v:encoded.append(v)or canonical_function(v)
+        obj=namespace['Journal'].__new__(namespace['Journal']);obj.path=MemoryPath('/memory/journal');obj.snapshot_digests={}
+        self.assertEqual(obj.snapshot('good',value),value)
+        self.assertEqual(encoded,[value])
+        self.assertEqual(obj.snapshot_digests,{'good':digest})
+        for failure in ('wrong','equal-different-type','decode','fsync'):
+            fault[0]=failure
+            with self.subTest(failure=failure),self.assertRaises((ValueError,OSError)):
+                obj.snapshot('failed-'+failure,{'truth':1})
+            self.assertEqual(obj.snapshot_digests,{'good':digest})
+        fault[0]=None
+        saved=namespace['durable'];namespace['durable']=lambda *args,**kw:({'wrong':True},'f'*64)
+        with self.assertRaisesRegex(ValueError,'durable_readback_differs'):obj.snapshot('deep-equality',value)
+        self.assertEqual(obj.snapshot_digests,{'good':digest});namespace['durable']=saved
+        driver=ast.parse(out['operator-r01/cutover_driver.py'])
+        cls=next(n for n in driver.body if isinstance(n,ast.ClassDef)and n.name=='Driver')
+        capture=ast.unparse(next(n for n in cls.body if isinstance(n,ast.FunctionDef)and n.name=='capture'))
+        self.assertIn("self.j.snapshot_digests[phase + '-task-finance']",capture)
+        self.assertNotIn('digest(ledger)',capture)
 
     def test_restore_only_stopped_old_captures_missing_cold_then_starts_once(self):
         d,calls,_,_=self.driver_for_restore();d.cold=None
