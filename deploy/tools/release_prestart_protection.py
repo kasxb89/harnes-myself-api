@@ -37,6 +37,25 @@ def admit_prehold(timing, capture_ms, non_capture_ms):
                 available_ms=available, runtime_performance_qualified=False)
 
 
+def wait_prehold_quiet(timing, expires_at, quiet, record, *, clock, wall):
+    """Wait naturally before any bridge, sharing one absolute drain deadline."""
+    duration = timing.get('natural_wait_ms')
+    start = clock()
+    need(type(duration) is int and duration > 0 and type(expires_at) in (int, float)
+         and math.isfinite(expires_at), 'bounded_prehold_quiet_window_required')
+    deadline = min(start + duration / 1000, start + expires_at - wall())
+    while True:
+        before = clock()
+        need(before < deadline, 'natural_wait_quiet_timeout_before_bridge')
+        ready = quiet(deadline, record)
+        after = clock()
+        need(type(ready) is bool and before <= after <= deadline,
+             'bounded_prehold_quiet_observation_required')
+        if ready:
+            return deadline
+        need(after > before, 'physical_quiet_observation_must_progress')
+
+
 def capture_pair(pg, auth_sql, ledger_sql, auth_maximum, ledger_maximum):
     """One RO/RR query, two exact raw NUL records; no JSON re-encoding."""
     prefix = 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n'
@@ -254,7 +273,7 @@ def render(out, budgets, policy_source, source_sha256):
     driver = out['operator-r01/cutover_driver.py']
     driver = replace_once(driver, '                        validate_api_host_config_transition)\n',
         '                        validate_api_host_config_transition, capture_pair, CapturedAuthQuery)\n')
-    definitions = source_fragment(policy_source, {'allocation_ms', 'admit_prehold', 'restore_bridge_state'})
+    definitions = source_fragment(policy_source, {'allocation_ms', 'admit_prehold', 'wait_prehold_quiet', 'restore_bridge_state'})
     driver = replace_once(driver, '\n\nclass Driver:\n',
         '\n\nPRESTART_PROTECTION_POLICY_SHA256 = '+repr(source_sha256)+'\n'
         'PRESTART_NON_CAPTURE_BUDGET_MS = '+str(budgets['non_capture_ms'])+'\n'
@@ -305,9 +324,30 @@ def render(out, budgets, policy_source, source_sha256):
         "        final_name=self.old['Name'].lstrip('/')\n")
     driver = replace_once(driver,
         "        self.prehold=self.capture('prehold',r['old']['source'])\n",
+        "        need(self.bridge_identity is None and self.hold_start is None\n"
+        "             and not self.old_signal_possible and not self.old_exited\n"
+        "             and not self.candidate_may_write and getattr(self,'natural_wait_deadline',None) is None,\n"
+        "             'prehold_quiet_requires_original_prebridge_state')\n"
+        "        self.natural_wait_deadline=wait_prehold_quiet(self.c['timing'],\n"
+        "            min(self.c['expires_at'],getattr(self,'approval_expires_at',self.c['expires_at'])),\n"
+        "            forwarding_physical_quiet,lambda detail:self.j.event('prehold-physical-quiet-sample',detail),\n"
+        "            clock=time.monotonic,wall=time.time)\n"
         "        self.prehold=self.capture('prehold',r['old']['source'])\n"
         "        self.j.event('complete-prehold-budget-admission',admit_prehold(self.c['timing'],\n"
         "            self.last_complete_capture_ms,PRESTART_NON_CAPTURE_BUDGET_MS))\n")
+    driver = replace_method(driver, 'capture',
+        "            budget = min(15.0, self.c['timing']['natural_wait_ms']/1000, expiry-time.time())\n",
+        "            budget = min(15.0, self.c['timing']['natural_wait_ms']/1000, expiry-time.time())\n"
+        "            budget = min(budget,getattr(self,'natural_wait_deadline',capture_started+budget)-capture_started)\n")
+    driver = replace_method(driver, 'drain_prepare',
+        "self.nginx_switch(True); until=time.monotonic()+self.c['timing']['natural_wait_ms']/1000; attempts=0\n",
+        "need(time.monotonic()<self.natural_wait_deadline,'natural_wait_expired_before_nginx_forwarding')\n"
+        "        self.nginx_switch(True); until=min(self.natural_wait_deadline,\n"
+        "            time.monotonic()+self.c['timing']['natural_wait_ms']/1000); attempts=0\n")
+    driver = replace_method(driver, 'launch_bridge',
+        "        b=self.c['bridge']; directory=Path(b['control_directory']); directory.mkdir(mode=0o700,exist_ok=False)\n",
+        "        need(time.monotonic()<self.natural_wait_deadline,'natural_wait_expired_before_bridge_launch')\n"
+        "        b=self.c['bridge']; directory=Path(b['control_directory']); directory.mkdir(mode=0o700,exist_ok=False)\n")
     driver = replace_once(driver,
         "            self.cleanup_boundary_guard()\n",
         "            self.j.event('adjacent-prehold-budget-admission',admit_prehold(self.c['timing'],\n"

@@ -51,6 +51,36 @@ def compare_protection(cold, warm, require_uid277=True):
 '''
 
 
+TASK_PROJECTION = '''
+
+def _task_projection_sql(original):
+    task_begin="'tasks',coalesce((SELECT json_agg(x) FROM ("
+    task_end=") x),'[]'::json),'h3_admissions'"
+    prefix="""WITH parsed_tasks AS MATERIALIZED (
+      SELECT id,user_id,coalesce(private_data::jsonb,'{}'::jsonb) AS private_json FROM tasks
+    ), task_funding_refs AS MATERIALIZED (
+      SELECT DISTINCT user_id,coalesce(private_json->>'funding_request_id','') AS request_id FROM parsed_tasks
+    ), selected_funding_ids AS MATERIALIZED ("""
+    need(original.startswith(prefix) and original.count(task_begin)==original.count(task_end)==1,
+         'complete_original_task_projection_required')
+    begin=original.index(task_begin)+len(task_begin);end=original.index(task_end,begin)
+    dto=original[begin:end]
+    source='FROM tasks t JOIN parsed_tasks p ON p.id=t.id CROSS JOIN LATERAL '
+    replacement="FROM tasks t CROSS JOIN LATERAL (SELECT coalesce(t.private_data::jsonb,'{}'::jsonb) AS private_json OFFSET 0) p CROSS JOIN LATERAL "
+    need(dto.startswith('SELECT t.id,t.task_id,t.user_id,t.channel_id,t.quota,t.status,')
+         and dto.endswith(' stable_record ORDER BY t.id') and dto.count(source)==1
+         and dto.count(' AS funding_request_id,')==1 and 'to_jsonb(stable_record)' in dto,
+         'complete_original_task_DTO_required')
+    # Preserve every original DTO expression and schema-derived stable field.
+    # OFFSET 0 prevents flattening the one private JSON parse per original row.
+    projected=_replace_once(dto,source,replacement)
+    new_prefix='WITH task_projection AS MATERIALIZED (\\n      '+projected+"\\n    ), task_funding_refs AS MATERIALIZED (\\n      SELECT DISTINCT user_id,funding_request_id AS request_id FROM task_projection\\n    ), selected_funding_ids AS MATERIALIZED ("
+    result=_replace_once(original,prefix,new_prefix)
+    return _replace_once(result,task_begin+dto+task_end,
+                         task_begin+'SELECT * FROM task_projection ORDER BY id'+task_end)
+'''
+
+
 def render(text):
     # selected_funding_ids is a UNION of primary keys: its rows are unique
     # and non-null. ANY therefore preserves each original join's 0/1 row
@@ -62,6 +92,8 @@ def render(text):
               'SELECT e.* FROM wallet_funding_events e WHERE e.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
     text=once(text,'SELECT a.* FROM wallet_funding_allocations a JOIN selected_funding_ids f ON f.id=a.funding_request_id',
               'SELECT a.* FROM wallet_funding_allocations a WHERE a.funding_request_id = ANY(ARRAY(SELECT id FROM selected_funding_ids))')
+    text=once(text,'    return _replace_once(sql, old_ctes, new_ctes)\n',
+              '    return _task_projection_sql(_replace_once(sql, old_ctes, new_ctes))\n')
     text=once(text,"len(relations) == 2, 'two_schema_relations_required'",
               "len(relations) == 3, 'three_schema_relations_required'")
     text=once(text,"name in ('tasks', 'wallet_funding_requests')",
@@ -81,7 +113,7 @@ def render(text):
     text=once(text,"    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests')\n",
               "    to_regclass('wallet_funding_requests') IS DISTINCT FROM to_regclass('public.wallet_funding_requests') OR\n"
               "    to_regclass('media_platform_refunds') IS DISTINCT FROM to_regclass('public.media_platform_refunds')\n")
-    return text+WRAPPERS
+    return text+TASK_PROJECTION+WRAPPERS
 
 
 def render_synthetic_seed(text):

@@ -46,6 +46,30 @@ class FullProofPrestartTests(unittest.TestCase):
         self.assertGreater(8784,8000+750)
         self.assertLessEqual(8784,8000+750+250)
 
+    def test_prehold_quiet_has_one_expiry_bounded_natural_deadline(self):
+        timing=dict(natural_wait_ms=120000)
+        clock=[1000.0];calls=[];samples=[]
+        def quiet(deadline,record):
+            calls.append(deadline);clock[0]+=1;record({'sample':len(calls)})
+            return len(calls)==2
+        deadline=prestart.wait_prehold_quiet(timing,10030,quiet,samples.append,
+            clock=lambda:clock[0],wall=lambda:10000)
+        self.assertEqual(deadline,1030)
+        self.assertEqual(calls,[1030,1030]);self.assertEqual(len(samples),2)
+        clock[0]=1000;calls.clear()
+        def busy(deadline,record):
+            calls.append(deadline);clock[0]+=1;return False
+        with self.assertRaisesRegex(ValueError,'natural_wait_quiet_timeout_before_bridge'):
+            prestart.wait_prehold_quiet(timing,10002,busy,samples.append,
+                clock=lambda:clock[0],wall=lambda:10000)
+        self.assertEqual(calls,[1002,1002])
+        with self.assertRaises(ValueError):
+            prestart.wait_prehold_quiet(timing,9999,quiet,samples.append,
+                clock=lambda:clock[0],wall=lambda:10000)
+        clock[0]=1000
+        self.assertEqual(prestart.wait_prehold_quiet(timing,20000,lambda *_:True,
+            samples.append,clock=lambda:clock[0],wall=lambda:10000),1120)
+
     def test_pair_uses_one_explicit_nul_query_and_preserves_both_raw_records(self):
         auth_sql='BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT AUTH;\nCOMMIT;\n'
         auth=b'{"auth": [\n1,2]}'
@@ -108,6 +132,17 @@ class FullProofPrestartTests(unittest.TestCase):
                           "evidence_module=evidence,evidence_module_sha256=auth_capture.MODULE_SHA256,key=self.key",
                           "self.compare(self.cold if self.cold is not None else self.prehold,recovered)"):
             self.assertIn(unchanged,driver)
+        tree=ast.parse(driver);cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Driver')
+        methods={n.name:ast.unparse(n) for n in cls.body if isinstance(n,ast.FunctionDef)}
+        self.assertLess(methods['preflight'].index('wait_prehold_quiet('),methods['preflight'].index("self.capture('prehold'"))
+        self.assertEqual(methods['preflight'].count("self.capture('prehold'"),1)
+        self.assertIn('self.natural_wait_deadline',methods['drain_prepare'])
+        self.assertIn('min(self.natural_wait_deadline,',methods['drain_prepare'])
+        self.assertIn('forwarding_physical_quiet(',methods['drain_prepare'])
+        self.assertLess(methods['launch_bridge'].index('natural_wait_expired_before_bridge_launch'),
+                        methods['launch_bridge'].index('directory.mkdir('))
+        self.assertLess(methods['drain_prepare'].index('natural_wait_expired_before_nginx_forwarding'),
+                        methods['drain_prepare'].index('self.nginx_switch(True)'))
         self.assertIn('ordinary_recovery_failed=True',driver)
         self.assertLess(driver.index("durable(self.j.path/'FAILED.json'"),
                         driver.index('try: self.restore_prestart_only()'))
@@ -838,7 +873,7 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
         self.config.pop('platform_refund_protection_source_sha256')
         self.assertEqual(self.render()[0],original)
 
-    def test_platform_refund_keyed_memberships_change_only_three_return_joins(self):
+    def test_platform_refund_task_projection_keeps_complete_original_DTO_and_keyed_memberships(self):
         self.config['snapshot_planner_policy']=factory.SNAPSHOT_PLANNER_POLICY
         original,_=self.render()
         self.config.update(platform_refund_protection_policy=refund_protection.POLICY,
@@ -850,7 +885,7 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
                      '<frozen-pure-membership-reference>','exec'),reference)
         def rendered_sql(text):
             nodes=[node for node in ast.parse(text).body if isinstance(node,ast.FunctionDef)
-                   and node.name in ('_replace_once','_optimized_sql')]
+                   and node.name in ('_replace_once','_optimized_sql','_task_projection_sql')]
             namespace=dict(need=factory.need,reference_protection_sql=reference['protection_sql'])
             exec(compile(ast.Module(body=nodes,type_ignores=[]),'<pure-keyed-memberships>','exec'),namespace)
             return namespace['_optimized_sql']('t.id AS id')
@@ -867,7 +902,22 @@ class FrozenLibraryRebindingTests(unittest.TestCase):
             self.assertEqual(expected.count(old),1)
             expected=expected.replace(old,new,1)
             self.assertIn(new,new_sql)
-        self.assertEqual(new_sql,expected)
+        marker="'tasks',coalesce((SELECT json_agg(x) FROM ("
+        end_marker=") x),'[]'::json),'h3_admissions'"
+        start=expected.index(marker)+len(marker);end=expected.index(end_marker,start)
+        dto=expected[start:end]
+        old_from='FROM tasks t JOIN parsed_tasks p ON p.id=t.id CROSS JOIN LATERAL '
+        new_from="FROM tasks t CROSS JOIN LATERAL (SELECT coalesce(t.private_data::jsonb,'{}'::jsonb) AS private_json OFFSET 0) p CROSS JOIN LATERAL "
+        projection=dto.replace(old_from,new_from,1)
+        self.assertIn('WITH task_projection AS MATERIALIZED (\n      '+projection,new_sql)
+        self.assertIn('SELECT DISTINCT user_id,funding_request_id AS request_id FROM task_projection',new_sql)
+        self.assertIn(marker+'SELECT * FROM task_projection ORDER BY id'+end_marker,new_sql)
+        self.assertNotIn('parsed_tasks',new_sql)
+        # Every protected part after tasks, including the original UID277
+        # full-row hashes, is identical rather than inferred from row counts.
+        self.assertEqual(new_sql[new_sql.index(end_marker):],expected[expected.index(end_marker):])
+        # The task DTO itself has no new/dropped field or modified expression.
+        self.assertEqual(projection.replace(new_from,old_from,1),dto)
         # Selection remains purpose-agnostic, DISTINCT/UNION and the fixed
         # UID277 rows are retained; every output/hash expression is identical.
         self.assertIn('r.user_id=f.user_id AND r.request_id=f.request_id',new_sql)
