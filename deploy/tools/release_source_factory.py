@@ -28,6 +28,7 @@ FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb8
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
 RECOVERY_ALLOCATION_POLICY = 'recovery_8000_within_11000_v1'
+HOLD_BUDGET_POLICY = 'bounded_hold_13000_v1'
 FRONTEND_BUILD_POLICY = 'current_source_normal_frontend_v1'
 CASES = ('positive', 'prestart-recovery', 'poststart-no-old', 'commit-ack-loss')
 OPS = ('cutover_driver.py', 'runtime_io.py', 'protection.py', 'auth_capture.py',
@@ -101,6 +102,122 @@ def selected_snapshot_planner_policy(config):
     need(value is None or value == SNAPSHOT_PLANNER_POLICY,
          'unknown_snapshot_planner_policy')
     return value
+
+
+def selected_hold_budget_policy(config):
+    value = config.get('hold_budget_policy')
+    need(value in (None, HOLD_BUDGET_POLICY), 'unknown_hold_budget_policy')
+    if value is not None:
+        need(config.get('recovery_allocation_policy') is None,
+             'hold_policy_requires_original_7500_recovery')
+        need(config.get('prestart_protection_policy') == prestart_protection.POLICY
+             and type(config.get('prestart_non_capture_budget_ms')) is int
+             and config['prestart_non_capture_budget_ms'] == 750,
+             'hold_policy_requires_complete_prestart_and_750ms_overhead')
+    return value
+
+
+def render_hold_budget(out, selected, prestart_source):
+    """Render one explicit profile across admission, qualification and receipts.
+
+    No policy returns the exact original text.  The fixed bridge and all I/O,
+    recovery, resource and financial proofs remain outside this transformation.
+    """
+    need(selected in (None, HOLD_BUDGET_POLICY), 'unknown_hold_budget_policy')
+    if selected is None:
+        return
+    paths = ('operator-r01/cutover_driver.py', 'qualifier-r05/harness.py',
+             'production-r01/PRODUCER.py', 'production-r01/CREATE-ONLY.py', 'case-runner-r09/case_chain.py',
+             'templates-r09/verify_aggregate.py')
+    for path in paths:
+        need(re.search(r'(?<![0-9A-Za-z_])11000(?![0-9A-Za-z_])', out[path]) is not None,
+             'original_hold_boundary_required:'+path)
+        out[path] = rebind_text(out[path], {}, {11000:13000, 12000:14000})
+    definition = prestart_protection.source_fragment(prestart_source, {'validate_hold_budget'})
+    path = 'operator-r01/cutover_driver.py'
+    text = once(out[path], 'def validate(c, now=None):\n', definition+'\n\ndef validate(c, now=None):\n')
+    text = once(text, "    t = c['timing']\n",
+        "    t = c['timing']\n    validate_hold_budget(t,c.get('recovery'),c.get('hold_budget_policy'))\n")
+    text = once(text, "'unqualified_11s_budget'", "'unqualified_explicit_hold_budget'")
+    text = once(text, "'hold_ms':t['hold_ms'],'domain':c['domain'],'real_runtime_qualified':False}",
+        "'hold_ms':t['hold_ms'],'domain':c['domain'],'real_runtime_qualified':False,"
+        "'hold_budget_policy':c['hold_budget_policy'],'hold_limit_ms':13000,"
+        "'declared_client_budget_ms':14000,'client_budget_is_declaration':True}")
+    text = once(text, "self.j.event('actual-hold',{'milliseconds':elapsed,'within_11s':True})",
+        "self.j.event('actual-hold',{'milliseconds':elapsed,'within_11s':elapsed<=11000,"
+        "'within_declared_hold':elapsed<=self.c['timing']['hold_ms'],"
+        "'hold_budget_policy':self.c.get('hold_budget_policy'),"
+        "'hold_limit_ms':self.c['timing']['hold_ms'],"
+        "'declared_client_budget_ms':self.c['timing']['client_budget_ms']})")
+    text = once(text, "'domain':self.c['domain'],'hold_ms':elapsed,'nginx_qualified'",
+        "'domain':self.c['domain'],'hold_ms':elapsed,'hold_budget_policy':self.c.get('hold_budget_policy'),"
+        "'hold_limit_ms':self.c['timing']['hold_ms'],'declared_client_budget_ms':self.c['timing']['client_budget_ms'],"
+        "'client_budget_is_declaration':True,'nginx_qualified'")
+    text = once(text, "and result['nginx_qualified'] is True and result['hold_ms']<=c['timing']['hold_ms']",
+        "and result['hold_budget_policy']==c['hold_budget_policy'] and result['hold_limit_ms']==13000"
+        " and result['declared_client_budget_ms']==14000 and result['client_budget_is_declaration'] is True\n"
+        "             and result['nginx_qualified'] is True and result['hold_ms']<=c['timing']['hold_ms']")
+    out[path] = text.replace("'recovery_would_exceed_11s'", "'recovery_would_exceed_declared_hold'")
+    path = 'qualifier-r05/harness.py'
+    text = once(out[path], 'class Harness:\n', definition+'\n\nclass Harness:\n')
+    text = once(text, "        t = self.config['driver_timing']; r = self.config['driver_recovery']\n",
+        "        t = self.config['driver_timing']; r = self.config['driver_recovery']\n"
+        "        validate_hold_budget(t,r,self.config.get('hold_budget_policy'))\n")
+    text = once(text, "'explicit bounded driver timing; no11s relaxation'",
+        "'explicit bounded hold policy; fresh runtime qualification required'")
+    text = once(text, '                    timing=driver_timing,\n',
+        "                    timing=driver_timing,hold_budget_policy=self.config['hold_budget_policy'],\n")
+    out[path] = text
+    marker = repr(HOLD_BUDGET_POLICY)
+    path = 'production-r01/PRODUCER.py'
+    text = once(out[path], "and q['hold_ms']<=13000,'actual_native_aggregate_required')",
+        "and q['hold_ms']<=13000 and q.get('hold_budget_policy')=="+marker+
+        " and q.get('hold_limit_ms')==13000 and q.get('declared_client_budget_ms')==14000"
+        " and q.get('client_budget_is_declaration') is True,'actual_native_aggregate_required')")
+    out[path] = once(text, "cfg={'acceptance_policy':driver.AUTOMATIC_POLICY,",
+        "cfg={'hold_budget_policy':"+marker+",'acceptance_policy':driver.AUTOMATIC_POLICY,")
+    path = 'production-r01/CREATE-ONLY.py'
+    out[path] = once(out[path], "and 0<q['hold_ms']<=13000,'actual_native_critical_PASS_required')",
+        "and 0<q['hold_ms']<=13000 and q.get('hold_budget_policy')=="+marker+
+        " and q.get('hold_limit_ms')==13000 and q.get('declared_client_budget_ms')==14000"
+        " and q.get('client_budget_is_declaration') is True,'actual_native_critical_PASS_required')")
+    path = 'case-runner-r09/case_chain.py'
+    text = once(out[path], "    cfg=p['config'];scope=runner.SCOPES[case]\n",
+        "    cfg=p['config'];scope=runner.SCOPES[case]\n"
+        "    driver.validate_hold_budget(cfg['driver_timing'],cfg['driver_recovery'],cfg.get('hold_budget_policy'))\n")
+    out[path] = once(text, "and 0<proof['hold_ms']<=13000,'normal_positive_result')",
+        "and 0<proof['hold_ms']<=13000 and proof.get('hold_budget_policy')=="+marker+
+        " and proof.get('hold_limit_ms')==13000 and proof.get('declared_client_budget_ms')==14000"
+        " and proof.get('client_budget_is_declaration') is True,'normal_positive_result')")
+    path = 'templates-r09/verify_aggregate.py'
+    text = once(out[path], "        cfg=initial['config'];nonce=cfg['driver_nonce']; nonces.add(nonce)\n",
+        "        cfg=initial['config'];nonce=cfg['driver_nonce']; nonces.add(nonce)\n"
+        "        check(cfg.get('hold_budget_policy')=="+marker+
+        " and cfg['driver_timing']['hold_ms']==13000 and cfg['driver_timing']['client_budget_ms']==14000"
+        " and cfg['driver_timing']['recovery_reserve_ms']==7500"
+        " and cfg['driver_timing']['resume_margin_ms']==750"
+        " and cfg['driver_timing']['qualified_forward_remaining_ms']==6500"
+        " and cfg['driver_recovery']=={'enabled':True,'maximum_ms':7500},'explicit hold budget profile')\n")
+    text = once(text, "and bounded(v['hold_ms'],13000) and v['hold_ms']==agg['hold_ms']==row['hold_ms'],'positive')",
+        "and bounded(v['hold_ms'],13000) and v['hold_ms']==agg['hold_ms']==row['hold_ms']"
+        " and v.get('hold_budget_policy')==agg.get('hold_budget_policy')=="+marker+
+        " and v.get('hold_limit_ms')==agg.get('hold_limit_ms')==13000"
+        " and v.get('declared_client_budget_ms')==agg.get('declared_client_budget_ms')==14000"
+        " and v.get('client_budget_is_declaration') is agg.get('client_budget_is_declaration') is True,'positive')")
+    out[path] = once(text, "'real_generation':0,'independent_native_execution':False}",
+        "'hold_budget_policy':agg['hold_budget_policy'],'hold_limit_ms':agg['hold_limit_ms'],"
+        "'declared_client_budget_ms':agg['declared_client_budget_ms'],"
+        "'client_budget_is_declaration':agg['client_budget_is_declaration'],"
+        "'real_generation':0,'independent_native_execution':False}")
+    path = 'templates-r09/PREPARE-INPUT.UNARMED.template.json'
+    template = decode(out[path])
+    need(template['driver_timing']['hold_ms'] == 11000
+         and template['driver_timing']['client_budget_ms'] == 12000,
+         'original_template_hold_budget_required')
+    template['hold_budget_policy'] = HOLD_BUDGET_POLICY
+    template['driver_timing'].update(hold_ms=13000, client_budget_ms=14000)
+    prestart_protection.validate_hold_budget(template['driver_timing'],template['driver_recovery'],selected)
+    out[path] = canonical(template).decode()+'\n'
 
 
 def render_recovery_allocation(out, selected):
@@ -561,6 +678,7 @@ def nested_assignment(text, name, value):
 
 def prepare(config):
     prefix, qual_prefix = validate_config(config)
+    hold_budget = selected_hold_budget_policy(config)
     refund_policy=platform_refund_protection.selected(config)
     recovery_allocation = config.get('recovery_allocation_policy')
     need(recovery_allocation in (None, RECOVERY_ALLOCATION_POLICY), 'unknown_recovery_allocation_policy')
@@ -657,6 +775,7 @@ def prepare(config):
     out[path] = render_process_disappearance(out[path])
     if prestart_budgets is not None:
         prestart_protection.render(out, prestart_budgets, prestart_raw.decode(), sha(prestart_raw))
+    render_hold_budget(out, hold_budget, prestart_raw.decode() if prestart_raw is not None else '')
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})
@@ -724,6 +843,11 @@ def prepare(config):
     out['service-caps.json'] = canonical(caps).decode()+'\n'
     out['binding.json'] = canonical(dict(files=op_hashes,bundle=bundle,stage=config['stage'],
                                        paid=0,scope='fresh_release_source_only')).decode()+'\n'
+    if hold_budget is not None:
+        frozen = decode(out['binding.json'])
+        frozen.update(hold_budget_policy=hold_budget,hold_limit_ms=13000,
+                      declared_client_budget_ms=14000,client_budget_is_declaration=True)
+        out['binding.json'] = canonical(frozen).decode()+'\n'
     spec = decode(out['spec.json'])
     spec.update(candidate_image=candidate_image,candidate_source=app['source'],candidate_version=app['version'],
                 oldsource=old['source'],oldcid=old['cid'],oldpid=old['pid'],oldbirth=old['birth'],
@@ -783,6 +907,11 @@ def prepare(config):
         report.update(snapshot_planner_policy=snapshot_planner_policy,
             snapshot_planner_policy_runtime_qualified=False,
             snapshot_planner_policy_scope='transaction-local JIT only; full snapshot and timing limits unchanged; prior failure cause not proven')
+    if hold_budget is not None:
+        report.update(hold_budget_policy=hold_budget,hold_limit_ms=13000,
+            declared_client_budget_ms=14000,client_budget_is_declaration=True,
+            hold_budget_runtime_qualified=False,
+            hold_budget_scope='Explicit opt-in 13s hold/14s client declaration; recovery7500/resume750/transport250/forward6500/noncapture750 unchanged; fresh five-case qualification required; no zero-impact claim')
     if recovery_allocation is not None:
         report.update(recovery_allocation_policy=recovery_allocation,
             recovery_allocation_runtime_qualified=False,

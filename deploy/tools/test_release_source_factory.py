@@ -26,6 +26,27 @@ PRESTART_LIBRARY = EVIDENCE / 'catalog-polling-20261225-573aad38/stage4-whole-so
 
 
 class FullProofPrestartTests(unittest.TestCase):
+    def test_explicit_13s_profile_preserves_reserves_and_rejects_unmarked_or_changed_limits(self):
+        timing=dict(hold_ms=13000,rpc_ms=3000,natural_wait_ms=120000,
+            postopen_drain_ms=120000,recovery_reserve_ms=7500,resume_margin_ms=750,
+            client_budget_ms=14000,qualified_forward_remaining_ms=6500)
+        recovery=dict(enabled=True,maximum_ms=7500)
+        prestart.validate_hold_budget(timing,recovery,'bounded_hold_13000_v1')
+        self.assertEqual(prestart.allocation_ms(timing),4500)
+        self.assertEqual(prestart.admit_prehold(timing,3749,750)['available_ms'],4500)
+        with self.assertRaisesRegex(ValueError,'complete_capture_not_affordable_before_hold'):
+            prestart.admit_prehold(timing,3750,750)
+        for marker in (None,'',False,'unbounded'):
+            with self.subTest(marker=marker),self.assertRaises(ValueError):
+                prestart.validate_hold_budget(timing,recovery,marker)
+        for key,value in (('hold_ms',13001),('hold_ms',11000),('client_budget_ms',15000),
+                          ('recovery_reserve_ms',8000),('resume_margin_ms',500),
+                          ('qualified_forward_remaining_ms',6000)):
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):
+                prestart.validate_hold_budget(dict(timing,**{key:value}),recovery,'bounded_hold_13000_v1')
+        with self.assertRaises(ValueError):
+            prestart.validate_hold_budget(timing,dict(recovery,maximum_ms=8000),'bounded_hold_13000_v1')
+
     def test_policy_is_explicit_and_does_not_accept_unbound_options(self):
         self.assertIsNone(prestart.selected({}))
         for config in ({'prestart_protection_policy':'unknown'},
@@ -515,6 +536,19 @@ class FullProofPrestartTests(unittest.TestCase):
 
 
 class PureReleaseSourceTests(unittest.TestCase):
+    def test_13s_policy_requires_full_prestart_exact_overhead_and_original_recovery(self):
+        self.assertIsNone(factory.selected_hold_budget_policy({}))
+        good=dict(hold_budget_policy='bounded_hold_13000_v1',
+            prestart_protection_policy=prestart.POLICY,prestart_non_capture_budget_ms=750)
+        self.assertEqual(factory.selected_hold_budget_policy(good),'bounded_hold_13000_v1')
+        for changed in ({'hold_budget_policy':'unknown'},
+                        dict(good,prestart_protection_policy=None),
+                        dict(good,prestart_non_capture_budget_ms=500),
+                        dict(good,prestart_non_capture_budget_ms=True),
+                        dict(good,recovery_allocation_policy=factory.RECOVERY_ALLOCATION_POLICY)):
+            with self.subTest(changed=changed),self.assertRaises(ValueError):
+                factory.selected_hold_budget_policy(changed)
+
     def test_snapshot_planner_default_is_exact_and_unknown_policy_refuses(self):
         text = 'unmodified source text\n'
         self.assertIsNone(factory.selected_snapshot_planner_policy({}))
@@ -1196,6 +1230,62 @@ FIVE_CASE_LIBRARY = EVIDENCE / 'h3-settlement-20261224-f192ce74/stage8-whole-sou
 @unittest.skipUnless((FIVE_CASE_LIBRARY/'SOURCE-GENERATION-RECEIPT.json').is_file(),
                      'reviewed five-case text library required')
 class InheritedFiveCaseLibraryTests(unittest.TestCase):
+    def test_13s_profile_renders_all_five_case_consumers_and_default_is_unchanged(self):
+        original,_=factory.load_templates(self.config())
+        same=dict(original)
+        factory.render_hold_budget(same,None,Path(prestart.__file__).read_text())
+        self.assertEqual(same,original)
+        out=dict(original)
+        factory.render_hold_budget(out,'bounded_hold_13000_v1',Path(prestart.__file__).read_text())
+        template=json.loads(out['templates-r09/PREPARE-INPUT.UNARMED.template.json'])
+        self.assertEqual(template['hold_budget_policy'],'bounded_hold_13000_v1')
+        self.assertEqual(template['driver_timing'],dict(
+            json.loads(original['templates-r09/PREPARE-INPUT.UNARMED.template.json'])['driver_timing'],
+            hold_ms=13000,client_budget_ms=14000))
+        changed={name for name in out if out[name]!=original[name]}
+        self.assertEqual(changed,{'templates-r09/PREPARE-INPUT.UNARMED.template.json',
+            'operator-r01/cutover_driver.py','qualifier-r05/harness.py',
+            'production-r01/PRODUCER.py','production-r01/CREATE-ONLY.py','case-runner-r09/case_chain.py',
+            'templates-r09/verify_aggregate.py'})
+        for name in changed:
+            if name.endswith('.py'):
+                ast.parse(out[name])
+                self.assertIn('bounded_hold_13000_v1',out[name])
+                self.assertNotRegex(out[name].replace("'within_11s':elapsed<=11000",''),
+                                    r'(?<![0-9A-Za-z_])11000(?![0-9A-Za-z_])')
+        self.assertIn("'hold_budget_policy':self.c.get('hold_budget_policy')",out['operator-r01/cutover_driver.py'])
+        self.assertNotIn("'within_11s':True",out['operator-r01/cutover_driver.py'])
+        self.assertIn("'within_11s':elapsed<=11000",out['operator-r01/cutover_driver.py'])
+        driver_tree=ast.parse(out['operator-r01/cutover_driver.py'])
+        event=next(node for node in ast.walk(driver_tree) if isinstance(node,ast.Call)
+                   and isinstance(node.func,ast.Attribute) and node.func.attr=='event'
+                   and node.args and isinstance(node.args[0],ast.Constant) and node.args[0].value=='actual-hold')
+        measured=eval(compile(ast.Expression(event.args[1]),'<pure-hold-event>','eval'),
+                      dict(elapsed=12000,self=types.SimpleNamespace(c=dict(
+                          hold_budget_policy='bounded_hold_13000_v1',
+                          timing=dict(hold_ms=13000,client_budget_ms=14000)))))
+        self.assertFalse(measured['within_11s']);self.assertTrue(measured['within_declared_hold'])
+        q=dict(status='ACTUAL_SYNTHETIC_CRITICAL_PATH_PASS',bundle_sha256='bundle',
+            candidate_elf_sha256='elf',nginx_qualified=True,hold_ms=12999,
+            hold_budget_policy='bounded_hold_13000_v1',hold_limit_ms=13000,
+            declared_client_budget_ms=14000,client_budget_is_declaration=True)
+        for path,label in (('production-r01/PRODUCER.py','actual_native_aggregate_required'),
+                           ('production-r01/CREATE-ONLY.py','actual_native_critical_PASS_required')):
+            producer=ast.parse(out[path])
+            gate=next(node.args[0] for node in ast.walk(producer) if isinstance(node,ast.Call)
+                      and len(node.args)==2 and isinstance(node.args[1],ast.Constant) and node.args[1].value==label)
+            expression=compile(ast.Expression(gate),'<pure-producer-native-gate>','eval')
+            q['candidate_performance_actual200_required']=True
+            namespace=dict(q=q,BUNDLE='bundle',ELF='elf',math=__import__('math'))
+            self.assertTrue(eval(expression,namespace))
+            for key in ('hold_budget_policy','hold_limit_ms','declared_client_budget_ms','client_budget_is_declaration'):
+                with self.subTest(path=path,key=key):
+                    self.assertFalse(eval(expression,dict(namespace,q=dict(q,**{key:None}))))
+        for path in ('operator-r01/runtime_io.py','operator-r01/protection.py','qualifier-r05/fault_wrapper.py'):
+            self.assertEqual(out[path],original[path])
+        with self.assertRaisesRegex(ValueError,'unknown_hold_budget_policy'):
+            factory.render_hold_budget(dict(original),'unbounded',Path(prestart.__file__).read_text())
+
     def test_disappearing_procfs_identity_accepts_only_actual_absence(self):
         original,_=factory.load_templates(self.config())
         before=original['operator-r01/runtime_io.py']
@@ -1293,6 +1383,23 @@ class InheritedFiveCaseLibraryTests(unittest.TestCase):
             self.assertNotIn('58217',text)
         self.assertEqual(report['planned_qualification_cases'],list(factory.selected_cases(config)))
         self.assertEqual(report['execution'],0)
+        config.update(hold_budget_policy='bounded_hold_13000_v1',
+            prestart_protection_policy=prestart.POLICY,
+            prestart_protection_source_sha256=factory.sha(Path(prestart.__file__).read_bytes()),
+            prestart_non_capture_budget_ms=750,prestart_restore_only_budget_ms=30000)
+        with patch.object(factory,'reference',side_effect=reference), \
+                patch.object(factory,'application_build',return_value=app), \
+                patch.object(factory,'fresh_baseline',return_value=(factory.canonical(baseline).decode(),baseline,caps,old)), \
+                patch('builtins.exec',side_effect=AssertionError('no generated code executes')):
+            profiled,profile_report=factory.prepare(config)
+        for metadata in (profile_report,json.loads(profiled['binding.json'])):
+            self.assertEqual(metadata['hold_budget_policy'],'bounded_hold_13000_v1')
+            self.assertEqual(metadata['hold_limit_ms'],13000)
+            self.assertEqual(metadata['declared_client_budget_ms'],14000)
+            self.assertIs(metadata['client_budget_is_declaration'],True)
+        self.assertIs(profile_report['hold_budget_runtime_qualified'],False)
+        self.assertEqual(profile_report['planned_qualification_cases'],list(factory.selected_cases(config)))
+        self.assertEqual(profiled['operator-r01/protection.py'],out['operator-r01/protection.py'])
 
     def test_recovery_allocation_is_explicit_finite_and_keeps_outer_deadlines(self):
         original,_ = factory.load_templates(self.config())

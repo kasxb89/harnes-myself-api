@@ -26,6 +26,24 @@ def allocation_ms(timing):
     return result
 
 
+def validate_hold_budget(timing, recovery, selected):
+    """An explicit new declaration, never a network timeout or qualification."""
+    need(selected == 'bounded_hold_13000_v1', 'explicit_hold_budget_policy_required')
+    keys = {'hold_ms', 'rpc_ms', 'natural_wait_ms', 'postopen_drain_ms',
+            'recovery_reserve_ms', 'resume_margin_ms', 'client_budget_ms',
+            'qualified_forward_remaining_ms'}
+    need(type(timing) is dict and set(timing) == keys
+         and all(type(value) is int and value > 0 for value in timing.values()),
+         'hold_policy_timing_shape')
+    need(all(timing[key] == value for key, value in {
+        'hold_ms':13000, 'client_budget_ms':14000, 'recovery_reserve_ms':7500,
+        'resume_margin_ms':750, 'qualified_forward_remaining_ms':6500}.items())
+         and timing['rpc_ms'] < timing['hold_ms'], 'hold_policy_exact_limits_required')
+    need(type(recovery) is dict and set(recovery) == {'enabled', 'maximum_ms'}
+         and recovery['enabled'] is True and type(recovery['maximum_ms']) is int
+         and recovery['maximum_ms'] == 7500, 'hold_policy_recovery_reserve_unchanged')
+
+
 def admit_prehold(timing, capture_ms, non_capture_ms):
     need(type(capture_ms) in (int, float) and math.isfinite(capture_ms) and capture_ms > 0
          and type(non_capture_ms) is int and non_capture_ms > 0,
