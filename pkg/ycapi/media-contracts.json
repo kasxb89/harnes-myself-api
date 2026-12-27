@@ -2284,14 +2284,12 @@
               "jpeg"
             ]
           },
-          "default": "opaque",
           "enum": [
             "opaque",
             "transparent"
           ],
           "options": [
             {
-              "is_default": true,
               "value": "opaque"
             },
             {

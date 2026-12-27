@@ -133,6 +133,9 @@ type mediaContractSource struct {
 // Binds this parameter refresh to SHA256(previous snapshot || retained fresh
 // public-parameter audit), preserving the exact evidence bytes in that order.
 // Original source records and model identities remain independently retained.
+// The new optional Flare background deliberately has no product default, so a
+// saved GIF/SVG draft cannot inherit a newly injected JPEG-only background.
+// Its supplier opaque default remains documented in the retained source audit.
 // This is source evidence, not account availability or paid qualification.
 const reviewedMediaContractSourceSHA256 = "1b4622dafca838008709900df6200f76ccc7a47035ca8dca5f550ead18e00162"
 

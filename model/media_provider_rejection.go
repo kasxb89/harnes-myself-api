@@ -16,7 +16,7 @@ const (
 	YCAPIParameterRejectionSourceHash      = "ea9596976c8b354afc5d5a4b61d28bf4abb4f4ae1b85f1acf5d67d054611d651"
 	YCAPISixParameterRejectionSourceHash   = "b4dd05f7e7716c09280f348a3a5eacb59e6ec90abd0950482d110503ca47cf8c"
 	YCAPIThreeParameterRejectionSourceHash = "a649e02c79973ce5d8b78c6c8bf170c18cd3e2973e615dcc4471278f2e5734d6"
-	YCAPIFiveImageRejectionSourceHash      = "684f82e68d786000673e2917a84ac57e64c45d459b6fff6824e1614d17f829ca"
+	YCAPIFiveImageRejectionSourceHash      = "76b9f0edc7948457f9ad77847b661ad4a8486ac00744d4e057d1deb833335a98"
 )
 
 // MediaCreateRejectionReason verifies the provider-specific part of the

@@ -779,6 +779,17 @@ func TestMediaContractFiveImageRefreshRetainsOriginalBindingsAndValidatesCurrent
 		assert.Equal(t, nativePixel, projectedField["x-ycapi-contract"].(map[string]any)["pixel_size"], "pixel-size metadata stays lossless; this does not claim custom-dimension execution support")
 	}
 	assert.Equal(t, float64(1310720), old["gpt-image-2"].Parameters["aspect_ratio"].Native["pixel_size"].(map[string]any)["min_pixels"])
+	flare, found := LookupMediaContract("ycapi-gpt-image-2.6-flare")
+	require.True(t, found)
+	background := flare.Parameters["background"]
+	assert.False(t, background.HasDefault, "a newly introduced conditional default must not be merged into saved GIF/SVG drafts")
+	assert.NotContains(t, background.Native, "default")
+	for _, raw := range background.Native["options"].([]any) {
+		assert.NotContains(t, raw.(map[string]any), "is_default", "the composer must not infer a default from an option marker either")
+	}
+	flareSchema, projected := MediaContractSchemaFor(flare)
+	require.True(t, projected)
+	assert.NotContains(t, flareSchema["properties"].(map[string]any)["background"].(map[string]any), "default")
 
 	examples := []map[string]any{}
 	type example struct {
@@ -800,9 +811,12 @@ func TestMediaContractFiveImageRefreshRetainsOriginalBindingsAndValidatesCurrent
 		{"flash-original-unavailable-ratio-keeps-exact-history", "gemini-3.1-flash-lite-image", "61cb", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "21:9"}, "", nil},
 		{"gpt-image-original-selection-keeps4K", "gpt-image-2", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "1:1", "resolution": "4K"}, "", nil},
 		{"gpt-image-custom-dimensions-not-invented", "gpt-image-2", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "1024x640"}, "choice is unavailable", nil},
-		{"flare-newblank-keeps4K-and-opaque", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image"}, "", map[string]any{"resolution": "4K", "background": "opaque"}},
+		{"flare-newblank-keeps4K-without-injected-background", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image"}, "", map[string]any{"resolution": "4K"}},
 		{"flare-png-transparent-keeps-selected2K-and-references", "gpt-image-2.6-flare", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images[:2], "output_format": "png", "background": "transparent", "resolution": "2K"}, "", nil},
 		{"flare-jpeg-opaque", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "jpeg", "background": "opaque"}, "", nil},
+		{"flare-jpeg-transparent", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "jpeg", "background": "transparent"}, "", nil},
+		{"flare-existing-gif-keeps-format-and-references-without-new-background", "gpt-image-2.6-flare", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images[:2], "output_format": "gif"}, "", nil},
+		{"flare-existing-svg-keeps-format-and-references-without-new-background", "gpt-image-2.6-flare", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images[:2], "output_format": "svg"}, "", nil},
 		{"flare-svg-background-rejected", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "svg", "background": "transparent"}, "background: field is unavailable", nil},
 		{"flare-gif-background-rejected", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "gif", "background": "opaque"}, "background: field is unavailable", nil},
 		{"flare-invalid-background-not-replaced", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "png", "background": "automatic"}, "choice is unavailable", nil},
@@ -847,6 +861,12 @@ func TestMediaContractFiveImageRefreshRetainsOriginalBindingsAndValidatesCurrent
 				require.NoError(t, err)
 				for name, expected := range tc.expected {
 					assert.Equal(t, expected, normalized[name])
+				}
+				if tc.model == "gpt-image-2.6-flare" {
+					if _, explicitlySelected := tc.params["background"]; !explicitlySelected {
+						assert.NotContains(t, normalized, "background")
+						assert.NotContains(t, wire.Params, "background")
+					}
 				}
 				for _, name := range []string{"mode", "images", "resolution", "aspect_ratio", "output_format", "background", "bot_type", "version", "hd", "thinking"} {
 					if value, supplied := tc.params[name]; supplied {
