@@ -257,10 +257,12 @@ func newH3RouterFixture(t *testing.T, accountCount int, upstreamBase ...string) 
 				_, _ = io.WriteString(w, rejection)
 				return
 			}
-			if strings.HasPrefix(fixture.postMode, "auth-") {
+			if strings.HasPrefix(fixture.postMode, "auth-") || strings.HasPrefix(fixture.postMode, "balance-") {
 				status := http.StatusUnauthorized
 				if strings.Contains(fixture.postMode, "403") {
 					status = http.StatusForbidden
+				} else if strings.HasPrefix(fixture.postMode, "balance-") {
+					status = http.StatusPaymentRequired
 				}
 				code := status
 				if strings.Contains(fixture.postMode, "mismatch") {
@@ -273,6 +275,8 @@ func newH3RouterFixture(t *testing.T, accountCount int, upstreamBase ...string) 
 				errorType := "authorized_error"
 				if status == http.StatusForbidden {
 					errorType = "forbidden_error"
+				} else if status == http.StatusPaymentRequired {
+					errorType = "insufficient_balance_error"
 				}
 				if strings.Contains(fixture.postMode, "authorized") {
 					errorType = "authorized_error"
@@ -280,12 +284,31 @@ func newH3RouterFixture(t *testing.T, accountCount int, upstreamBase ...string) 
 				if strings.Contains(fixture.postMode, "wrong-type") {
 					errorType = "bad_request_error"
 				}
-				rejection := map[string]any{"type": "error", "error": map[string]any{"http_code": wireCode, "type": errorType, "message": "synthetic provider credential detail must not leak"}, "request_id": fmt.Sprintf("synthetic-h3-auth-%d", fixture.posts)}
-				if strings.Contains(fixture.postMode, "receipt") {
+				message := "synthetic provider credential detail must not leak"
+				if strings.HasPrefix(fixture.postMode, "balance-") {
+					message = "insufficient balance (1008)"
+					if strings.Contains(fixture.postMode, "unexpected-message") {
+						message = "unreviewed balance response cannot prove nonacceptance"
+					}
+				}
+				rejection := map[string]any{"type": "error", "error": map[string]any{"http_code": wireCode, "type": errorType, "message": message}, "request_id": fmt.Sprintf("synthetic-h3-auth-%d", fixture.posts)}
+				if strings.Contains(fixture.postMode, "receipt") && !strings.Contains(fixture.postMode, "receipt-header") {
 					rejection["task_id"] = "contradictory-provider-receipt"
 				}
-				w.WriteHeader(status)
 				encoded, _ := common.Marshal(rejection)
+				if strings.Contains(fixture.postMode, "duplicate") {
+					encoded = []byte(strings.TrimSuffix(string(encoded), "}") + `,"request_id":"duplicate-provider-request"}`)
+				}
+				if strings.Contains(fixture.postMode, "receipt-header") {
+					w.Header().Set("X-Task-Id", "contradictory-provider-receipt")
+				}
+				if strings.Contains(fixture.postMode, "partial") {
+					w.Header().Set("Content-Length", fmt.Sprint(len(encoded)+8))
+				}
+				if strings.Contains(fixture.postMode, "http200") {
+					status = http.StatusOK
+				}
+				w.WriteHeader(status)
 				_, _ = w.Write(encoded)
 				return
 			}
@@ -1505,6 +1528,148 @@ func TestH3AdmissionDefinitiveAuthRejectionFailsOnceAndRefunds(t *testing.T) {
 	}
 }
 
+func TestH3AdmissionBalanceRejectionReturnsOriginalFundsAndCanonicalReceipt(t *testing.T) {
+	for _, entry := range []struct{ path, mode string }{
+		{"/v1/video/generations", "balance-402-numeric"},
+		{"/v1/tasks/hailuo", "balance-402-string"},
+		{"/v1/videos", "balance-402-string"},
+		{"/v1/responses", "balance-402-numeric"},
+	} {
+		t.Run(entry.path, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = entry.mode
+			beforeWallet, beforeToken := f.balance(t)
+			w := f.request(t, http.MethodPost, entry.path, `{"model":"MiniMax-H3","prompt":"free exact upstream balance refusal","input":"free exact upstream balance refusal","seconds":5}`, "h3routeradmin")
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			id := w.Header().Get("X-New-Api-Task-Id")
+			require.NotEmpty(t, id)
+			var body map[string]any
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, service.MediaRejectedCode, body["code"])
+			assert.Equal(t, service.H3BalanceRejectedCode, body["failure_code"])
+			assert.Equal(t, "not_submitted", body["submission_state"])
+			assert.Equal(t, true, body["refund_confirmed"])
+			assert.Equal(t, false, body["retryable"])
+			assert.Equal(t, false, body["resubmittable"])
+			assert.Equal(t, id, body["id"])
+			assert.Equal(t, id, body["task_id"])
+			assert.Equal(t, model.H3BalanceRejectedMessage, body["message"])
+			assert.Contains(t, body, "media_submission_receipt")
+			assert.NotContains(t, w.Body.String(), "synthetic-h3-auth")
+			captureH3ReceiptFixture(t, "post_h3_balance_original_refunded", w)
+			persisted := f.task(t, id)
+			require.NotNil(t, persisted.PrivateData.H3CreateObservation)
+			observation := persisted.PrivateData.H3CreateObservation
+			assert.Equal(t, service.H3BalanceRejectedCode, observation.RejectionCode)
+			assert.Equal(t, "insufficient_balance_error", observation.ErrorType)
+			assert.Equal(t, http.StatusPaymentRequired, observation.ErrorHTTPCode)
+			assert.True(t, observation.BodyComplete)
+			assert.Empty(t, observation.UpstreamTaskID)
+			assert.Nil(t, persisted.PrivateData.H3CreateRejection, "arbitrary supplier prose is not retained")
+			assert.EqualValues(t, model.TaskStatusFailure, persisted.Status)
+			assert.Equal(t, model.H3BalanceRejectedMessage, persisted.FailReason)
+			assert.Zero(t, persisted.Quota)
+			get := f.request(t, http.MethodGet, "/v1/tasks/"+id, "", "h3routeradmin")
+			require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+			assert.Contains(t, get.Body.String(), `"media_submission_receipt"`)
+			assert.Contains(t, get.Body.String(), `"refund_confirmed":true`)
+			assert.Contains(t, get.Body.String(), service.H3BalanceRejectedCode)
+			assert.NotContains(t, get.Body.String(), "h3_create_observation")
+			captureH3ReceiptFixture(t, "get_h3_balance_original_refunded", get)
+			for range 2 {
+				service.RunTaskPollingOnce(context.Background(), nil)
+			}
+			var funding model.WalletFundingRequest
+			require.NoError(t, f.db.Where("user_id = ? AND request_id = ?", 791, persisted.PrivateData.FundingRequestId).First(&funding).Error)
+			assert.Zero(t, funding.Quota)
+			var eventCount, refundCount int64
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ?", funding.ID).Count(&eventCount).Error)
+			require.NoError(t, f.db.Model(&model.WalletFundingEvent{}).Where("funding_request_id = ? AND delta_quota < 0", funding.ID).Count(&refundCount).Error)
+			assert.EqualValues(t, 2, eventCount)
+			assert.EqualValues(t, 1, refundCount)
+			wallet, token := f.balance(t)
+			assert.Equal(t, beforeWallet, wallet)
+			assert.Equal(t, beforeToken, token)
+			assert.Zero(t, f.occupied(t))
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts, "no second supplier POST or channel fallback")
+			assert.Zero(t, gets, "no upstream task number is invented")
+		})
+	}
+}
+
+func TestH3AdmissionAmbiguousBalanceResponseKeepsOriginalReservation(t *testing.T) {
+	for _, mode := range []string{"balance-402-wrong-type", "balance-402-mismatch", "balance-402-unexpected-message", "balance-402-receipt", "balance-402-receipt-header", "balance-402-duplicate", "balance-402-partial", "balance-402-http200"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newH3RouterFixture(t, 1)
+			f.postMode = mode
+			beforeWallet, beforeToken := f.balance(t)
+			w := f.request(t, http.MethodPost, "/v1/video/generations", `{"model":"MiniMax-H3","prompt":"free ambiguous balance response","seconds":5}`, "h3routeradmin")
+			id := w.Header().Get("X-New-Api-Task-Id")
+			require.NotEmpty(t, id)
+			assertH3UnknownEnvelope(t, w, id)
+			original := f.task(t, id)
+			require.NotNil(t, original.PrivateData.H3CreateObservation)
+			assert.Empty(t, original.PrivateData.H3CreateObservation.RejectionCode)
+			assert.Empty(t, model.H3MaterialFailureCode(original))
+			assert.Positive(t, original.Quota)
+			wallet, token := f.balance(t)
+			assert.Less(t, wallet, beforeWallet)
+			assert.Less(t, token, beforeToken)
+			require.NoError(t, f.db.Model(&model.H3Admission{}).Where("id = ?", id).Update("sending_at", time.Now().Unix()-121).Error)
+			for range 2 {
+				service.RunTaskPollingOnce(context.Background(), nil)
+			}
+			assert.EqualValues(t, model.TaskStatusUnknown, f.task(t, id).Status)
+			walletAfter, tokenAfter := f.balance(t)
+			assert.Equal(t, wallet, walletAfter)
+			assert.Equal(t, token, tokenAfter)
+			posts, gets := f.counts()
+			assert.Equal(t, 1, posts)
+			assert.Zero(t, gets)
+			captureH3ReceiptFixture(t, "post_h3_balance_ambiguous_remains_unknown", w)
+		})
+	}
+}
+
+func TestH3AdmissionLegacyUntyped402ObservationCannotBePromoted(t *testing.T) {
+	f := newH3RouterFixture(t, 1)
+	f.postMode = "balance-402-unexpected-message"
+	w := f.request(t, http.MethodPost, "/v1/video/generations", `{"model":"MiniMax-H3","prompt":"free historical untyped response boundary","seconds":5}`, "h3routeradmin")
+	id := w.Header().Get("X-New-Api-Task-Id")
+	require.NotEmpty(t, id)
+	assertH3UnknownEnvelope(t, w, id)
+	original := f.task(t, id)
+	require.NotNil(t, original.PrivateData.H3CreateObservation)
+	retained := *original.PrivateData.H3CreateObservation
+	assert.Equal(t, http.StatusPaymentRequired, retained.HTTPStatus)
+	assert.True(t, retained.BodyComplete)
+	assert.NotEmpty(t, retained.ProviderRequestID)
+	assert.Empty(t, retained.RejectionCode)
+	assert.Empty(t, retained.ErrorType)
+	assert.Zero(t, retained.ErrorHTTPCode)
+	wallet, token := f.balance(t)
+	require.NoError(t, f.db.Model(&model.H3Admission{}).Where("id = ?", id).Update("sending_at", time.Now().Unix()-121).Error)
+	handled, err := model.RecoverH3CreateRejection(context.Background(), original)
+	require.NoError(t, err)
+	assert.False(t, handled, "HTTP 402, body length/hash and request ID alone cannot prove the missing historical error type")
+	incoming := *original
+	promoted := retained
+	promoted.ErrorType, promoted.ErrorHTTPCode, promoted.RejectionCode = "insufficient_balance_error", http.StatusPaymentRequired, model.H3BalanceRejectedCode
+	incoming.PrivateData.H3CreateObservation = &promoted
+	assert.Error(t, model.SaveH3CreateObservation(context.Background(), &incoming), "immutable original evidence cannot be backfilled with a guessed type")
+	persisted := f.task(t, id)
+	assert.Equal(t, &retained, persisted.PrivateData.H3CreateObservation)
+	assert.Equal(t, original.Quota, persisted.Quota)
+	assert.EqualValues(t, model.TaskStatusUnknown, persisted.Status)
+	walletAfter, tokenAfter := f.balance(t)
+	assert.Equal(t, wallet, walletAfter)
+	assert.Equal(t, token, tokenAfter)
+	posts, gets := f.counts()
+	assert.Equal(t, 1, posts)
+	assert.Zero(t, gets)
+}
+
 func TestH3AdmissionMaterialRejectionRefundsOriginalAndRecoversOnce(t *testing.T) {
 	for _, path := range []string{"/v1/video/generations", "/v1/tasks/hailuo", "/v1/videos", "/v1/responses"} {
 		t.Run(path, func(t *testing.T) {
@@ -2197,7 +2362,7 @@ func TestH3AdmissionUncertainReleaseOrRefundNeverClaimsFailed(t *testing.T) {
 }
 
 func TestH3AdmissionObservedRejectionRecoversAfterSubmitLeaseWithoutAnotherPost(t *testing.T) {
-	for _, mode := range []string{"material-duration-400", "auth-403-authorized-string"} {
+	for _, mode := range []string{"material-duration-400", "auth-403-authorized-string", "balance-402-string"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newH3RouterFixture(t, 1)
 			settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
@@ -2251,6 +2416,24 @@ func TestH3AdmissionObservedRejectionRecoversAfterSubmitLeaseWithoutAnotherPost(
 			// This exact synthetic timestamp change exercises lease expiry;
 			// no physical two-minute idle interval is claimed by the test.
 			require.NoError(t, f.db.Model(&model.H3Admission{}).Where("id = ?", id).Update("sending_at", time.Now().Unix()-121).Error)
+			if mode == "balance-402-string" {
+				results := make(chan error, 8)
+				var recoveries sync.WaitGroup
+				for range 8 {
+					current := *original
+					recoveries.Add(1)
+					go func() {
+						defer recoveries.Done()
+						_, err := model.RecoverH3CreateRejection(context.Background(), &current)
+						results <- err
+					}()
+				}
+				recoveries.Wait()
+				close(results)
+				for err := range results {
+					require.NoError(t, err)
+				}
+			}
 			for range 2 {
 				service.RunTaskPollingOnce(context.Background(), nil)
 			}

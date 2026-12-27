@@ -275,15 +275,16 @@ func SaveH3ProviderReceipt(c *gin.Context, providerID string, data []byte, state
 }
 
 const H3AuthRejectedCode = model.H3AuthRejectedCode
+const H3BalanceRejectedCode = model.H3BalanceRejectedCode
 
-// ClassifyH3SubmitAuthRejection is deliberately narrower than generic 4xx.
-// RFC 9110 15.5.2/15.5.4 define 401/403 as an unapplied/refused request. We
-// additionally require the documented API-error shape to agree with HTTP and
-// reject any receipt/contradictory envelope. This is not a billing observation.
-func ClassifyH3SubmitAuthRejection(c *gin.Context, status int, body []byte) bool {
+// ClassifyH3SubmitAccountRejection accepts only exact original authentication
+// refusals and the documented 402 insufficient_balance_error/1008 refusal.
+// Generic 402 is reserved/ambiguous: its status alone is never nonacceptance
+// proof. Both paths require the complete envelope and no provider receipt.
+func ClassifyH3SubmitAccountRejection(c *gin.Context, status int, body []byte) bool {
 	submission := H3SubmissionFromContext(c)
 	if submission == nil || submission.Task == nil || !submission.MayHaveSent || submission.Task.PrivateData.UpstreamTaskID != "" ||
-		(status != http.StatusUnauthorized && status != http.StatusForbidden) || len(body) == 0 || len(body) > 4096 {
+		(status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusPaymentRequired) || len(body) == 0 || len(body) > 4096 {
 		return false
 	}
 	observation := submission.Task.PrivateData.H3CreateObservation
@@ -303,13 +304,16 @@ func ClassifyH3SubmitAuthRejection(c *gin.Context, status int, body []byte) bool
 	expectedType, expectedCode := "authorized_error", "401"
 	if status == http.StatusForbidden {
 		expectedType, expectedCode = "forbidden_error", "403"
+	} else if status == http.StatusPaymentRequired {
+		expectedType, expectedCode = "insufficient_balance_error", "402"
 	}
 	validType := errorValue["type"] == expectedType || status == http.StatusForbidden && errorValue["type"] == "authorized_error"
 	if !validType || errorValue["http_code"] != expectedCode && errorValue["http_code"] != float64(status) {
 		return false
 	}
 	message, ok := errorValue["message"].(string)
-	if !ok || len(message) > 2048 || strings.TrimSpace(message) == "" {
+	if !ok || len(message) > 2048 || strings.TrimSpace(message) == "" ||
+		status == http.StatusPaymentRequired && message != "insufficient balance (1008)" {
 		return false
 	}
 	nodes := 0
@@ -320,6 +324,14 @@ func ClassifyH3SubmitAuthRejection(c *gin.Context, status int, body []byte) bool
 	submission.RejectedHTTPStatus = status
 	submission.RejectedCode = H3AuthRejectedCode
 	submission.RejectedMessage = "Upstream authentication rejected the video submission"
+	if status == http.StatusPaymentRequired {
+		submission.RejectedCode = H3BalanceRejectedCode
+		submission.RejectedMessage = model.H3BalanceRejectedMessage
+	}
+	observation.ErrorType, observation.ErrorHTTPCode = expectedType, status
+	if status == http.StatusForbidden && errorValue["type"] == "authorized_error" {
+		observation.ErrorType = "authorized_error"
+	}
 	return true
 }
 

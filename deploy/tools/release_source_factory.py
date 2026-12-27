@@ -26,6 +26,8 @@ TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d61
 CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff9898561f4b0e5561ad'
 FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb80013bab1b28cd9e3df'
 SUCCESSOR_TEMPLATE_RECEIPT_SHA = 'fed16431904756371980adaf4ca2b25aabc26eb6104b06a00c514345c90693eb'
+H3_RESPONSE_TEMPLATE_RECEIPT_SHA = '0ed4a21edff63956a4cac6dd41b0fd120ad096138e6880368c229109e53b373c'
+H3_RESPONSE_TEMPLATE_DEPLOYMENT_SOURCE = 'f10bf7314f0da8f141d52f7d01035bc321326d5c'
 H3_RECEIPT_SUCCESSOR_SOURCE = '508cdfae41d1c81f012550cf774701c14308857e'
 H3_RECEIPT_PARENT_SOURCE = '5322dd6c4f817cf7521c9581f7a07dd9d2b13867'
 H3_POLLING_PARENT_SHA = '575ff7aaebfaf180df48755bb919e076c6d0a2f95aa03e71e77ea187db0bcaf6'
@@ -408,9 +410,10 @@ def reviewed_protected_source_closure(config, original, parent, source, files):
     """Keep protected code exact, with one separately reviewed H3 insertion.
 
     The full 508 file pin authorizes only the original-response rejection
-    recovery added to the H3 branch. Asset refresh/cleanup and authentication
-    code have no caller-supplied override. Fresh runtime qualification remains
-    required for this new candidate and its changed reference closure.
+    recovery added to the H3 branch. Its pinned successor library promotes
+    those same bytes to the old-writer role. Asset refresh/cleanup and
+    authentication code have no caller-supplied override. Fresh runtime
+    qualification remains required for each new candidate and closure.
     """
     auth = constants(original['operator-r01/auth_capture.py'])['AUTH_SOURCE_CLOSURE']
     for name,digest in auth['candidate'].items():
@@ -424,6 +427,16 @@ def reviewed_protected_source_closure(config, original, parent, source, files):
              and assets['old'].get(name)==assets['candidate'].get(name)==H3_POLLING_PARENT_SHA,
              'reviewed_H3_polling_parent_binding_changed')
         assets['candidate'][name] = H3_POLLING_SUCCESSOR_SHA
+    elif config['template_receipt']['sha256']==H3_RESPONSE_TEMPLATE_RECEIPT_SHA:
+        name = 'service/task_polling.go'
+        need(parent.get('source')==H3_RECEIPT_SUCCESSOR_SOURCE
+             and manifest_files(parent).get(name)==H3_POLLING_SUCCESSOR_SHA
+             and assets['old'].get(name)==H3_POLLING_PARENT_SHA
+             and assets['candidate'].get(name)==H3_POLLING_SUCCESSOR_SHA,
+             'reviewed_H3_response_parent_binding_changed')
+        # The prior candidate is now the actual old writer. Its exact file
+        # stays protected in both roles; this grants no new polling override.
+        assets['old'][name] = H3_POLLING_SUCCESSOR_SHA
     for name,digest in assets['candidate'].items():
         need(files.get(name)==digest,'protected_app_source_changed:'+name)
     return assets
@@ -605,7 +618,7 @@ def validate_config(config):
 def load_templates(config):
     pin = config['template_receipt']['sha256']
     need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA, FIVE_CASE_TEMPLATE_RECEIPT_SHA,
-                 SUCCESSOR_TEMPLATE_RECEIPT_SHA),
+                 SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA),
          'unreviewed_template_receipt')
     _, receipt = reference(config['template_receipt'], pin)
     names = ({'image/PREPARE-IMAGE.py', 'image/remote_guard.py', 'seeder/main.go',
@@ -620,15 +633,20 @@ def load_templates(config):
          and all(receipt.get(k) == 0 for k in ('execution','approvals','operation_nonces',
              'database_creations','network','production_changes')), 'pinned_source_only_library_required')
     need(config['request_id'] != receipt['request_id'], 'historical_request_must_not_replay')
-    if pin in (FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA):
+    if pin in (FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA,
+               H3_RESPONSE_TEMPLATE_RECEIPT_SHA):
         need(receipt.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT
              and receipt.get('planned_qualification_cases') == list(CASES) + ['queue-incident-new-writer']
              and receipt.get('incident_recovery_policy_sha256') == sha(read(incident_recovery.__file__))
              and config.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT,
              'reviewed_five_case_policy_must_remain_enabled')
-    if pin == SUCCESSOR_TEMPLATE_RECEIPT_SHA:
-        need(receipt.get('app_source') == '5322dd6c4f817cf7521c9581f7a07dd9d2b13867'
-             and receipt.get('deployment_source') == 'a0bc4d1dad5044275cc74e722531bce431e16546',
+    if pin in (SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA):
+        expected_parent = (
+            ('5322dd6c4f817cf7521c9581f7a07dd9d2b13867',
+             'a0bc4d1dad5044275cc74e722531bce431e16546')
+            if pin==SUCCESSOR_TEMPLATE_RECEIPT_SHA else
+            (H3_RECEIPT_SUCCESSOR_SOURCE,H3_RESPONSE_TEMPLATE_DEPLOYMENT_SOURCE))
+        need((receipt.get('app_source'),receipt.get('deployment_source'))==expected_parent,
              'reviewed_successor_application_parent_required')
         # These transformations are already present in this exact source
         # library. A successor may rebind identities, not remove its protections
@@ -751,9 +769,11 @@ def prepare(config):
         need(config.get('incident_recovery_policy_sha256') == sha(recovery_raw),
              'explicit_current_incident_recovery_source_hash_required')
     original, receipt = load_templates(config)
-    inherited_profile = config['template_receipt']['sha256'] == SUCCESSOR_TEMPLATE_RECEIPT_SHA
+    inherited_profile = config['template_receipt']['sha256'] in (
+        SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA)
     inherited_recovery = config['template_receipt']['sha256'] in (
-        FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA)
+        FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA,
+        H3_RESPONSE_TEMPLATE_RECEIPT_SHA)
     artifacts = {name:reference(row)[0].decode() for name,row in config['actual_artifact_refs'].items()}
     config = dict(config, source_manifest=config['actual_artifact_refs']['SOURCE-MANIFEST.json'],
                   build_closure=config['actual_artifact_refs']['BUILD-CLOSURE.json'])
@@ -833,10 +853,10 @@ def prepare(config):
             out[path]=platform_refund_protection.render(out[path])
             out['seeder/main.go']=platform_refund_protection.render_synthetic_seed(out['seeder/main.go'])
         else:
-            # The new qualification's ordinary old master is 5322, which
-            # already creates this schema. Still require a new empty database;
+            # The ordinary current old master already creates this schema.
+            # Still require a new empty database;
             # never repeat the earlier old63-only additive schema preparation.
-            out['seeder/main.go']=once(out['seeder/main.go'], '''	// New qualification scope only: old63 cannot create this additive
+            out['seeder/main.go']=reviewed_rewrite(out['seeder/main.go'], '''	// New qualification scope only: old63 cannot create this additive
 	// schema. Prepare it before any synthetic funding or cold capture.
 	need(!model.DB.Migrator().HasColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID"), "synthetic closing column already exists")
 	need(!model.DB.Migrator().HasTable(&model.MediaPlatformRefund{}), "synthetic platform refund table already exists")

@@ -195,8 +195,8 @@ func ObserveH3CreateResponse(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	if jsonResponse && validObject {
 		if ClassifyH3SubmitMaterialRejection(c, info, resp, body) {
 			observation.RejectionCode = submission.RejectedCode
-		} else if !hasMediaReceiptHeader(resp.Header) && !hasMediaReceiptHeader(resp.Trailer) && ClassifyH3SubmitAuthRejection(c, resp.StatusCode, body) {
-			observation.RejectionCode = model.H3AuthRejectedCode
+		} else if !hasMediaReceiptHeader(resp.Header) && !hasMediaReceiptHeader(resp.Trailer) && ClassifyH3SubmitAccountRejection(c, resp.StatusCode, body) {
+			observation.RejectionCode = submission.RejectedCode
 		}
 	}
 	if observation.UpstreamTaskID != "" {

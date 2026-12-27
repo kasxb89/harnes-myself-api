@@ -1531,7 +1531,7 @@ func respondMediaNotSubmittedError(c *gin.Context, taskErr *taskdto.TaskError, p
 
 func respondH3CreateRejectionError(c *gin.Context, taskErr *taskdto.TaskError, protocol bool) bool {
 	h3 := service.H3SubmissionFromContext(c)
-	if h3 == nil || taskErr == nil || (taskErr.Code != model.H3MaterialRejectedCode && taskErr.Code != model.H3MaterialDurationRejectedCode) || !h3.Rejected || !h3.SlotReleased || !h3.RefundConfirmed {
+	if h3 == nil || taskErr == nil || (taskErr.Code != model.H3MaterialRejectedCode && taskErr.Code != model.H3MaterialDurationRejectedCode && taskErr.Code != model.H3BalanceRejectedCode) || !h3.Rejected || !h3.SlotReleased || !h3.RefundConfirmed {
 		return false
 	}
 	receipt, err := service.H3CreateRejectionReceipt(c.Request.Context(), h3.Task)
@@ -1543,13 +1543,12 @@ func respondH3CreateRejectionError(c *gin.Context, taskErr *taskdto.TaskError, p
 	}
 	c.Header("Cache-Control", "private, no-store")
 	c.Header("X-New-Api-Task-Id", h3.Task.TaskID)
-	rejection, _ := model.ParseH3MaterialRejectionBody([]byte(h3.Task.PrivateData.H3CreateRejection.Body))
 	body := gin.H{"code": service.MediaRejectedCode, "failure_code": failureCode,
-		"message": rejection.Message, "model": h3.Task.Properties.OriginModelName, "media_kind": model.MediaVideo,
+		"message": taskErr.Message, "model": h3.Task.Properties.OriginModelName, "media_kind": model.MediaVideo,
 		"id": h3.Task.TaskID, "task_id": h3.Task.TaskID, "submission_state": "not_submitted", "refund_confirmed": true,
 		"retryable": false, "resubmittable": false, "media_submission_receipt": receipt}
 	if protocol {
-		body["error"] = gin.H{"code": service.MediaRejectedCode, "type": "invalid_request_error", "message": rejection.Message}
+		body["error"] = gin.H{"code": service.MediaRejectedCode, "type": "invalid_request_error", "message": taskErr.Message}
 	}
 	c.JSON(http.StatusBadRequest, body)
 	return true

@@ -109,8 +109,8 @@ func ParseH3MaterialRejectionBody(body []byte) (H3MaterialRejection, bool) {
 // H3MaterialFailureCode projects only a task's original authenticated refusal.
 // A nearby log line or a current channel can never supply this classification.
 func H3MaterialFailureCode(task *Task) string {
-	if validH3AuthCreateObservation(task) {
-		return H3AuthRejectedCode
+	if validH3AccountCreateObservation(task) {
+		return task.PrivateData.H3CreateObservation.RejectionCode
 	}
 	if task == nil || !validH3CreateRejection(task, task.PrivateData.H3CreateRejection) {
 		return ""
@@ -731,7 +731,7 @@ func ReadH3ReceiptEvidence(ctx context.Context, task *Task) (H3ReceiptEvidence, 
 		return evidence, nil
 	}
 	if snapshot.SendingAt > 0 && snapshot.BillingState == "refunded" &&
-		(validH3CreateRejection(&snapshot.Task, snapshot.PrivateData.H3CreateRejection) || validH3AuthCreateObservation(&snapshot.Task)) {
+		(validH3CreateRejection(&snapshot.Task, snapshot.PrivateData.H3CreateRejection) || validH3AccountCreateObservation(&snapshot.Task)) {
 		evidence.BillingState = "rejected_refunded"
 		return evidence, nil
 	}
@@ -842,7 +842,7 @@ func SaveH3Receipt(ctx context.Context, task *Task) error {
 			return err
 		}
 		if current.Status == TaskStatusSuccess || current.Status == TaskStatusFailure || mergeH3ReceiptEvidence(&current, task) != nil ||
-			task.PrivateData.H3CreateRejection != nil || validH3AuthCreateObservation(task) {
+			task.PrivateData.H3CreateRejection != nil || validH3AccountCreateObservation(task) {
 			return ErrH3AdmissionUnavailable
 		}
 		private := current.PrivateData
@@ -1073,7 +1073,7 @@ func RejectH3Submission(ctx context.Context, task *Task) error {
 			return ErrH3AdmissionUnavailable
 		}
 		if admission.State == H3Released && admission.BillingState == "refunded" && persisted.Status == TaskStatusFailure && persisted.Quota == 0 &&
-			(validH3CreateRejection(&persisted, persisted.PrivateData.H3CreateRejection) || validH3AuthCreateObservation(&persisted)) {
+			(validH3CreateRejection(&persisted, persisted.PrivateData.H3CreateRejection) || validH3AccountCreateObservation(&persisted)) {
 			*task = persisted
 			return nil
 		}
@@ -1091,7 +1091,7 @@ func RejectH3Submission(ctx context.Context, task *Task) error {
 				Updates(map[string]any{"private_data": persisted.PrivateData, "fail_reason": rejection.Message}).Error; err != nil {
 				return err
 			}
-		} else if !validH3AuthCreateObservation(task) || !validH3AuthCreateObservation(&persisted) {
+		} else if !validH3AccountCreateObservation(task) || !validH3AccountCreateObservation(&persisted) {
 			return ErrH3AdmissionUnavailable
 		}
 		// Keep the task UNKNOWN until the original refund is confirmed. A crash
@@ -1135,6 +1135,9 @@ func ConfirmH3Refund(ctx context.Context, task *Task) error {
 			reason := persisted.FailReason
 			if reason == "" {
 				reason = "Upstream authentication rejected the video submission"
+				if H3MaterialFailureCode(&persisted) == H3BalanceRejectedCode {
+					reason = H3BalanceRejectedMessage
+				}
 			}
 			updates["fail_reason"] = reason
 		}

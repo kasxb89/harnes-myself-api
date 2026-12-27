@@ -200,6 +200,7 @@ func TestFrozenManifestPreservesAuthorizationAndAccounting(t *testing.T) {
 	if decoded.Inspection.Inputs[0].ManifestSHA256 != "" {
 		t.Fatal("file hash became self-referential")
 	}
+	require.NotContains(t, string(data), "original_create_observation_sha256", "existing 400 manifest bytes must omit the additive 402 evidence field")
 	for _, test := range []struct {
 		name   string
 		change func(*refundManifest)
@@ -241,6 +242,54 @@ func TestFrozenManifestPreservesAuthorizationAndAccounting(t *testing.T) {
 	}
 }
 
+func TestFrozen402ManifestRequiresOriginalObservationDigest(t *testing.T) {
+	base := func() (*refundManifest, options) {
+		m, o := syntheticManifest()
+		evidence := &m.Inspection.Evidence[0]
+		evidence.OriginalHTTPStatus = 402
+		evidence.ExecutionRequestID = evidence.FundingRequestID
+		evidence.OriginalCreateObservationSHA256 = strings.Repeat("d", 64)
+		return m, o
+	}
+	freeze := func(m *refundManifest, o options) ([]byte, options) {
+		raw, err := common.Marshal(m.Inspection.Evidence[0])
+		require.NoError(t, err)
+		sum := sha256.Sum256(raw)
+		m.Inspection.Inputs[0].ExpectedLogEvidenceSHA256 = hex.EncodeToString(sum[:])
+		return exactBytes(t, m, o)
+	}
+	m, o := base()
+	data, o := freeze(m, o)
+	decoded, err := decodeManifest(data, o)
+	require.NoError(t, err)
+	require.Equal(t, 402, decoded.Inspection.Evidence[0].OriginalHTTPStatus)
+	require.Equal(t, strings.Repeat("d", 64), decoded.Inspection.Evidence[0].OriginalCreateObservationSHA256)
+	for _, tc := range []struct {
+		name   string
+		change func(*model.MediaPlatformRefundAccountingEvidence)
+	}{
+		{"403 is not platform return eligibility", func(e *model.MediaPlatformRefundAccountingEvidence) { e.OriginalHTTPStatus = 403 }},
+		{"missing original observation", func(e *model.MediaPlatformRefundAccountingEvidence) { e.OriginalCreateObservationSHA256 = "" }},
+		{"noncanonical observation digest", func(e *model.MediaPlatformRefundAccountingEvidence) {
+			e.OriginalCreateObservationSHA256 = strings.Repeat("D", 64)
+		}},
+		{"different funded request", func(e *model.MediaPlatformRefundAccountingEvidence) {
+			e.ExecutionRequestID = "different-original-request"
+		}},
+		{"consume cannot be ignored", func(e *model.MediaPlatformRefundAccountingEvidence) { e.ConsumeLogCount = 1 }},
+		{"refund cannot be ignored", func(e *model.MediaPlatformRefundAccountingEvidence) { e.RefundLogCount = 1 }},
+		{"new digest cannot change 400 grammar", func(e *model.MediaPlatformRefundAccountingEvidence) { e.OriginalHTTPStatus = 400 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, o := base()
+			tc.change(&m.Inspection.Evidence[0])
+			data, o := freeze(m, o)
+			_, err := decodeManifest(data, o)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestPrivateManifestIsWriteOnceAndRejectsSymlinks(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "manifest.json")
@@ -275,6 +324,14 @@ func TestPrivateManifestIsWriteOnceAndRejectsSymlinks(t *testing.T) {
 // The runner supplies a registered task scratch root; t.TempDir removes all
 // synthetic DB/manifest files even after a failed assertion. Miniredis is local.
 func TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T) {
+	for _, originalHTTPStatus := range []int{400, 402} {
+		t.Run(strconv.Itoa(originalHTTPStatus), func(t *testing.T) {
+			testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t, originalHTTPStatus)
+		})
+	}
+}
+
+func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, originalHTTPStatus int) {
 	scratch := os.Getenv("MEDIA_PLATFORM_REFUND_TEST_SCRATCH")
 	if scratch == "" {
 		t.Skip("requires an explicitly registered MEDIA_PLATFORM_REFUND_TEST_SCRATCH")
@@ -347,11 +404,25 @@ func TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T) {
 		Properties:  model.Properties{OriginModelName: "MiniMax-H3", UpstreamModelName: "MiniMax-H3", Input: "synthetic-original-material-unchanged"},
 		PrivateData: model.TaskPrivateData{BillingSource: "wallet", FundingRequestId: requestID, TokenId: token.Id, H3AdmissionID: "task_synthetic_cli_platform_unknown", Key: "synthetic-cli-provider-key", Execution: &model.TaskExecutionSnapshot{RequestID: requestID}},
 		Data:        common.RawMessage(`{}`)}
+	upstreamRequestID := ""
+	if originalHTTPStatus == 402 {
+		upstreamRequestID = "1c53408a-adc1-4974-9a8f-ef62d0aa2927"
+		task.PrivateData.RouteDigest = strings.Repeat("d", 64)
+		task.PrivateData.H3IdentityDigest = textSHA256(task.PrivateData.Key)
+		task.PrivateData.Execution.TaskPlugin = &model.TaskPluginSnapshot{Key: "hailuo", Version: "synthetic-original", SourceHash: strings.Repeat("e", 64), APIVersion: 1, Generation: 21}
+		task.PrivateData.H3CreateObservation = &model.H3CreateObservation{
+			SchemaVersion: 1, TaskID: task.TaskID, RequestID: requestID, ChannelID: task.ChannelId,
+			RouteDigest: task.PrivateData.RouteDigest, CredentialDigest: task.PrivateData.H3IdentityDigest,
+			PluginVersion: "synthetic-original", PluginSourceHash: strings.Repeat("e", 64), PluginGeneration: 21,
+			URL: "https://metaso.cn/api/minimax/v2/video_generation", Method: "POST", HTTPStatus: 402, ReceivedAt: 2,
+			BodyBytes: 173, BodySHA256: strings.Repeat("f", 64), BodyComplete: true, ProviderRequestID: upstreamRequestID,
+		}
+	}
 	require.NoError(t, db.Create(&task).Error)
 	require.NoError(t, db.Create(&model.H3Account{ID: "synthetic-cli-provider", ChannelID: channel.Id, Limit: 4, Occupied: 1}).Error)
 	require.NoError(t, db.Create(&model.H3Admission{ID: task.TaskID, TaskDBID: task.ID, ChannelID: channel.Id, AccountID: "synthetic-cli-provider", State: model.H3Unknown, BillingState: "reserved", SendingAt: 1}).Error)
-	require.NoError(t, db.Create(&model.Log{UserId: user.Id, ChannelId: channel.Id, TokenId: token.Id, RequestId: requestID, ModelName: "MiniMax-H3", Type: model.LogTypeError,
-		Other: `{"task_id":"` + task.TaskID + `","error_code":"fail_to_fetch_task","status_code":400}`}).Error)
+	require.NoError(t, db.Create(&model.Log{UserId: user.Id, ChannelId: channel.Id, TokenId: token.Id, RequestId: requestID, UpstreamRequestId: upstreamRequestID, ModelName: "MiniMax-H3", Type: model.LogTypeError,
+		Other: fmt.Sprintf(`{"task_id":%q,"error_code":"fail_to_fetch_task","status_code":%d}`, task.TaskID, originalHTTPStatus)}).Error)
 	session := model.UserSession{SID: "synthetic-existing-sid", UserID: user.Id, Version: 3, UserAuthVersion: user.AuthVersion,
 		Status: "active", RefreshHash: strings.Repeat("c", 64), PreviousRefreshHash: strings.Repeat("d", 64), PreviousValidUntil: 123,
 		LoginMethod: "synthetic-password", IP: "127.0.0.1", UserAgent: "synthetic-existing-agent", CreatedAt: 100, LastActiveAt: 110, ExpiresAt: 9999999999}
@@ -394,6 +465,14 @@ func TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T) {
 	manifestInfo, err := os.Stat(manifestPath)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0600), manifestInfo.Mode().Perm())
+	manifestBytes, err := os.ReadFile(manifestPath)
+	require.NoError(t, err)
+	var frozen refundManifest
+	require.NoError(t, json.Unmarshal(manifestBytes, &frozen))
+	require.Equal(t, originalHTTPStatus, frozen.Inspection.Evidence[0].OriginalHTTPStatus)
+	if originalHTTPStatus == 402 {
+		require.True(t, validSHA256(frozen.Inspection.Evidence[0].OriginalCreateObservationSHA256))
+	}
 	var count int64
 	require.NoError(t, db.Model(&model.MediaPlatformRefund{}).Count(&count).Error)
 	require.Zero(t, count, "inspection must be read-only")

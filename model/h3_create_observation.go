@@ -14,6 +14,8 @@ import (
 )
 
 const H3AuthRejectedCode = "h3_upstream_auth_rejected"
+const H3BalanceRejectedCode = "h3_upstream_balance_rejected"
+const H3BalanceRejectedMessage = "Upstream account balance is insufficient"
 
 // H3CreateObservation is private, host-owned evidence of one original create
 // response. A hash and bounded typed identities preserve correlation without
@@ -38,6 +40,8 @@ type H3CreateObservation struct {
 	ProviderRequestID string `json:"provider_request_id,omitempty"`
 	UpstreamTaskID    string `json:"upstream_task_id,omitempty"`
 	RejectionCode     string `json:"rejection_code,omitempty"`
+	ErrorType         string `json:"error_type,omitempty"`
+	ErrorHTTPCode     int    `json:"error_http_code,omitempty"`
 }
 
 var h3ObservationSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -108,7 +112,17 @@ func RecoverH3CreateRejection(ctx context.Context, task *Task) (bool, error) {
 			return nil
 		}
 		reason := "Upstream authentication rejected the video submission"
-		if current.PrivateData.H3CreateObservation.RejectionCode != H3AuthRejectedCode {
+		switch current.PrivateData.H3CreateObservation.RejectionCode {
+		case H3AuthRejectedCode:
+			if !validH3AccountCreateObservation(&current) {
+				return nil
+			}
+		case H3BalanceRejectedCode:
+			if !validH3AccountCreateObservation(&current) {
+				return nil
+			}
+			reason = H3BalanceRejectedMessage
+		default:
 			proof := current.PrivateData.H3CreateRejection
 			if !validH3CreateRejection(&current, proof) {
 				return nil
@@ -118,8 +132,6 @@ func RecoverH3CreateRejection(ctx context.Context, task *Task) (bool, error) {
 				return nil
 			}
 			reason = rejection.Message
-		} else if !validH3AuthCreateObservation(&current) {
-			return nil
 		}
 		var request WalletFundingRequest
 		if err := lockForUpdate(tx).Where("user_id = ? AND request_id = ? AND purpose = ?", current.UserId, current.PrivateData.FundingRequestId, "relay").First(&request).Error; err != nil {
@@ -133,7 +145,10 @@ func RecoverH3CreateRejection(ctx context.Context, task *Task) (bool, error) {
 			return nil
 		}
 		var last WalletFundingEvent
-		if err := tx.Where("id = ? AND user_id = ? AND funding_request_id = ?", request.LastEventID, current.UserId, request.ID).First(&last).Error; err != nil {
+		// The locked request may point to a refund another recovery just
+		// committed. MySQL REPEATABLE READ must not use the earlier origin
+		// snapshot to look up that authoritative, newly committed event.
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND funding_request_id = ?", request.LastEventID, current.UserId, request.ID).First(&last).Error; err != nil {
 			return err
 		}
 		if last.RequestID != request.RequestID || last.Purpose != "relay" || last.TargetQuota != request.Quota {
@@ -230,6 +245,14 @@ func validH3CreateObservation(task *Task, observation *H3CreateObservation) bool
 		observation.ProviderRequestID != "" && !h3ProviderRequestID.MatchString(observation.ProviderRequestID) {
 		return false
 	}
+	if observation.ErrorType != "" || observation.ErrorHTTPCode != 0 {
+		validErrorType := observation.HTTPStatus == 401 && observation.ErrorType == "authorized_error" ||
+			observation.HTTPStatus == 403 && (observation.ErrorType == "authorized_error" || observation.ErrorType == "forbidden_error") ||
+			observation.HTTPStatus == 402 && observation.ErrorType == "insufficient_balance_error"
+		if !validErrorType || observation.ErrorHTTPCode != observation.HTTPStatus {
+			return false
+		}
+	}
 	if observation.UpstreamTaskID != "" {
 		if !observation.BodyComplete || observation.BodyBytes == 0 || observation.HTTPStatus/100 != 2 ||
 			!h3ProviderRequestID.MatchString(observation.UpstreamTaskID) || task.PrivateData.UpstreamTaskID != observation.UpstreamTaskID ||
@@ -248,6 +271,10 @@ func validH3CreateObservation(task *Task, observation *H3CreateObservation) bool
 	if observation.RejectionCode == H3AuthRejectedCode {
 		return (observation.HTTPStatus == 401 || observation.HTTPStatus == 403) && task.PrivateData.H3CreateRejection == nil
 	}
+	if observation.RejectionCode == H3BalanceRejectedCode {
+		return observation.HTTPStatus == 402 && observation.ErrorHTTPCode == 402 &&
+			observation.ErrorType == "insufficient_balance_error" && task.PrivateData.H3CreateRejection == nil
+	}
 	proof := task.PrivateData.H3CreateRejection
 	if proof == nil || observation.HTTPStatus != 400 || observation.ProviderRequestID != proof.ProviderRequestID ||
 		observation.BodyBytes != int64(len(proof.Body)) || observation.BodySHA256 != proof.BodySHA256 || !validH3CreateRejection(task, proof) {
@@ -257,9 +284,9 @@ func validH3CreateObservation(task *Task, observation *H3CreateObservation) bool
 	return accepted && rejection.Code == observation.RejectionCode
 }
 
-func validH3AuthCreateObservation(task *Task) bool {
+func validH3AccountCreateObservation(task *Task) bool {
 	return task != nil && task.PrivateData.H3CreateObservation != nil &&
-		task.PrivateData.H3CreateObservation.RejectionCode == H3AuthRejectedCode &&
+		(task.PrivateData.H3CreateObservation.RejectionCode == H3AuthRejectedCode || task.PrivateData.H3CreateObservation.RejectionCode == H3BalanceRejectedCode) &&
 		validH3CreateObservation(task, task.PrivateData.H3CreateObservation)
 }
 

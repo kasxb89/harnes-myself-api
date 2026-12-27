@@ -109,15 +109,16 @@ type MediaPlatformRefundResult struct {
 }
 
 type MediaPlatformRefundAccountingEvidence struct {
-	TaskDBID           int64  `json:"task_db_id"`
-	TaskID             string `json:"task_id"`
-	ExecutionRequestID string `json:"execution_request_id"`
-	FundingRequestID   string `json:"funding_request_id"`
-	OriginalErrorLogID int    `json:"original_error_log_id"`
-	OriginalErrorCode  string `json:"original_error_code"`
-	OriginalHTTPStatus int    `json:"original_http_status"`
-	ConsumeLogCount    int    `json:"consume_log_count"`
-	RefundLogCount     int    `json:"refund_log_count"`
+	TaskDBID                        int64  `json:"task_db_id"`
+	TaskID                          string `json:"task_id"`
+	ExecutionRequestID              string `json:"execution_request_id"`
+	FundingRequestID                string `json:"funding_request_id"`
+	OriginalErrorLogID              int    `json:"original_error_log_id"`
+	OriginalErrorCode               string `json:"original_error_code"`
+	OriginalHTTPStatus              int    `json:"original_http_status"`
+	OriginalCreateObservationSHA256 string `json:"original_create_observation_sha256,omitempty"`
+	ConsumeLogCount                 int    `json:"consume_log_count"`
+	RefundLogCount                  int    `json:"refund_log_count"`
 }
 
 type MediaPlatformRefundInspection struct {
@@ -151,6 +152,29 @@ func mediaPlatformRefundLogEvidence(ctx context.Context, task *Task) (MediaPlatf
 	return mediaPlatformRefundLogEvidenceDB(ctx, LOG_DB, task)
 }
 
+// A historical untyped 402 is not proof of supplier rejection. It can only
+// support a separately authorized platform return when the complete original
+// response is pinned to the original request, route, credential and plugin,
+// with its provider request UUID also present on the original zero-charge log.
+// Never reconstruct its missing error type or route it through automatic
+// rejection settlement; a typed refusal belongs to the normal H3 recovery path.
+func mediaPlatformRefund402ObservationSHA(task *Task, log *Log) (string, error) {
+	if task == nil || log == nil {
+		return "", ErrMediaPlatformRefundConflict
+	}
+	observation := task.PrivateData.H3CreateObservation
+	if !validH3CreateObservation(task, observation) || observation.HTTPStatus != 402 ||
+		!observation.BodyComplete || observation.BodyBytes <= 0 || observation.BodyBytes > 4096 ||
+		!validMediaPlatformRefundOperation(observation.ProviderRequestID) || log.UpstreamRequestId != observation.ProviderRequestID || log.Quota != 0 ||
+		observation.UpstreamTaskID != "" || observation.RejectionCode != "" || observation.ErrorType != "" || observation.ErrorHTTPCode != 0 ||
+		task.PrivateData.Execution.RequestID != task.PrivateData.FundingRequestId || task.PrivateData.BillingSource != "wallet" ||
+		task.PrivateData.UpstreamTaskID != "" || task.PrivateData.ResultURL != "" || task.PrivateData.H3CreateRejection != nil || task.PrivateData.ResultDiscarded ||
+		!noCreatePayload(task.Data) || !noCreatePayload(task.PrivateData.PluginState) {
+		return "", ErrMediaPlatformRefundConflict
+	}
+	return mediaPlatformRefundHash(observation)
+}
+
 func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task *Task) (MediaPlatformRefundAccountingEvidence, error) {
 	e := MediaPlatformRefundAccountingEvidence{TaskDBID: task.ID, TaskID: task.TaskID, FundingRequestID: task.PrivateData.FundingRequestId}
 	if logDB == nil || task.PrivateData.Execution == nil || task.PrivateData.Execution.RequestID == "" {
@@ -167,6 +191,7 @@ func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task 
 	if len(logs) > 256 {
 		return e, ErrMediaPlatformRefundConflict
 	}
+	originalErrorCount := 0
 	for _, l := range logs {
 		var other struct {
 			TaskID     string            `json:"task_id"`
@@ -190,15 +215,28 @@ func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task 
 			e.RefundLogCount++
 			continue
 		}
-		status400 := strings.TrimSpace(string(other.StatusCode)) == "400" || strings.TrimSpace(string(other.StatusCode)) == `"400"`
-		if l.RequestId == e.ExecutionRequestID && other.TaskID == task.TaskID && l.ChannelId == task.ChannelId && l.TokenId == task.PrivateData.TokenId && l.ModelName == task.Properties.OriginModelName && other.ErrorCode == "fail_to_fetch_task" && status400 {
+		originalError := l.RequestId == e.ExecutionRequestID && other.TaskID == task.TaskID && l.ChannelId == task.ChannelId && l.TokenId == task.PrivateData.TokenId && l.ModelName == task.Properties.OriginModelName
+		if originalError {
+			originalErrorCount++
+		}
+		status := strings.TrimSpace(string(other.StatusCode))
+		status400 := status == "400" || status == `"400"`
+		status402 := status == "402" || status == `"402"`
+		if originalError && other.ErrorCode == "fail_to_fetch_task" && (status400 || status402) {
 			if e.OriginalErrorLogID != 0 {
 				return e, ErrMediaPlatformRefundConflict
 			}
 			e.OriginalErrorLogID, e.OriginalErrorCode, e.OriginalHTTPStatus = l.Id, other.ErrorCode, 400
+			if status402 {
+				observationSHA, err := mediaPlatformRefund402ObservationSHA(task, &l)
+				if err != nil {
+					return e, err
+				}
+				e.OriginalHTTPStatus, e.OriginalCreateObservationSHA256 = 402, observationSHA
+			}
 		}
 	}
-	if e.OriginalErrorLogID == 0 || e.ConsumeLogCount != 0 || e.RefundLogCount != 0 {
+	if e.OriginalErrorLogID == 0 || e.ConsumeLogCount != 0 || e.RefundLogCount != 0 || e.OriginalHTTPStatus == 402 && originalErrorCount != 1 {
 		return e, ErrMediaPlatformRefundConflict
 	}
 	return e, nil
@@ -295,6 +333,9 @@ func InspectMediaPlatformRefund(ctx context.Context, userID int, taskDBIDs []int
 			evidence, err := mediaPlatformRefundLogEvidenceDB(ctx, logDB, &task)
 			if err != nil {
 				return err
+			}
+			if evidence.OriginalHTTPStatus == 402 && (amounts.PaidQuota != int64(task.Quota) || amounts.GiftQuota != 0 || !amounts.KnownCashRevenueCNY.IsPositive()) {
+				return ErrMediaPlatformRefundConflict
 			}
 			evidenceSHA, err := mediaPlatformRefundHash(evidence)
 			if err != nil {
@@ -525,6 +566,9 @@ func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInpu
 		evidence, err := mediaPlatformRefundLogEvidenceDB(ctx, logDB, &task)
 		if err != nil {
 			return err
+		}
+		if evidence.OriginalHTTPStatus == 402 && (input.ExpectedPaidQuota != int64(input.ExpectedQuota) || input.ExpectedGiftQuota != 0 || !expectedCash.IsPositive()) {
+			return ErrMediaPlatformRefundConflict
 		}
 		evidenceHash, err := mediaPlatformRefundHash(evidence)
 		if err != nil || evidenceHash != input.ExpectedLogEvidenceSHA256 {

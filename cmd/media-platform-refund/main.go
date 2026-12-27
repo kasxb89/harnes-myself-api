@@ -179,7 +179,9 @@ func validateManifest(m *refundManifest, o options) error {
 			return errors.New("manifest cash must be an explicit canonical known positive CNY amount")
 		}
 		evidence := m.Inspection.Evidence[i]
-		if evidence.TaskDBID != input.TaskDBID || evidence.TaskID != input.TaskID || evidence.FundingRequestID != input.FundingRequestID || evidence.ExecutionRequestID == "" || evidence.OriginalErrorLogID <= 0 || evidence.OriginalErrorCode != "fail_to_fetch_task" || evidence.OriginalHTTPStatus != 400 || evidence.ConsumeLogCount != 0 || evidence.RefundLogCount != 0 {
+		originalError := evidence.OriginalHTTPStatus == 400 && evidence.OriginalCreateObservationSHA256 == "" ||
+			evidence.OriginalHTTPStatus == 402 && validSHA256(evidence.OriginalCreateObservationSHA256) && evidence.ExecutionRequestID == evidence.FundingRequestID
+		if evidence.TaskDBID != input.TaskDBID || evidence.TaskID != input.TaskID || evidence.FundingRequestID != input.FundingRequestID || evidence.ExecutionRequestID == "" || evidence.OriginalErrorLogID <= 0 || evidence.OriginalErrorCode != "fail_to_fetch_task" || !originalError || evidence.ConsumeLogCount != 0 || evidence.RefundLogCount != 0 {
 			return errors.New("manifest must retain the exact original error and verified zero consume/refund evidence")
 		}
 		encoded, err := common.Marshal(evidence)
