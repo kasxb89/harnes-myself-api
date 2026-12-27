@@ -26,6 +26,10 @@ TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d61
 CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff9898561f4b0e5561ad'
 FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb80013bab1b28cd9e3df'
 SUCCESSOR_TEMPLATE_RECEIPT_SHA = 'fed16431904756371980adaf4ca2b25aabc26eb6104b06a00c514345c90693eb'
+H3_RECEIPT_SUCCESSOR_SOURCE = '508cdfae41d1c81f012550cf774701c14308857e'
+H3_RECEIPT_PARENT_SOURCE = '5322dd6c4f817cf7521c9581f7a07dd9d2b13867'
+H3_POLLING_PARENT_SHA = '575ff7aaebfaf180df48755bb919e076c6d0a2f95aa03e71e77ea187db0bcaf6'
+H3_POLLING_SUCCESSOR_SHA = '565695af7b7bc0ac8cb36b97d9da36aaf0a785e4af9a479dccc27a23509a82f1'
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
 RECOVERY_ALLOCATION_POLICY = 'recovery_8000_within_11000_v1'
@@ -399,6 +403,31 @@ def manifest_files(manifest):
         files[name]=row['sha256']
     return files
 
+
+def reviewed_protected_source_closure(config, original, parent, source, files):
+    """Keep protected code exact, with one separately reviewed H3 insertion.
+
+    The full 508 file pin authorizes only the original-response rejection
+    recovery added to the H3 branch. Asset refresh/cleanup and authentication
+    code have no caller-supplied override. Fresh runtime qualification remains
+    required for this new candidate and its changed reference closure.
+    """
+    auth = constants(original['operator-r01/auth_capture.py'])['AUTH_SOURCE_CLOSURE']
+    for name,digest in auth['candidate'].items():
+        need(files.get(name)==digest,'protected_app_source_changed:'+name)
+    assets = copy.deepcopy(constants(original['operator-r01/reference_protection.py'])['ASSET_SOURCE_CLOSURE'])
+    if (config['template_receipt']['sha256']==SUCCESSOR_TEMPLATE_RECEIPT_SHA
+            and parent.get('source')==H3_RECEIPT_PARENT_SOURCE
+            and source==H3_RECEIPT_SUCCESSOR_SOURCE):
+        name = 'service/task_polling.go'
+        need(manifest_files(parent).get(name)==H3_POLLING_PARENT_SHA
+             and assets['old'].get(name)==assets['candidate'].get(name)==H3_POLLING_PARENT_SHA,
+             'reviewed_H3_polling_parent_binding_changed')
+        assets['candidate'][name] = H3_POLLING_SUCCESSOR_SHA
+    for name,digest in assets['candidate'].items():
+        need(files.get(name)==digest,'protected_app_source_changed:'+name)
+    return assets
+
 def validate_normal_frontend(raws, source, tree, closure, parent, current_source=False, files=None):
     front=decode(raws['FRONTEND-MANIFEST.json'])
     baseline=decode(raws['FRONTEND-BASELINE.json'])
@@ -523,10 +552,7 @@ def application_build(config, original, raws, artifact_mode):
     for key,value in (('app_source',source),('elf_sha256',elf),('elf_bytes',size)):
         need(key not in config or config[key]==value,'caller_app_hint_disagrees_with_build:'+key)
     need(files.get('main.go')==parent_files.get('main.go'),'main_signal_source_changed')
-    for file,key in [('operator-r01/auth_capture.py','AUTH_SOURCE_CLOSURE'),
-                     ('operator-r01/reference_protection.py','ASSET_SOURCE_CLOSURE')]:
-        for name,digest in constants(original[file])[key]['candidate'].items():
-            need(files.get(name)==digest,'protected_app_source_changed:'+name)
+    asset_closure = reviewed_protected_source_closure(config,original,parent,source,files)
     if not current_frontend:
         need({k:v for k,v in files.items() if k.startswith('web/')}==
              {k:v for k,v in parent_files.items() if k.startswith('web/')},'frontend_source_changed')
@@ -547,7 +573,7 @@ def application_build(config, original, raws, artifact_mode):
     return {'source':source,'version':version,'elf':elf,'bytes':size,'count':len(files),
             'main':files['main.go'],'frontend_count':frontend['count'],'changed_files':changed,
             'manifest_raw':manifest_raw,'closure_raw':closure_raw,'artifacts':raws,
-            'frontend_source':source}
+            'frontend_source':source,'asset_source_closure':asset_closure}
 
 def validate_config(config):
     need(config.get('schema') == 1 and config.get('execution') is False
@@ -777,6 +803,9 @@ def prepare(config):
     out = {name:rebind_text(text,mapping,numbers) for name,text in original.items()
            if not name.startswith('artifacts/')}
     out.update({'artifacts/'+name:raw for name,raw in artifacts.items()})
+    if app.get('asset_source_closure') is not None:
+        path = 'operator-r01/reference_protection.py'
+        out[path] = assignments(out[path], {'ASSET_SOURCE_CLOSURE':app['asset_source_closure']})
     path = 'qualifier-r05/harness.py'
     out[path] = reviewed_rewrite(out[path], "host['LogConfig'] = {'Type': 'json-file', 'Config': {}}",
                      "host['LogConfig'] = "+repr(decode(canonical(old['log_config']))))

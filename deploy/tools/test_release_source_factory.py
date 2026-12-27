@@ -1512,6 +1512,36 @@ class SuccessorLibraryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'strict93_positive1GiB_growth_floor3GiB_required'):
                 factory.fresh_baseline(config,receipt,original)
 
+    def test_reviewed_polling_successor_is_exact_and_other_protected_sources_remain_strict(self):
+        config=self.config()
+        original,_=factory.load_templates(config)
+        parent=json.loads(original['artifacts/SOURCE-MANIFEST.json'])
+        files=factory.manifest_files(parent)
+        files['service/task_polling.go']=factory.H3_POLLING_SUCCESSOR_SHA
+        closure=factory.reviewed_protected_source_closure(
+            config,original,parent,factory.H3_RECEIPT_SUCCESSOR_SOURCE,files)
+        old=factory.constants(original['operator-r01/reference_protection.py'])['ASSET_SOURCE_CLOSURE']
+        self.assertEqual(closure['old'],old['old'])
+        self.assertEqual(closure['candidate'],dict(old['candidate'],**{
+            'service/task_polling.go':factory.H3_POLLING_SUCCESSOR_SHA}))
+        for name in ('service/task_polling.go','service/media_generation_asset.go','service/auth_session.go'):
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'protected_app_source_changed:'+re.escape(name)):
+                factory.reviewed_protected_source_closure(config,original,parent,
+                    factory.H3_RECEIPT_SUCCESSOR_SOURCE,dict(files,**{name:'0'*64}))
+        for changed_config,changed_parent,source in (
+                (dict(config,template_receipt=dict(config['template_receipt'],sha256=factory.FIVE_CASE_TEMPLATE_RECEIPT_SHA)),
+                 parent,factory.H3_RECEIPT_SUCCESSOR_SOURCE),
+                (config,dict(parent,source='63f3675a3fa3841bd3f2d508acd0c1e40355f8c6'),factory.H3_RECEIPT_SUCCESSOR_SOURCE),
+                (config,parent,'e'*40)):
+            with self.subTest(source=source,parent=changed_parent['source']),self.assertRaisesRegex(
+                    ValueError,'protected_app_source_changed:service/task_polling.go'):
+                factory.reviewed_protected_source_closure(changed_config,original,changed_parent,source,files)
+        # Unreviewed hints cannot authorize a different candidate file.
+        with self.assertRaisesRegex(ValueError,'protected_app_source_changed:service/task_polling.go'):
+            factory.reviewed_protected_source_closure(dict(config,protected_source_overrides={
+                'service/task_polling.go':'0'*64}),original,parent,factory.H3_RECEIPT_SUCCESSOR_SOURCE,
+                dict(files,**{'service/task_polling.go':'0'*64}))
+
     def test_successor_rebinds_once_and_keeps_qualified_policy_bodies_and_five_cases(self):
         config=self.config()
         original,receipt=factory.load_templates(config)
@@ -1526,9 +1556,13 @@ class SuccessorLibraryTests(unittest.TestCase):
         config['approved_image_config_sha256']=policy.image_config_sha256(image)
         baseline['request_id']=config['request_id']
         baseline['live'].update(cid=old['cid'],pid=old['pid'],birth=old['birth'],source=old['source'])
-        app=dict(source='e'*40,version='new-synthetic-version',elf='f'*64,bytes=123456,
+        source_files=factory.manifest_files(json.loads(original['artifacts/SOURCE-MANIFEST.json']))
+        source_files['service/task_polling.go']=factory.H3_POLLING_SUCCESSOR_SHA
+        asset_closure=factory.reviewed_protected_source_closure(config,original,
+            json.loads(original['artifacts/SOURCE-MANIFEST.json']),factory.H3_RECEIPT_SUCCESSOR_SOURCE,source_files)
+        app=dict(source=factory.H3_RECEIPT_SUCCESSOR_SOURCE,version='new-synthetic-version',elf='f'*64,bytes=123456,
                  count=build['source_tracked_count']+1,main='a'*64,
-                 frontend_count=build['frontend_files'],changed_files=[])
+                 frontend_count=build['frontend_files'],changed_files=[],asset_source_closure=asset_closure)
         normal_reference=factory.reference
         def reference(row,expected=None):
             if row['path']=='/synthetic/image-config':
@@ -1560,6 +1594,16 @@ class SuccessorLibraryTests(unittest.TestCase):
         self.assertIn('HasColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID")',out['seeder/main.go'])
         self.assertIn('platformRefunds == 0',out['seeder/main.go'])
         self.assertIn('database is not fresh for one-shot seed',out['seeder/main.go'])
+        reference_path='operator-r01/reference_protection.py'
+        old_assets=factory.constants(original[reference_path])['ASSET_SOURCE_CLOSURE']
+        new_assets=factory.constants(out[reference_path])['ASSET_SOURCE_CLOSURE']
+        self.assertEqual(new_assets['old'],old_assets['old'])
+        self.assertEqual(new_assets['candidate'],dict(old_assets['candidate'],**{
+            'service/task_polling.go':factory.H3_POLLING_SUCCESSOR_SHA}))
+        self.assertEqual(factory.assignments(out[reference_path],{'ASSET_SOURCE_CLOSURE':old_assets}),
+                         original[reference_path])
+        self.assertEqual(factory.constants(out['qualifier-r05/qualifier_binding.py'])[
+            'OPERATOR_REFERENCE_PROTECTION_SHA256'],factory.sha(out[reference_path].encode()))
         for name,text in out.items():
             if name.startswith('artifacts/'):
                 continue
