@@ -46,6 +46,13 @@ apply additionally requires --authorization-sha256 SHA --manifest /absolute/froz
 status does not accept a manifest or an apply flag.
 invalidate-cache requires the exact apply manifest, authorization and file SHA,
   plus --invalidate-exact-platform-cache (never the apply flag).
+Original paid/gift/mixed funding requires --original-funding-sources on inspect,
+  apply and invalidate-cache; the exact source amounts remain frozen.
+inspect alone may additionally select one reviewed evidence file and its SHA:
+  --supplier-history-proof /absolute/proof.json --supplier-history-proof-sha256 SHA
+  OR --operator-nondelivery-review /absolute/review.json --operator-nondelivery-review-sha256 SHA.
+These single-task modes require --original-funding-sources. Apply/cache read
+  only the evidence already embedded in the exact frozen manifest.
 
 Explicit connection environment: MEDIA_PLATFORM_REFUND_DSN.
 A separate log database also requires MEDIA_PLATFORM_REFUND_LOG_DSN.
@@ -67,6 +74,11 @@ type options struct {
 	taskIDs                   []int64
 	apply                     bool
 	invalidateCache           bool
+	originalFundingSources    bool
+	supplierHistoryProofPath  string
+	supplierHistoryProofSHA   string
+	operatorReviewPath        string
+	operatorReviewSHA         string
 	timeout                   time.Duration
 }
 
@@ -74,12 +86,13 @@ type options struct {
 // Token. Input.ManifestSHA256 is deliberately empty on disk: apply fills the
 // exact immutable file hash only in memory, avoiding a self-referential hash.
 type refundManifest struct {
-	SchemaVersion       int                                  `json:"schema_version"`
-	OperationID         string                               `json:"operation_id"`
-	AuthorizationSHA256 string                               `json:"authorization_sha256"`
-	UserID              int                                  `json:"user_id"`
-	TaskDBIDs           []int64                              `json:"task_db_ids"`
-	Inspection          *model.MediaPlatformRefundInspection `json:"inspection"`
+	SchemaVersion          int                                  `json:"schema_version"`
+	OperationID            string                               `json:"operation_id"`
+	AuthorizationSHA256    string                               `json:"authorization_sha256"`
+	UserID                 int                                  `json:"user_id"`
+	TaskDBIDs              []int64                              `json:"task_db_ids"`
+	OriginalFundingSources bool                                 `json:"original_funding_sources,omitempty"`
+	Inspection             *model.MediaPlatformRefundInspection `json:"inspection"`
 }
 
 func main() {
@@ -105,6 +118,11 @@ func parseOptions(args []string) (options, error) {
 	fs.StringVar(&ids, "task-ids", "", "explicit sorted unique original task DB IDs")
 	fs.BoolVar(&o.apply, "apply-exact-platform-manifest", false, "required only for apply")
 	fs.BoolVar(&o.invalidateCache, "invalidate-exact-platform-cache", false, "required only for the separate cache phase")
+	fs.BoolVar(&o.originalFundingSources, "original-funding-sources", false, "retain verified original paid, gift or mixed funding sources")
+	fs.StringVar(&o.supplierHistoryProofPath, "supplier-history-proof", "", "inspect-only absolute private reviewed supplier-history proof")
+	fs.StringVar(&o.supplierHistoryProofSHA, "supplier-history-proof-sha256", "", "exact canonical supplier-history proof file SHA256")
+	fs.StringVar(&o.operatorReviewPath, "operator-nondelivery-review", "", "inspect-only absolute private platform nondelivery review")
+	fs.StringVar(&o.operatorReviewSHA, "operator-nondelivery-review-sha256", "", "exact canonical platform nondelivery review file SHA256")
 	fs.DurationVar(&o.timeout, "timeout", time.Minute, "bounded operation deadline (maximum 3m)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -141,8 +159,21 @@ func parseOptions(args []string) (options, error) {
 	if (o.mode == "invalidate-cache") != o.invalidateCache {
 		return o, errors.New("cache invalidation requires both its explicit mode and --invalidate-exact-platform-cache")
 	}
+	supplierProof := o.supplierHistoryProofPath != "" || o.supplierHistoryProofSHA != ""
+	operatorReview := o.operatorReviewPath != "" || o.operatorReviewSHA != ""
+	if supplierProof && operatorReview {
+		return o, errors.New("supplier-history proof and platform nondelivery review are mutually exclusive")
+	}
+	if supplierProof || operatorReview {
+		if o.mode != "inspect" || !o.originalFundingSources || len(o.taskIDs) != 1 {
+			return o, errors.New("reviewed evidence files require single-task inspect and explicit original funding sources")
+		}
+		if supplierProof && (!filepath.IsAbs(o.supplierHistoryProofPath) || !validSHA256(o.supplierHistoryProofSHA)) || operatorReview && (!filepath.IsAbs(o.operatorReviewPath) || !validSHA256(o.operatorReviewSHA)) {
+			return o, errors.New("reviewed evidence requires both an absolute private file and its exact SHA256")
+		}
+	}
 	if o.mode == "status" {
-		if o.manifestPath != "" || o.manifestSHA != "" || o.authorizationSHA != "" {
+		if o.manifestPath != "" || o.manifestSHA != "" || o.authorizationSHA != "" || o.originalFundingSources {
 			return o, errors.New("status accepts only exact user, task and operation identities")
 		}
 		return o, nil
@@ -162,27 +193,65 @@ func validSHA256(value string) bool {
 }
 
 func validateManifest(m *refundManifest, o options) error {
-	if m == nil || m.SchemaVersion != 1 || m.OperationID != o.operationID || m.AuthorizationSHA256 != o.authorizationSHA || m.UserID != o.userID || !slices.Equal(m.TaskDBIDs, o.taskIDs) || m.Inspection == nil || len(m.Inspection.Inputs) != len(o.taskIDs) || len(m.Inspection.Evidence) != len(o.taskIDs) {
+	if m == nil || m.SchemaVersion != 1 || m.OperationID != o.operationID || m.AuthorizationSHA256 != o.authorizationSHA || m.UserID != o.userID || !slices.Equal(m.TaskDBIDs, o.taskIDs) || m.OriginalFundingSources != o.originalFundingSources || m.Inspection == nil || len(m.Inspection.Inputs) != len(o.taskIDs) || len(m.Inspection.Evidence) != len(o.taskIDs) {
 		return errors.New("manifest does not match the explicitly selected operation")
 	}
 	for i, input := range m.Inspection.Inputs {
 		a := input.Accounting
 		if input.TaskDBID != o.taskIDs[i] || input.UserID != o.userID || input.OperationID != o.operationID || input.AuthorizationSHA256 != o.authorizationSHA || input.ManifestSHA256 != "" || input.Purpose != "relay" || input.TaskID == "" || input.FundingRequestID == "" || input.TokenID <= 0 || input.ChannelID <= 0 || input.ExpectedQuota <= 0 || input.ExpectedQuota > common.MaxWalletQuota || input.ExpectedOriginalFundingEventID <= 0 ||
 			!validSHA256(input.ExpectedTaskIdentitySHA256) || !validSHA256(input.ExpectedTokenKeySHA256) || !validSHA256(input.ExpectedAllocationsSHA256) || !validSHA256(input.ExpectedLogEvidenceSHA256) ||
-			input.ExpectedPaidQuota != int64(input.ExpectedQuota) || input.ExpectedGiftQuota != 0 || input.ExpectedUnknownQuota != 0 ||
+			input.ExpectedPaidQuota < 0 || input.ExpectedGiftQuota < 0 || input.ExpectedUnknownQuota != 0 ||
+			input.ExpectedPaidQuota > int64(input.ExpectedQuota) || input.ExpectedGiftQuota > int64(input.ExpectedQuota) || input.ExpectedPaidQuota+input.ExpectedGiftQuota != int64(input.ExpectedQuota) ||
+			!o.originalFundingSources && (input.ExpectedPaidQuota != int64(input.ExpectedQuota) || input.ExpectedGiftQuota != 0) ||
 			a.TokenRemainQuotaRefund == nil || a.TokenUsedQuotaReversal == nil || a.UserUsedQuotaReversal == nil || a.ChannelUsedQuotaReversal == nil ||
 			*a.TokenRemainQuotaRefund != int64(input.ExpectedQuota) || *a.TokenUsedQuotaReversal != int64(input.ExpectedQuota) || *a.UserUsedQuotaReversal != 0 || *a.ChannelUsedQuotaReversal != 0 {
-			return errors.New("manifest must retain exact paid funding identities and explicitly verified accounting")
+			return errors.New("manifest must retain exact explicitly selected funding sources and verified accounting")
 		}
 		cash, err := decimal.NewFromString(input.ExpectedCashCNY)
-		if err != nil || !cash.IsPositive() || cash.String() != input.ExpectedCashCNY {
-			return errors.New("manifest cash must be an explicit canonical known positive CNY amount")
+		if err != nil || cash.IsNegative() || cash.String() != input.ExpectedCashCNY || !o.originalFundingSources && !cash.IsPositive() || input.ExpectedPaidQuota == 0 && !cash.IsZero() {
+			return errors.New("manifest cash must retain its explicit canonical known original CNY amount")
 		}
 		evidence := m.Inspection.Evidence[i]
-		originalError := evidence.OriginalHTTPStatus == 400 && evidence.OriginalCreateObservationSHA256 == "" ||
-			evidence.OriginalHTTPStatus == 402 && validSHA256(evidence.OriginalCreateObservationSHA256) && evidence.ExecutionRequestID == evidence.FundingRequestID
-		if evidence.TaskDBID != input.TaskDBID || evidence.TaskID != input.TaskID || evidence.FundingRequestID != input.FundingRequestID || evidence.ExecutionRequestID == "" || evidence.OriginalErrorLogID <= 0 || evidence.OriginalErrorCode != "fail_to_fetch_task" || !originalError || evidence.ConsumeLogCount != 0 || evidence.RefundLogCount != 0 {
+		if evidence.TaskDBID != input.TaskDBID || evidence.TaskID != input.TaskID || evidence.FundingRequestID != input.FundingRequestID || evidence.ExecutionRequestID == "" || evidence.ConsumeLogCount != 0 || evidence.RefundLogCount != 0 {
 			return errors.New("manifest must retain the exact original error and verified zero consume/refund evidence")
+		}
+		if input.SupplierHistoryProof != nil && input.OperatorNondeliveryReview != nil || (input.SupplierHistoryProof != nil || input.OperatorNondeliveryReview != nil) && (!o.originalFundingSources || len(o.taskIDs) != 1) {
+			return errors.New("reviewed evidence must retain its mutually exclusive single-task original-source selection")
+		}
+		switch {
+		case input.SupplierHistoryProof != nil:
+			proof := input.SupplierHistoryProof
+			if err := validateSupplierHistoryProof(proof, input.TaskDBID, input.TaskID); err != nil {
+				return err
+			}
+			proofBytes, err := common.Marshal(proof)
+			if err != nil || textDigest(proofBytes) != evidence.SupplierHistoryProofSHA256 || evidence.OperatorNondeliveryReviewSHA256 != "" || evidence.OriginalCreateObservationSHA256 != "" || evidence.OriginalErrorLogID <= 0 || evidence.OriginalHTTPStatus != 502 || evidence.OriginalErrorCode != "image_submission_unconfirmed" {
+				return errors.New("supplier-history proof does not match the frozen original image accounting evidence")
+			}
+			if o.mode == "inspect" && (o.supplierHistoryProofPath == "" || textDigest(proofBytes) != o.supplierHistoryProofSHA) {
+				return errors.New("inspection must embed the exact reviewed supplier-history file")
+			}
+		case input.OperatorNondeliveryReview != nil:
+			review := input.OperatorNondeliveryReview
+			if err := validateOperatorNondeliveryReview(review, input.TaskDBID, input.TaskID); err != nil {
+				return err
+			}
+			reviewBytes, err := common.Marshal(review)
+			if err != nil || textDigest(reviewBytes) != evidence.OperatorNondeliveryReviewSHA256 || evidence.SupplierHistoryProofSHA256 != "" || evidence.OriginalCreateObservationSHA256 != "" || evidence.OriginalErrorLogID != 0 || evidence.OriginalHTTPStatus != 0 || evidence.OriginalErrorCode != "platform_nondelivery_advance" {
+				return errors.New("platform nondelivery review must remain separate from supplier refusal evidence")
+			}
+			if o.mode == "inspect" && (o.operatorReviewPath == "" || textDigest(reviewBytes) != o.operatorReviewSHA) {
+				return errors.New("inspection must embed the exact platform nondelivery review file")
+			}
+		default:
+			originalError := evidence.OriginalHTTPStatus == 400 && evidence.OriginalCreateObservationSHA256 == "" ||
+				evidence.OriginalHTTPStatus == 402 && validSHA256(evidence.OriginalCreateObservationSHA256) && evidence.ExecutionRequestID == evidence.FundingRequestID
+			if !originalError || evidence.OriginalErrorLogID <= 0 || evidence.OriginalErrorCode != "fail_to_fetch_task" || evidence.SupplierHistoryProofSHA256 != "" || evidence.OperatorNondeliveryReviewSHA256 != "" || o.supplierHistoryProofPath != "" || o.operatorReviewPath != "" {
+				return errors.New("manifest must retain the exact original error without new proof permissions")
+			}
+		}
+		if evidence.OriginalHTTPStatus == 402 && (input.ExpectedPaidQuota != int64(input.ExpectedQuota) || input.ExpectedGiftQuota != 0 || !cash.IsPositive()) {
+			return errors.New("historical 402 return must retain the original positive paid funding only")
 		}
 		encoded, err := common.Marshal(evidence)
 		if err != nil {
@@ -194,6 +263,51 @@ func validateManifest(m *refundManifest, o options) error {
 		}
 	}
 	return nil
+}
+
+func textDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func validateSupplierHistoryProof(proof *model.MediaPlatformRefundSupplierHistoryProof, taskDBID int64, taskID string) error {
+	if proof == nil || proof.SchemaVersion != 1 || proof.TaskDBID != taskDBID || proof.TaskID != taskID || taskID == "" || proof.Method != "GET" || proof.URL != "https://codebloom.club/api/log/token" || proof.HTTPStatus != 200 || !proof.Success ||
+		!validSHA256(proof.CredentialSHA256) || !validSHA256(proof.FrozenPluginSourceSHA256) || !validSHA256(proof.SourceArtifactSHA256) || !validSHA256(proof.SourceRecordSHA256) || !validSHA256(proof.SourceResponseSHA256) ||
+		proof.Record.ID <= 0 || proof.Record.UserID <= 0 || proof.Record.RequestID == "" || proof.Record.CreatedAt <= 0 || proof.Record.ModelName == "" || proof.Record.Type != 5 || proof.Record.Quota != 0 || proof.Record.StatusCode != 500 || proof.Record.ErrorCode != "get_channel_failed" {
+		return errors.New("supplier-history proof is not an exact reviewed failed, unbilled image request")
+	}
+	return nil
+}
+
+func validateOperatorNondeliveryReview(review *model.MediaPlatformRefundOperatorNondeliveryReview, taskDBID int64, taskID string) error {
+	if review == nil || review.SchemaVersion != 1 || review.TaskDBID != taskDBID || review.TaskID != taskID || taskID == "" || !validSHA256(review.OriginalEvidenceSHA256) || !validSHA256(review.SupplierLookupSHA256) || !validSHA256(review.CompensationReviewSHA256) || review.ReviewedAt <= 0 || review.ExpiresAt <= review.ReviewedAt || review.Reason != "platform_nondelivery_advance" {
+		return errors.New("platform nondelivery review must retain its exact original, supplier and compensation review anchors")
+	}
+	// Apply's locked model validation enforces the time window. Cache verification
+	// must remain usable after that window for an already committed receipt.
+	return nil
+}
+
+func readFrozenInspectionEvidence[T any](path, expectedSHA string) (*T, error) {
+	data, err := readPrivateManifest(path)
+	if err != nil {
+		return nil, err
+	}
+	if !validSHA256(expectedSHA) || textDigest(data) != expectedSHA {
+		return nil, errors.New("reviewed evidence file does not match its exact SHA256")
+	}
+	var value T
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&value); err != nil {
+		return nil, errors.New("reviewed evidence JSON is invalid or contains unsupported fields")
+	}
+	var extra any
+	canonical, err := common.Marshal(value)
+	if d.Decode(&extra) != io.EOF || err != nil || !bytes.Equal(canonical, data) {
+		return nil, errors.New("reviewed evidence must retain exact canonical bytes without duplicates or trailing content")
+	}
+	return &value, nil
 }
 
 func decodeManifest(data []byte, o options) (*refundManifest, error) {
@@ -460,6 +574,26 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var supplierProof *model.MediaPlatformRefundSupplierHistoryProof
+	var operatorReview *model.MediaPlatformRefundOperatorNondeliveryReview
+	if o.supplierHistoryProofPath != "" {
+		supplierProof, err = readFrozenInspectionEvidence[model.MediaPlatformRefundSupplierHistoryProof](o.supplierHistoryProofPath, o.supplierHistoryProofSHA)
+		if err != nil {
+			return err
+		}
+		if err := validateSupplierHistoryProof(supplierProof, o.taskIDs[0], supplierProof.TaskID); err != nil {
+			return err
+		}
+	}
+	if o.operatorReviewPath != "" {
+		operatorReview, err = readFrozenInspectionEvidence[model.MediaPlatformRefundOperatorNondeliveryReview](o.operatorReviewPath, o.operatorReviewSHA)
+		if err != nil {
+			return err
+		}
+		if err := validateOperatorNondeliveryReview(operatorReview, o.taskIDs[0], operatorReview.TaskID); err != nil {
+			return err
+		}
+	}
 	var manifest *refundManifest
 	if o.mode == "apply" || o.mode == "invalidate-cache" {
 		data, err := readPrivateManifest(o.manifestPath)
@@ -505,11 +639,11 @@ func run(args []string, out io.Writer) error {
 		return encode.Encode(map[string]any{"mode": "status", "database_read_only": true, "operation_id": o.operationID, "receipts": receipts, "cache_state": "not_checked"})
 	}
 	if o.mode == "inspect" {
-		inspection, err := model.InspectMediaPlatformRefund(ctx, o.userID, o.taskIDs, o.authorizationSHA, o.operationID)
+		inspection, err := model.InspectMediaPlatformRefundWithProofs(ctx, o.userID, o.taskIDs, o.authorizationSHA, o.operationID, supplierProof, operatorReview)
 		if err != nil {
 			return safeModelError(err)
 		}
-		manifest = &refundManifest{SchemaVersion: 1, OperationID: o.operationID, AuthorizationSHA256: o.authorizationSHA, UserID: o.userID, TaskDBIDs: o.taskIDs, Inspection: inspection}
+		manifest = &refundManifest{SchemaVersion: 1, OperationID: o.operationID, AuthorizationSHA256: o.authorizationSHA, UserID: o.userID, TaskDBIDs: o.taskIDs, OriginalFundingSources: o.originalFundingSources, Inspection: inspection}
 		if err := validateManifest(manifest, o); err != nil {
 			return err
 		}

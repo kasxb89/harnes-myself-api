@@ -22,10 +22,59 @@ var ErrMediaPlatformRefundConflict = errors.New("media platform refund does not 
 
 const MediaPlatformUndeliveredRefunded = "platform_undelivered_refunded"
 
+const mediaPlatformCodeBloomImageSource = "3136c5f31ed7683ba71b5f76b13391d2d7f9236f7a51faa01bbcc97c2b006e6c"
+
+// These are operator-reviewed source anchors, not a reconstructed submission
+// response or a public proof of provider rejection. The frozen authorization
+// and input bind the retained authenticated history artifact and original row.
+type MediaPlatformRefundSupplierHistoryRecord struct {
+	ID         int64  `json:"id"`
+	UserID     int    `json:"user_id"`
+	RequestID  string `json:"request_id"`
+	CreatedAt  int64  `json:"created_at"`
+	ModelName  string `json:"model_name"`
+	Type       int    `json:"type"`
+	Quota      int64  `json:"quota"`
+	StatusCode int    `json:"status_code"`
+	ErrorCode  string `json:"error_code"`
+}
+
+type MediaPlatformRefundSupplierHistoryProof struct {
+	SchemaVersion            int                                      `json:"schema_version"`
+	TaskDBID                 int64                                    `json:"task_db_id"`
+	TaskID                   string                                   `json:"task_id"`
+	Method                   string                                   `json:"method"`
+	URL                      string                                   `json:"url"`
+	HTTPStatus               int                                      `json:"http_status"`
+	Success                  bool                                     `json:"success"`
+	CredentialSHA256         string                                   `json:"credential_sha256"`
+	FrozenPluginSourceSHA256 string                                   `json:"frozen_plugin_source_sha256"`
+	SourceArtifactSHA256     string                                   `json:"source_artifact_sha256"`
+	SourceRecordSHA256       string                                   `json:"source_record_sha256"`
+	SourceResponseSHA256     string                                   `json:"source_response_sha256"`
+	Record                   MediaPlatformRefundSupplierHistoryRecord `json:"record"`
+}
+
+// A nondelivery advance is a separately authorized platform financial choice.
+// An empty supplier history never becomes a provider failure or refusal.
+type MediaPlatformRefundOperatorNondeliveryReview struct {
+	SchemaVersion            int    `json:"schema_version"`
+	TaskDBID                 int64  `json:"task_db_id"`
+	TaskID                   string `json:"task_id"`
+	OriginalEvidenceSHA256   string `json:"original_evidence_sha256"`
+	SupplierLookupSHA256     string `json:"supplier_lookup_sha256"`
+	CompensationReviewSHA256 string `json:"compensation_review_sha256"`
+	ReviewedAt               int64  `json:"reviewed_at"`
+	ExpiresAt                int64  `json:"expires_at"`
+	Reason                   string `json:"reason"`
+}
+
 var mediaPlatformRefundDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// MediaPlatformRefund is an independent financial resolution, not a provider
-// rejection or terminal task outcome. No task snapshot can erase this fence.
+// MediaPlatformRefund is an independent platform financial resolution, not a
+// provider rejection or supplier-task outcome. An eligible failed original
+// image is closed locally in the same transaction; supplier facts stay intact.
+// No task snapshot can erase the financial fence.
 type MediaPlatformRefund struct {
 	ID                         int64  `gorm:"primaryKey"`
 	TaskDBID                   int64  `gorm:"uniqueIndex;not null"`
@@ -80,27 +129,29 @@ type MediaPlatformRefundAccounting struct {
 }
 
 type MediaPlatformRefundInput struct {
-	TaskDBID                       int64                         `json:"task_db_id"`
-	TaskID                         string                        `json:"task_id"`
-	UserID                         int                           `json:"user_id"`
-	TokenID                        int                           `json:"token_id"`
-	ChannelID                      int                           `json:"channel_id"`
-	FundingRequestID               string                        `json:"funding_request_id"`
-	Purpose                        string                        `json:"purpose"`
-	OperationID                    string                        `json:"operation_id"`
-	AuthorizationSHA256            string                        `json:"authorization_sha256"`
-	ManifestSHA256                 string                        `json:"manifest_sha256"`
-	ExpectedTaskIdentitySHA256     string                        `json:"expected_task_identity_sha256"`
-	ExpectedTokenKeySHA256         string                        `json:"expected_token_key_sha256"`
-	ExpectedAllocationsSHA256      string                        `json:"expected_allocations_sha256"`
-	ExpectedLogEvidenceSHA256      string                        `json:"expected_log_evidence_sha256"`
-	ExpectedQuota                  int                           `json:"expected_quota"`
-	ExpectedPaidQuota              int64                         `json:"expected_paid_quota"`
-	ExpectedGiftQuota              int64                         `json:"expected_gift_quota"`
-	ExpectedUnknownQuota           int64                         `json:"expected_unknown_quota"`
-	ExpectedCashCNY                string                        `json:"expected_cash_cny"`
-	ExpectedOriginalFundingEventID int64                         `json:"expected_original_funding_event_id"`
-	Accounting                     MediaPlatformRefundAccounting `json:"accounting"`
+	TaskDBID                       int64                                         `json:"task_db_id"`
+	TaskID                         string                                        `json:"task_id"`
+	UserID                         int                                           `json:"user_id"`
+	TokenID                        int                                           `json:"token_id"`
+	ChannelID                      int                                           `json:"channel_id"`
+	FundingRequestID               string                                        `json:"funding_request_id"`
+	Purpose                        string                                        `json:"purpose"`
+	OperationID                    string                                        `json:"operation_id"`
+	AuthorizationSHA256            string                                        `json:"authorization_sha256"`
+	ManifestSHA256                 string                                        `json:"manifest_sha256"`
+	ExpectedTaskIdentitySHA256     string                                        `json:"expected_task_identity_sha256"`
+	ExpectedTokenKeySHA256         string                                        `json:"expected_token_key_sha256"`
+	ExpectedAllocationsSHA256      string                                        `json:"expected_allocations_sha256"`
+	ExpectedLogEvidenceSHA256      string                                        `json:"expected_log_evidence_sha256"`
+	ExpectedQuota                  int                                           `json:"expected_quota"`
+	ExpectedPaidQuota              int64                                         `json:"expected_paid_quota"`
+	ExpectedGiftQuota              int64                                         `json:"expected_gift_quota"`
+	ExpectedUnknownQuota           int64                                         `json:"expected_unknown_quota"`
+	ExpectedCashCNY                string                                        `json:"expected_cash_cny"`
+	ExpectedOriginalFundingEventID int64                                         `json:"expected_original_funding_event_id"`
+	Accounting                     MediaPlatformRefundAccounting                 `json:"accounting"`
+	SupplierHistoryProof           *MediaPlatformRefundSupplierHistoryProof      `json:"supplier_history_proof,omitempty"`
+	OperatorNondeliveryReview      *MediaPlatformRefundOperatorNondeliveryReview `json:"operator_nondelivery_review,omitempty"`
 }
 
 type MediaPlatformRefundResult struct {
@@ -117,6 +168,8 @@ type MediaPlatformRefundAccountingEvidence struct {
 	OriginalErrorCode               string `json:"original_error_code"`
 	OriginalHTTPStatus              int    `json:"original_http_status"`
 	OriginalCreateObservationSHA256 string `json:"original_create_observation_sha256,omitempty"`
+	SupplierHistoryProofSHA256      string `json:"supplier_history_proof_sha256,omitempty"`
+	OperatorNondeliveryReviewSHA256 string `json:"operator_nondelivery_review_sha256,omitempty"`
 	ConsumeLogCount                 int    `json:"consume_log_count"`
 	RefundLogCount                  int    `json:"refund_log_count"`
 }
@@ -129,6 +182,114 @@ type MediaPlatformRefundInspection struct {
 func validMediaPlatformRefundOperation(value string) bool {
 	parsed, err := uuid.Parse(value)
 	return err == nil && parsed != uuid.Nil && parsed.String() == value
+}
+
+func mediaPlatformRefundEligibleTask(task *Task, supplier *MediaPlatformRefundSupplierHistoryProof, review *MediaPlatformRefundOperatorNondeliveryReview) bool {
+	if task == nil || supplier != nil && review != nil || task.Status != TaskStatusUnknown || task.Quota <= 0 ||
+		task.PrivateData.BillingSource != "wallet" || task.PrivateData.SubscriptionId != 0 || task.PrivateData.UpstreamTaskID != "" ||
+		task.PrivateData.ResultURL != "" || task.PrivateData.H3CreateRejection != nil || task.PrivateData.ResultDiscarded {
+		return false
+	}
+	if supplier == nil {
+		return IsH3Task(task) && task.PrivateData.MediaAdmissionID == "" && task.PrivateData.H3AdmissionID == task.TaskID
+	}
+	p := task.PrivateData.Execution
+	return task.Platform == "codebloom-image" && task.PrivateData.MediaKind == MediaImage && task.PrivateData.MediaAdmissionID == task.TaskID &&
+		task.PrivateData.H3AdmissionID == "" && task.PrivateData.H3CreateObservation == nil && task.PrivateData.Key != "" && mediaPlatformRefundDigest.MatchString(task.PrivateData.RouteDigest) &&
+		task.Properties.OriginModelName == "ys-gemini-3-pro-image-preview" && task.Properties.UpstreamModelName == task.Properties.OriginModelName &&
+		p != nil && p.RequestID != "" && p.RequestID == task.PrivateData.FundingRequestId && p.RequestPath == "/v1/images/generations" &&
+		p.TaskPlugin != nil && p.TaskPlugin.Key == "codebloom-image" && p.TaskPlugin.Version == "1.0.1" && p.TaskPlugin.SourceHash == mediaPlatformCodeBloomImageSource && p.TaskPlugin.APIVersion == 1 && p.TaskPlugin.Generation > 0 &&
+		noCreatePayload(task.Data) && noCreatePayload(task.PrivateData.PluginState)
+}
+
+func mediaPlatformRefundSupplierHistorySHA(task *Task, log *Log, proof *MediaPlatformRefundSupplierHistoryProof) (string, error) {
+	if proof == nil || log == nil || !mediaPlatformRefundEligibleTask(task, proof, nil) || proof.SchemaVersion != 1 ||
+		proof.TaskDBID != task.ID || proof.TaskID != task.TaskID || proof.Method != "GET" || proof.URL != "https://codebloom.club/api/log/token" || proof.HTTPStatus != 200 || !proof.Success ||
+		proof.FrozenPluginSourceSHA256 != mediaPlatformCodeBloomImageSource || !mediaPlatformRefundDigest.MatchString(proof.CredentialSHA256) ||
+		!mediaPlatformRefundDigest.MatchString(proof.SourceArtifactSHA256) || !mediaPlatformRefundDigest.MatchString(proof.SourceRecordSHA256) || !mediaPlatformRefundDigest.MatchString(proof.SourceResponseSHA256) {
+		return "", ErrMediaPlatformRefundConflict
+	}
+	credential := sha256.Sum256([]byte(task.PrivateData.Key))
+	r := proof.Record
+	if proof.CredentialSHA256 != hex.EncodeToString(credential[:]) || r.ID <= 0 || r.UserID <= 0 || !h3ProviderRequestID.MatchString(r.RequestID) ||
+		r.RequestID != log.UpstreamRequestId || r.ModelName != "gemini-3-pro-image-preview" || r.Type != LogTypeError || r.Quota != 0 || r.StatusCode != 500 || r.ErrorCode != "get_channel_failed" ||
+		task.CreatedAt <= 0 || common.GetTimestamp()-task.CreatedAt < 24*60*60 || r.CreatedAt < task.CreatedAt || r.CreatedAt-task.CreatedAt > 120 || log.CreatedAt < task.CreatedAt || log.CreatedAt-task.CreatedAt > 120 ||
+		log.CreatedAt != r.CreatedAt || log.Quota != 0 || log.Type != LogTypeError || log.UserId != task.UserId || log.ChannelId != task.ChannelId || log.TokenId != task.PrivateData.TokenId || log.RequestId != task.PrivateData.Execution.RequestID || log.ModelName != task.Properties.OriginModelName {
+		return "", ErrMediaPlatformRefundConflict
+	}
+	return mediaPlatformRefundHash(proof)
+}
+
+func mediaPlatformRefundNondeliveryReviewSHA(task *Task, review *MediaPlatformRefundOperatorNondeliveryReview) (string, error) {
+	now := common.GetTimestamp()
+	if review == nil || !mediaPlatformRefundEligibleTask(task, nil, review) || review.SchemaVersion != 1 || review.TaskDBID != task.ID || review.TaskID != task.TaskID ||
+		review.Reason != "platform_nondelivery_advance" || !mediaPlatformRefundDigest.MatchString(review.OriginalEvidenceSHA256) || !mediaPlatformRefundDigest.MatchString(review.SupplierLookupSHA256) || !mediaPlatformRefundDigest.MatchString(review.CompensationReviewSHA256) ||
+		task.CreatedAt <= 0 || review.ReviewedAt < task.CreatedAt || review.ReviewedAt-task.CreatedAt < 24*60*60 || review.ReviewedAt > now || review.ExpiresAt <= review.ReviewedAt || review.ExpiresAt-review.ReviewedAt > 60*60 || now > review.ExpiresAt ||
+		task.FinishTime != 0 || !noCreatePayload(task.Data) || !noCreatePayload(task.PrivateData.PluginState) || task.PrivateData.H3CreateObservation != nil ||
+		task.PrivateData.Execution == nil || task.PrivateData.Execution.RequestID == "" || task.PrivateData.Execution.RequestID != task.PrivateData.FundingRequestId {
+		return "", ErrMediaPlatformRefundConflict
+	}
+	return mediaPlatformRefundHash(review)
+}
+
+// Inspect uses plain reads; Apply calls this under its existing financial
+// transaction locks. Expired capacity is never proof of provider failure.
+func mediaPlatformRefundProofAdmission(tx *gorm.DB, task *Task, supplier *MediaPlatformRefundSupplierHistoryProof, review *MediaPlatformRefundOperatorNondeliveryReview, update bool) (*MediaAdmission, error) {
+	query := tx
+	if update {
+		query = lockForUpdate(tx)
+	}
+	if supplier != nil {
+		var admission MediaAdmission
+		if err := query.Where("id = ? AND task_db_id = ? AND channel_id = ?", task.PrivateData.MediaAdmissionID, task.ID, task.ChannelId).First(&admission).Error; err != nil {
+			return nil, err
+		}
+		if admission.State != MediaUnknown || admission.BillingState != "reserved" || admission.SendingAt <= 0 || common.GetTimestamp()-admission.SendingAt < 24*60*60 || admission.CapacityReleasedAt <= 0 || admission.ProviderTerminal || admission.CreateRejection != "" {
+			return nil, ErrMediaPlatformRefundConflict
+		}
+		var pool MediaPool
+		// A locking GORM chain is a mutable statement. Start this second
+		// table read from the transaction, not the executed admission query.
+		poolQuery := tx
+		if update {
+			poolQuery = lockForUpdate(tx)
+		}
+		if err := poolQuery.Where("id = ? AND media_kind = ? AND identity_digest = ?", admission.PoolID, MediaImage, mediaIdentityDigest(task.PrivateData.Key, MediaImage)).First(&pool).Error; err != nil {
+			return nil, ErrMediaPlatformRefundConflict
+		}
+		return &admission, nil
+	}
+	if review != nil {
+		if _, err := mediaPlatformRefundNondeliveryReviewSHA(task, review); err != nil {
+			return nil, err
+		}
+		var admission H3Admission
+		if err := query.Where("id = ? AND task_db_id = ? AND channel_id = ?", task.PrivateData.H3AdmissionID, task.ID, task.ChannelId).First(&admission).Error; err != nil {
+			return nil, err
+		}
+		if admission.State != H3Unknown || admission.BillingState != "reserved" || admission.SendingAt <= 0 || admission.SendingAt > review.ReviewedAt || review.ReviewedAt-admission.SendingAt < 24*60*60 || admission.CapacityReleasedAt <= 0 {
+			return nil, ErrMediaPlatformRefundConflict
+		}
+	}
+	return nil, nil
+}
+
+func mediaPlatformRefundVerifyImageClosure(tx *gorm.DB, task *Task, input MediaPlatformRefundInput, update bool) error {
+	if input.SupplierHistoryProof == nil {
+		return nil
+	}
+	var admission MediaAdmission
+	query := tx
+	if update {
+		query = lockForUpdate(tx)
+	}
+	if err := query.Where("id = ? AND task_db_id = ? AND channel_id = ?", task.PrivateData.MediaAdmissionID, task.ID, task.ChannelId).First(&admission).Error; err != nil {
+		return err
+	}
+	if task.Status != TaskStatusFailure || admission.State != MediaReleased || admission.BillingState != "refunded" || admission.SendingAt <= 0 || admission.CapacityReleasedAt <= 0 || admission.ProviderTerminal || admission.CreateRejection != "" {
+		return ErrMediaPlatformRefundConflict
+	}
+	return nil
 }
 
 func mediaPlatformRefundOriginalFundingEvent(tx *gorm.DB, request *WalletFundingRequest) error {
@@ -176,8 +337,12 @@ func mediaPlatformRefund402ObservationSHA(task *Task, log *Log) (string, error) 
 }
 
 func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task *Task) (MediaPlatformRefundAccountingEvidence, error) {
+	return mediaPlatformRefundLogEvidenceWithProofsDB(ctx, logDB, task, nil, nil)
+}
+
+func mediaPlatformRefundLogEvidenceWithProofsDB(ctx context.Context, logDB *gorm.DB, task *Task, supplier *MediaPlatformRefundSupplierHistoryProof, review *MediaPlatformRefundOperatorNondeliveryReview) (MediaPlatformRefundAccountingEvidence, error) {
 	e := MediaPlatformRefundAccountingEvidence{TaskDBID: task.ID, TaskID: task.TaskID, FundingRequestID: task.PrivateData.FundingRequestId}
-	if logDB == nil || task.PrivateData.Execution == nil || task.PrivateData.Execution.RequestID == "" {
+	if logDB == nil || supplier != nil && review != nil || task.PrivateData.Execution == nil || task.PrivateData.Execution.RequestID == "" {
 		return e, ErrMediaPlatformRefundConflict
 	}
 	e.ExecutionRequestID = task.PrivateData.Execution.RequestID
@@ -222,7 +387,17 @@ func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task 
 		status := strings.TrimSpace(string(other.StatusCode))
 		status400 := status == "400" || status == `"400"`
 		status402 := status == "402" || status == `"402"`
-		if originalError && other.ErrorCode == "fail_to_fetch_task" && (status400 || status402) {
+		status502 := status == "502" || status == `"502"`
+		if supplier != nil && originalError && other.ErrorCode == "image_submission_unconfirmed" && status502 {
+			if e.OriginalErrorLogID != 0 {
+				return e, ErrMediaPlatformRefundConflict
+			}
+			digest, err := mediaPlatformRefundSupplierHistorySHA(task, &l, supplier)
+			if err != nil {
+				return e, err
+			}
+			e.OriginalErrorLogID, e.OriginalErrorCode, e.OriginalHTTPStatus, e.SupplierHistoryProofSHA256 = l.Id, other.ErrorCode, 502, digest
+		} else if supplier == nil && review == nil && originalError && other.ErrorCode == "fail_to_fetch_task" && (status400 || status402) {
 			if e.OriginalErrorLogID != 0 {
 				return e, ErrMediaPlatformRefundConflict
 			}
@@ -236,7 +411,18 @@ func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task 
 			}
 		}
 	}
-	if e.OriginalErrorLogID == 0 || e.ConsumeLogCount != 0 || e.RefundLogCount != 0 || e.OriginalHTTPStatus == 402 && originalErrorCount != 1 {
+	if e.ConsumeLogCount != 0 || e.RefundLogCount != 0 {
+		return e, ErrMediaPlatformRefundConflict
+	}
+	if review != nil {
+		digest, err := mediaPlatformRefundNondeliveryReviewSHA(task, review)
+		if err != nil {
+			return e, err
+		}
+		e.OriginalErrorCode, e.OperatorNondeliveryReviewSHA256 = "platform_nondelivery_advance", digest
+		return e, nil
+	}
+	if e.OriginalErrorLogID == 0 || (e.OriginalHTTPStatus == 402 || supplier != nil) && originalErrorCount != 1 {
 		return e, ErrMediaPlatformRefundConflict
 	}
 	return e, nil
@@ -246,7 +432,11 @@ func mediaPlatformRefundLogEvidenceDB(ctx context.Context, logDB *gorm.DB, task 
 // suitable for a read-only DB login. Apply rechecks every frozen fact under
 // the original user's transaction lock; this preview grants no authority.
 func InspectMediaPlatformRefund(ctx context.Context, userID int, taskDBIDs []int64, authorizationSHA256, operationID string) (*MediaPlatformRefundInspection, error) {
-	if userID <= 0 || !mediaPlatformRefundDigest.MatchString(authorizationSHA256) || !validMediaPlatformRefundOperation(operationID) || len(taskDBIDs) == 0 || len(taskDBIDs) > 32 {
+	return InspectMediaPlatformRefundWithProofs(ctx, userID, taskDBIDs, authorizationSHA256, operationID, nil, nil)
+}
+
+func InspectMediaPlatformRefundWithProofs(ctx context.Context, userID int, taskDBIDs []int64, authorizationSHA256, operationID string, supplier *MediaPlatformRefundSupplierHistoryProof, review *MediaPlatformRefundOperatorNondeliveryReview) (*MediaPlatformRefundInspection, error) {
+	if userID <= 0 || !mediaPlatformRefundDigest.MatchString(authorizationSHA256) || !validMediaPlatformRefundOperation(operationID) || len(taskDBIDs) == 0 || len(taskDBIDs) > 32 || supplier != nil && review != nil || (supplier != nil || review != nil) && len(taskDBIDs) != 1 {
 		return nil, ErrMediaPlatformRefundConflict
 	}
 	ids := append([]int64(nil), taskDBIDs...)
@@ -263,14 +453,17 @@ func InspectMediaPlatformRefund(ctx context.Context, userID int, taskDBIDs []int
 			if err := tx.Where("id = ? AND user_id = ?", id, userID).First(&task).Error; err != nil {
 				return err
 			}
-			if !IsH3Task(&task) || task.PrivateData.MediaAdmissionID != "" || task.PrivateData.H3AdmissionID != task.TaskID || task.Status != TaskStatusUnknown || task.Quota <= 0 || task.PrivateData.BillingSource != "wallet" || task.PrivateData.SubscriptionId != 0 || task.PrivateData.UpstreamTaskID != "" || task.PrivateData.ResultURL != "" || task.PrivateData.H3CreateRejection != nil || task.PrivateData.ResultDiscarded {
+			if !mediaPlatformRefundEligibleTask(&task, supplier, review) {
 				return ErrMediaPlatformRefundConflict
+			}
+			if _, err := mediaPlatformRefundProofAdmission(tx, &task, supplier, review, false); err != nil {
+				return err
 			}
 			var request WalletFundingRequest
 			if err := tx.Where("user_id = ? AND request_id = ? AND purpose = ?", userID, task.PrivateData.FundingRequestId, "relay").First(&request).Error; err != nil {
 				return err
 			}
-			if request.Quota != int64(task.Quota) || request.LegacyBaselineImported || request.PlatformRefundReceiptID != 0 || request.ChannelID != task.ChannelId {
+			if request.Quota != int64(task.Quota) || request.LegacyBaselineImported || request.PlatformRefundReceiptID != 0 || request.ChannelID != task.ChannelId || (supplier != nil || review != nil) && request.ModelName != task.Properties.OriginModelName {
 				return ErrMediaPlatformRefundConflict
 			}
 			if err := mediaPlatformRefundOriginalFundingEvent(tx, &request); err != nil {
@@ -330,7 +523,7 @@ func InspectMediaPlatformRefund(ctx context.Context, userID int, taskDBIDs []int
 			if LOG_DB == DB {
 				logDB = tx
 			}
-			evidence, err := mediaPlatformRefundLogEvidenceDB(ctx, logDB, &task)
+			evidence, err := mediaPlatformRefundLogEvidenceWithProofsDB(ctx, logDB, &task, supplier, review)
 			if err != nil {
 				return err
 			}
@@ -344,6 +537,14 @@ func InspectMediaPlatformRefund(ctx context.Context, userID int, taskDBIDs []int
 			keySHA := sha256.Sum256([]byte(token.Key))
 			zero, quota := int64(0), int64(task.Quota)
 			result.Inputs = append(result.Inputs, MediaPlatformRefundInput{TaskDBID: task.ID, TaskID: task.TaskID, UserID: userID, TokenID: token.Id, ChannelID: task.ChannelId, FundingRequestID: request.RequestID, Purpose: "relay", OperationID: operationID, AuthorizationSHA256: authorizationSHA256, ExpectedTaskIdentitySHA256: identitySHA, ExpectedTokenKeySHA256: hex.EncodeToString(keySHA[:]), ExpectedAllocationsSHA256: allocationSHA, ExpectedLogEvidenceSHA256: evidenceSHA, ExpectedQuota: task.Quota, ExpectedPaidQuota: amounts.PaidQuota, ExpectedGiftQuota: amounts.GiftQuota, ExpectedUnknownQuota: amounts.UnknownQuota, ExpectedCashCNY: amounts.KnownCashRevenueCNY.String(), ExpectedOriginalFundingEventID: request.LastEventID, Accounting: MediaPlatformRefundAccounting{&quota, &quota, &zero, &zero}})
+			if supplier != nil {
+				frozen := *supplier
+				result.Inputs[len(result.Inputs)-1].SupplierHistoryProof = &frozen
+			}
+			if review != nil {
+				frozen := *review
+				result.Inputs[len(result.Inputs)-1].OperatorNondeliveryReview = &frozen
+			}
 			result.Evidence = append(result.Evidence, evidence)
 		}
 		return nil
@@ -407,6 +608,9 @@ func VerifyMediaPlatformRefundReceipts(ctx context.Context, inputs []MediaPlatfo
 			}
 			if task.Quota != 0 {
 				return ErrMediaPlatformRefundConflict
+			}
+			if err := mediaPlatformRefundVerifyImageClosure(tx, &task, input, false); err != nil {
+				return err
 			}
 			var event WalletFundingEvent
 			if err := tx.Where("id = ? AND funding_request_id = ? AND user_id = ?", r.RefundEventID, request.ID, input.UserID).First(&event).Error; err != nil {
@@ -491,7 +695,7 @@ func MediaPlatformRefundAllocationsSHA256(allocations []MediaPlatformRefundAlloc
 // introduced. Any error rolls back the receipt, wallet, token and task marker.
 func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInput) (*MediaPlatformRefundResult, error) {
 	a := input.Accounting
-	if input.TaskDBID <= 0 || input.TaskID == "" || input.UserID <= 0 || input.TokenID <= 0 || input.ChannelID <= 0 ||
+	if input.SupplierHistoryProof != nil && input.OperatorNondeliveryReview != nil || input.TaskDBID <= 0 || input.TaskID == "" || input.UserID <= 0 || input.TokenID <= 0 || input.ChannelID <= 0 ||
 		input.Purpose != "relay" || !validMediaPlatformRefundOperation(input.OperationID) || validateWalletFundingIdentity(input.FundingRequestID, input.Purpose) != nil ||
 		input.ExpectedQuota <= 0 || input.ExpectedQuota > common.MaxWalletQuota || input.ExpectedOriginalFundingEventID <= 0 ||
 		!mediaPlatformRefundDigest.MatchString(input.AuthorizationSHA256) || !mediaPlatformRefundDigest.MatchString(input.ManifestSHA256) ||
@@ -514,6 +718,27 @@ func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInpu
 	}
 	result := &MediaPlatformRefundResult{}
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if input.SupplierHistoryProof != nil {
+			// Normal media writers take this serialization row before admission
+			// and task locks. The standalone operator does not run InitDB, so
+			// quote the existing option's reserved key through GORM rather than
+			// relying on InitDB's package-global column strings. Never create
+			// or replace a policy as a side effect of an operator refund.
+			policyKey := clause.Eq{Column: clause.Column{Name: "key"}, Value: MediaConcurrencyOption}
+			locked := tx.Model(&Option{}).Where(policyKey).UpdateColumn("value", gorm.Expr("?", clause.Column{Name: "value"}))
+			if locked.Error != nil {
+				return locked.Error
+			}
+			if locked.RowsAffected > 1 {
+				return ErrMediaPlatformRefundConflict
+			}
+			// MySQL may report zero changed rows for the no-op update. A
+			// separate current read distinguishes that from a missing policy.
+			var policy Option
+			if err := lockForUpdate(tx).Where(policyKey).First(&policy).Error; err != nil {
+				return err
+			}
+		}
 		user, err := walletFundingUserForUpdate(tx, input.UserID)
 		if err != nil {
 			return err
@@ -556,6 +781,9 @@ func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInpu
 			if cashErr != nil || !cash.Equal(expectedCash.Neg()) || request.LastEventID != original.RefundEventID || event.DeltaQuota != -original.OriginalQuota || event.TargetQuota != 0 || event.PaidQuota != -original.OriginalPaidQuota || event.GiftQuota != -original.OriginalGiftQuota || event.UnknownQuota != 0 || event.CashUnknownQuota != 0 {
 				return ErrMediaPlatformRefundConflict
 			}
+			if err := mediaPlatformRefundVerifyImageClosure(tx, &task, input, true); err != nil {
+				return err
+			}
 			result.Receipt = original
 			return nil
 		}
@@ -563,7 +791,7 @@ func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInpu
 		if LOG_DB == DB {
 			logDB = tx
 		}
-		evidence, err := mediaPlatformRefundLogEvidenceDB(ctx, logDB, &task)
+		evidence, err := mediaPlatformRefundLogEvidenceWithProofsDB(ctx, logDB, &task, input.SupplierHistoryProof, input.OperatorNondeliveryReview)
 		if err != nil {
 			return err
 		}
@@ -575,13 +803,17 @@ func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInpu
 			return ErrMediaPlatformRefundConflict
 		}
 		identity, err := MediaPlatformRefundTaskIdentitySHA256(&task)
-		if err != nil || identity != input.ExpectedTaskIdentitySHA256 || !IsH3Task(&task) || task.Status != TaskStatusUnknown || task.Quota != input.ExpectedQuota || task.ChannelId != input.ChannelID ||
+		if err != nil || identity != input.ExpectedTaskIdentitySHA256 || !mediaPlatformRefundEligibleTask(&task, input.SupplierHistoryProof, input.OperatorNondeliveryReview) || task.Quota != input.ExpectedQuota || task.ChannelId != input.ChannelID ||
 			task.PrivateData.TokenId != input.TokenID || task.PrivateData.BillingSource != "wallet" || task.PrivateData.SubscriptionId != 0 || task.PrivateData.FundingRequestId != input.FundingRequestID ||
 			task.PrivateData.UpstreamTaskID != "" || task.PrivateData.ResultURL != "" || task.PrivateData.H3CreateRejection != nil || request.Quota != int64(input.ExpectedQuota) || request.LastEventID != input.ExpectedOriginalFundingEventID || request.LegacyBaselineImported || request.PlatformRefundReceiptID != 0 {
 			return ErrMediaPlatformRefundConflict
 		}
-		if request.ChannelID != input.ChannelID || task.PrivateData.MediaAdmissionID != "" || task.PrivateData.H3AdmissionID == "" || task.PrivateData.H3AdmissionID != task.TaskID || task.PrivateData.ResultDiscarded {
+		if request.ChannelID != input.ChannelID || (input.SupplierHistoryProof != nil || input.OperatorNondeliveryReview != nil) && request.ModelName != task.Properties.OriginModelName {
 			return ErrMediaPlatformRefundConflict
+		}
+		mediaAdmission, err := mediaPlatformRefundProofAdmission(tx, &task, input.SupplierHistoryProof, input.OperatorNondeliveryReview, true)
+		if err != nil {
+			return err
 		}
 		if err := mediaPlatformRefundOriginalFundingEvent(tx, &request); err != nil {
 			return err
@@ -649,8 +881,32 @@ func ApplyMediaPlatformRefund(ctx context.Context, input MediaPlatformRefundInpu
 		if err = tx.Model(&request).Update("platform_refund_receipt_id", receipt.ID).Error; err != nil {
 			return err
 		}
-		if err = tx.Model(&Task{}).Where("id = ? AND user_id = ? AND quota = ?", task.ID, user.Id, input.ExpectedQuota).Update("quota", 0).Error; err != nil {
-			return err
+		if mediaAdmission != nil {
+			updated := tx.Model(&Task{}).Where("id = ? AND user_id = ? AND status = ? AND quota = ?", task.ID, user.Id, TaskStatusUnknown, input.ExpectedQuota).
+				Updates(map[string]any{"quota": 0, "status": TaskStatusFailure, "progress": "100%", "finish_time": common.GetTimestamp()})
+			if updated.Error != nil {
+				return updated.Error
+			}
+			if updated.RowsAffected != 1 {
+				return ErrMediaPlatformRefundConflict
+			}
+			if err = tx.Model(&MediaAdmission{}).Where("id = ?", mediaAdmission.ID).Update("billing_state", "refunded").Error; err != nil {
+				return err
+			}
+			// Retain the original sending fence and ProviderTerminal=false:
+			// this is historical failed-create evidence, not a vendor task.
+			if err = releaseMediaAdmission(tx, mediaAdmission); err != nil {
+				return err
+			}
+		} else {
+			if err = tx.Model(&Task{}).Where("id = ? AND user_id = ? AND quota = ?", task.ID, user.Id, input.ExpectedQuota).Update("quota", 0).Error; err != nil {
+				return err
+			}
+			if input.OperatorNondeliveryReview != nil {
+				if err = tx.Model(&H3Admission{}).Where("id = ? AND task_db_id = ?", task.PrivateData.H3AdmissionID, task.ID).Update("billing_state", "refunded").Error; err != nil {
+					return err
+				}
+			}
 		}
 		result.Applied, result.Receipt = true, receipt
 		return nil

@@ -42,6 +42,7 @@ func TestMutatingModeRequiresFrozenExplicitSelection(t *testing.T) {
 		{"apply must not invalidate cache", append(baseArguments("apply"), "--apply-exact-platform-manifest", "--invalidate-exact-platform-cache")},
 		{"cache flag on status", append(baseArguments("status"), "--invalidate-exact-platform-cache")},
 		{"status cannot consume manifest", append(baseArguments("status"), "--manifest", "/synthetic/frozen.json")},
+		{"status cannot broaden funding sources", append(baseArguments("status"), "--original-funding-sources")},
 		{"inspection needs authorization", append(baseArguments("inspect"), "--manifest", "/synthetic/frozen.json")},
 		{"unsorted selection", append(baseArguments("status"), "--task-ids", "12,11")},
 		{"duplicate selection", append(baseArguments("status"), "--task-ids", "11,11")},
@@ -201,6 +202,7 @@ func TestFrozenManifestPreservesAuthorizationAndAccounting(t *testing.T) {
 		t.Fatal("file hash became self-referential")
 	}
 	require.NotContains(t, string(data), "original_create_observation_sha256", "existing 400 manifest bytes must omit the additive 402 evidence field")
+	require.NotContains(t, string(data), "original_funding_sources", "existing paid-only manifest bytes must remain unchanged")
 	for _, test := range []struct {
 		name   string
 		change func(*refundManifest)
@@ -240,6 +242,346 @@ func TestFrozenManifestPreservesAuthorizationAndAccounting(t *testing.T) {
 			t.Fatal("noncanonical or unsupported frozen bytes were accepted")
 		}
 	}
+}
+
+func TestOriginalFundingSourcesRequireExplicitFrozenSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		paid, gift int64
+		cash       string
+	}{
+		{"original gift", 0, 100, "0"},
+		{"original mixed", 60, 40, "0.75"},
+		{"original paid", 100, 0, "1.25"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, o := syntheticManifest()
+			m.OriginalFundingSources, o.originalFundingSources = true, true
+			input := &m.Inspection.Inputs[0]
+			input.ExpectedPaidQuota, input.ExpectedGiftQuota, input.ExpectedCashCNY = tc.paid, tc.gift, tc.cash
+			data, o := exactBytes(t, m, o)
+			decoded, err := decodeManifest(data, o)
+			require.NoError(t, err)
+			require.True(t, decoded.OriginalFundingSources)
+			require.Equal(t, tc.paid, decoded.Inspection.Inputs[0].ExpectedPaidQuota)
+			require.Equal(t, tc.gift, decoded.Inspection.Inputs[0].ExpectedGiftQuota)
+			require.Equal(t, tc.cash, decoded.Inspection.Inputs[0].ExpectedCashCNY)
+
+			withoutFlag := o
+			withoutFlag.originalFundingSources = false
+			_, err = decodeManifest(data, withoutFlag)
+			require.Error(t, err, "apply/cache must explicitly retain the same funding-source permission")
+
+			m.OriginalFundingSources = false
+			data, o = exactBytes(t, m, o)
+			_, err = decodeManifest(data, o)
+			require.Error(t, err, "a new flag cannot broaden an already frozen legacy manifest")
+		})
+	}
+	args := append(baseArguments("inspect"), "--manifest", "/synthetic/new.json", "--authorization-sha256", strings.Repeat("a", 64), "--original-funding-sources")
+	o, err := parseOptions(args)
+	require.NoError(t, err)
+	require.True(t, o.originalFundingSources)
+}
+
+func TestOriginalFundingSourcesRejectUnknownOrConvertedAmounts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*model.MediaPlatformRefundInput)
+	}{
+		{"source sum missing", func(i *model.MediaPlatformRefundInput) { i.ExpectedPaidQuota, i.ExpectedGiftQuota = 0, 99 }},
+		{"source sum exceeds original", func(i *model.MediaPlatformRefundInput) { i.ExpectedPaidQuota, i.ExpectedGiftQuota = 1, 100 }},
+		{"negative gift", func(i *model.MediaPlatformRefundInput) { i.ExpectedPaidQuota, i.ExpectedGiftQuota = 101, -1 }},
+		{"unknown source", func(i *model.MediaPlatformRefundInput) { i.ExpectedUnknownQuota = 1 }},
+		{"unknown cash", func(i *model.MediaPlatformRefundInput) { i.ExpectedCashCNY = "" }},
+		{"negative cash", func(i *model.MediaPlatformRefundInput) { i.ExpectedCashCNY = "-1" }},
+		{"noncanonical zero cash", func(i *model.MediaPlatformRefundInput) { i.ExpectedCashCNY = "0.00" }},
+		{"gift cannot become paid cash", func(i *model.MediaPlatformRefundInput) {
+			i.ExpectedPaidQuota, i.ExpectedGiftQuota, i.ExpectedCashCNY = 0, 100, "1"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, o := syntheticManifest()
+			m.OriginalFundingSources, o.originalFundingSources = true, true
+			tc.change(&m.Inspection.Inputs[0])
+			data, o := exactBytes(t, m, o)
+			_, err := decodeManifest(data, o)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestOriginalSourceCacheRetainsGiftAndMixedAmounts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		paid, gift int64
+		cash       string
+	}{
+		{"gift", 0, 100, "0"},
+		{"mixed", 60, 40, "0.75"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := syntheticManifest()
+			input := m.Inspection.Inputs[0]
+			input.ExpectedPaidQuota, input.ExpectedGiftQuota, input.ExpectedCashCNY = tc.paid, tc.gift, tc.cash
+			input.ManifestSHA256 = strings.Repeat("f", 64)
+			receipt := syntheticReceipt(input)
+			require.NoError(t, qualifyCacheReceipts([]model.MediaPlatformRefundInput{input}, []model.MediaPlatformRefund{receipt}))
+			receipt.OriginalPaidQuota, receipt.OriginalGiftQuota = 100, 0
+			require.Error(t, qualifyCacheReceipts([]model.MediaPlatformRefundInput{input}, []model.MediaPlatformRefund{receipt}), "cache verification must not reinterpret the original source")
+		})
+	}
+}
+
+func reviewedSupplierManifest() (*refundManifest, options) {
+	m, o := syntheticManifest()
+	m.OriginalFundingSources, o.originalFundingSources = true, true
+	input := &m.Inspection.Inputs[0]
+	input.ExpectedPaidQuota, input.ExpectedGiftQuota, input.ExpectedCashCNY = 0, 100, "0"
+	input.SupplierHistoryProof = &model.MediaPlatformRefundSupplierHistoryProof{
+		SchemaVersion: 1, TaskDBID: input.TaskDBID, TaskID: input.TaskID,
+		Method: "GET", URL: "https://codebloom.club/api/log/token", HTTPStatus: 200, Success: true,
+		CredentialSHA256: strings.Repeat("1", 64), FrozenPluginSourceSHA256: strings.Repeat("2", 64),
+		SourceArtifactSHA256: strings.Repeat("3", 64), SourceRecordSHA256: strings.Repeat("4", 64), SourceResponseSHA256: strings.Repeat("5", 64),
+		Record: model.MediaPlatformRefundSupplierHistoryRecord{ID: 101, UserID: 103, RequestID: "synthetic-original-provider-request", CreatedAt: 1700000001, ModelName: "synthetic-image-model", Type: 5, Quota: 0, StatusCode: 500, ErrorCode: "get_channel_failed"},
+	}
+	evidence := &m.Inspection.Evidence[0]
+	evidence.OriginalErrorCode, evidence.OriginalHTTPStatus = "image_submission_unconfirmed", 502
+	return m, o
+}
+
+func reviewedNondeliveryManifest() (*refundManifest, options) {
+	m, o := syntheticManifest()
+	m.OriginalFundingSources, o.originalFundingSources = true, true
+	input := &m.Inspection.Inputs[0]
+	input.OperatorNondeliveryReview = &model.MediaPlatformRefundOperatorNondeliveryReview{
+		SchemaVersion: 1, TaskDBID: input.TaskDBID, TaskID: input.TaskID,
+		OriginalEvidenceSHA256: strings.Repeat("1", 64), SupplierLookupSHA256: strings.Repeat("2", 64), CompensationReviewSHA256: strings.Repeat("3", 64),
+		ReviewedAt: 1700000000, ExpiresAt: 1700000900, Reason: "platform_nondelivery_advance",
+	}
+	evidence := &m.Inspection.Evidence[0]
+	evidence.OriginalErrorLogID, evidence.OriginalErrorCode, evidence.OriginalHTTPStatus = 0, "platform_nondelivery_advance", 0
+	return m, o
+}
+
+func freezeReviewedManifest(t *testing.T, m *refundManifest, o options, bindProof bool) ([]byte, options) {
+	t.Helper()
+	input := &m.Inspection.Inputs[0]
+	evidence := &m.Inspection.Evidence[0]
+	if bindProof {
+		if input.SupplierHistoryProof != nil {
+			encoded, err := common.Marshal(input.SupplierHistoryProof)
+			require.NoError(t, err)
+			evidence.SupplierHistoryProofSHA256 = textSHA256(string(encoded))
+		}
+		if input.OperatorNondeliveryReview != nil {
+			encoded, err := common.Marshal(input.OperatorNondeliveryReview)
+			require.NoError(t, err)
+			evidence.OperatorNondeliveryReviewSHA256 = textSHA256(string(encoded))
+		}
+	}
+	encoded, err := common.Marshal(evidence)
+	require.NoError(t, err)
+	input.ExpectedLogEvidenceSHA256 = textSHA256(string(encoded))
+	return exactBytes(t, m, o)
+}
+
+func TestReviewedEvidenceFlagsAreInspectOnlyExplicitAndExclusive(t *testing.T) {
+	proofFlags := []string{"--supplier-history-proof", "/synthetic/proof.json", "--supplier-history-proof-sha256", strings.Repeat("b", 64)}
+	reviewFlags := []string{"--operator-nondelivery-review", "/synthetic/review.json", "--operator-nondelivery-review-sha256", strings.Repeat("c", 64)}
+	inspectBase := append(baseArguments("inspect"), "--manifest", "/synthetic/new.json", "--authorization-sha256", strings.Repeat("a", 64), "--original-funding-sources")
+	for _, selected := range [][]string{proofFlags, reviewFlags} {
+		_, err := parseOptions(append(slices.Clone(inspectBase), selected...))
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"proof requires source flag", append(append(baseArguments("inspect"), "--manifest", "/synthetic/new.json", "--authorization-sha256", strings.Repeat("a", 64)), proofFlags...)},
+		{"proof path without hash", append(slices.Clone(inspectBase), "--supplier-history-proof", "/synthetic/proof.json")},
+		{"proof hash without path", append(slices.Clone(inspectBase), "--supplier-history-proof-sha256", strings.Repeat("b", 64))},
+		{"relative proof path", append(slices.Clone(inspectBase), "--supplier-history-proof", "relative.json", "--supplier-history-proof-sha256", strings.Repeat("b", 64))},
+		{"noncanonical proof hash", append(slices.Clone(inspectBase), "--supplier-history-proof", "/synthetic/proof.json", "--supplier-history-proof-sha256", strings.Repeat("B", 64))},
+		{"review path without hash", append(slices.Clone(inspectBase), "--operator-nondelivery-review", "/synthetic/review.json")},
+		{"review hash without path", append(slices.Clone(inspectBase), "--operator-nondelivery-review-sha256", strings.Repeat("c", 64))},
+		{"relative review path", append(slices.Clone(inspectBase), "--operator-nondelivery-review", "relative.json", "--operator-nondelivery-review-sha256", strings.Repeat("c", 64))},
+		{"both source assessments", append(append(slices.Clone(inspectBase), proofFlags...), reviewFlags...)},
+		{"multiple tasks", append(append(slices.Clone(inspectBase), proofFlags...), "--task-ids", "11,12")},
+		{"apply cannot reread proof", append(append(baseArguments("apply"), "--manifest", "/synthetic/frozen.json", "--authorization-sha256", strings.Repeat("a", 64), "--manifest-sha256", strings.Repeat("d", 64), "--apply-exact-platform-manifest", "--original-funding-sources"), proofFlags...)},
+		{"cache cannot reread review", append(append(baseArguments("invalidate-cache"), "--manifest", "/synthetic/frozen.json", "--authorization-sha256", strings.Repeat("a", 64), "--manifest-sha256", strings.Repeat("d", 64), "--invalidate-exact-platform-cache", "--original-funding-sources"), reviewFlags...)},
+		{"status cannot reread proof", append(baseArguments("status"), proofFlags...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			require.Error(t, run(tc.args, &out))
+			require.Empty(t, out.String())
+		})
+	}
+}
+
+func TestFrozenSupplierHistoryProofPreservesLocalAndSupplierErrorBoundaries(t *testing.T) {
+	m, o := reviewedSupplierManifest()
+	data, o := freezeReviewedManifest(t, m, o, true)
+	decoded, err := decodeManifest(data, o)
+	require.NoError(t, err)
+	require.Equal(t, 502, decoded.Inspection.Evidence[0].OriginalHTTPStatus)
+	require.Equal(t, 500, decoded.Inspection.Inputs[0].SupplierHistoryProof.Record.StatusCode)
+	require.EqualValues(t, 0, decoded.Inspection.Inputs[0].ExpectedPaidQuota)
+	require.EqualValues(t, 100, decoded.Inspection.Inputs[0].ExpectedGiftQuota)
+	for _, tc := range []struct {
+		name   string
+		change func(*refundManifest)
+	}{
+		{"wrong task", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.TaskDBID++ }},
+		{"not a readonly lookup", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Method = "POST" }},
+		{"wrong destination", func(m *refundManifest) {
+			m.Inspection.Inputs[0].SupplierHistoryProof.URL = "https://codebloom.club/api/user"
+		}},
+		{"unconfirmed lookup", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.HTTPStatus = 503 }},
+		{"unsuccessful lookup", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Success = false }},
+		{"no credential identity", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.CredentialSHA256 = "" }},
+		{"no frozen source", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.FrozenPluginSourceSHA256 = "" }},
+		{"no source artifact", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.SourceArtifactSHA256 = "" }},
+		{"no source record", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.SourceRecordSHA256 = "" }},
+		{"no response digest", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.SourceResponseSHA256 = "" }},
+		{"no original supplier request", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Record.RequestID = "" }},
+		{"missing supplier owner", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Record.UserID = 0 }},
+		{"supplier charge cannot be called free", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Record.Quota = 1 }},
+		{"consume record cannot be called refusal", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Record.Type = 2 }},
+		{"generic provider status", func(m *refundManifest) { m.Inspection.Inputs[0].SupplierHistoryProof.Record.StatusCode = 503 }},
+		{"generic provider error", func(m *refundManifest) {
+			m.Inspection.Inputs[0].SupplierHistoryProof.Record.ErrorCode = "upstream_unknown"
+		}},
+		{"supplier status cannot replace local error", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalHTTPStatus = 500 }},
+		{"wrong original error", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalErrorCode = "fail_to_fetch_task" }},
+		{"no original local log", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalErrorLogID = 0 }},
+		{"cannot manufacture create observation", func(m *refundManifest) {
+			m.Inspection.Evidence[0].OriginalCreateObservationSHA256 = strings.Repeat("a", 64)
+		}},
+		{"cannot combine financial paths", func(m *refundManifest) {
+			m.Inspection.Evidence[0].OperatorNondeliveryReviewSHA256 = strings.Repeat("b", 64)
+		}},
+		{"consume cannot be ignored", func(m *refundManifest) { m.Inspection.Evidence[0].ConsumeLogCount = 1 }},
+		{"refund cannot be ignored", func(m *refundManifest) { m.Inspection.Evidence[0].RefundLogCount = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, o := reviewedSupplierManifest()
+			tc.change(m)
+			data, o := freezeReviewedManifest(t, m, o, true)
+			_, err := decodeManifest(data, o)
+			require.Error(t, err)
+		})
+	}
+	m, o = reviewedSupplierManifest()
+	data, o = freezeReviewedManifest(t, m, o, true)
+	m.Inspection.Evidence[0].SupplierHistoryProofSHA256 = strings.Repeat("a", 64)
+	data, o = freezeReviewedManifest(t, m, o, false)
+	_, err = decodeManifest(data, o)
+	require.Error(t, err, "rehashed manifest cannot replace its supplier proof digest")
+}
+
+func TestFrozenNondeliveryReviewDoesNotInventProviderRejection(t *testing.T) {
+	m, o := reviewedNondeliveryManifest()
+	data, o := freezeReviewedManifest(t, m, o, true)
+	decoded, err := decodeManifest(data, o)
+	require.NoError(t, err)
+	require.Zero(t, decoded.Inspection.Evidence[0].OriginalErrorLogID)
+	require.Zero(t, decoded.Inspection.Evidence[0].OriginalHTTPStatus)
+	require.Equal(t, "platform_nondelivery_advance", decoded.Inspection.Evidence[0].OriginalErrorCode)
+	for _, tc := range []struct {
+		name   string
+		change func(*refundManifest)
+	}{
+		{"wrong task", func(m *refundManifest) { m.Inspection.Inputs[0].OperatorNondeliveryReview.TaskID = "other" }},
+		{"missing original review", func(m *refundManifest) { m.Inspection.Inputs[0].OperatorNondeliveryReview.OriginalEvidenceSHA256 = "" }},
+		{"missing supplier lookup", func(m *refundManifest) { m.Inspection.Inputs[0].OperatorNondeliveryReview.SupplierLookupSHA256 = "" }},
+		{"missing compensation review", func(m *refundManifest) {
+			m.Inspection.Inputs[0].OperatorNondeliveryReview.CompensationReviewSHA256 = ""
+		}},
+		{"not a platform advance", func(m *refundManifest) { m.Inspection.Inputs[0].OperatorNondeliveryReview.Reason = "supplier_failed" }},
+		{"missing review time", func(m *refundManifest) { m.Inspection.Inputs[0].OperatorNondeliveryReview.ReviewedAt = 0 }},
+		{"invalid review window", func(m *refundManifest) {
+			m.Inspection.Inputs[0].OperatorNondeliveryReview.ExpiresAt = m.Inspection.Inputs[0].OperatorNondeliveryReview.ReviewedAt
+		}},
+		{"no invented local error row", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalErrorLogID = 1 }},
+		{"no invented provider status", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalHTTPStatus = 400 }},
+		{"no invented provider error", func(m *refundManifest) { m.Inspection.Evidence[0].OriginalErrorCode = "fail_to_fetch_task" }},
+		{"no invented original body", func(m *refundManifest) {
+			m.Inspection.Evidence[0].OriginalCreateObservationSHA256 = strings.Repeat("a", 64)
+		}},
+		{"no combined proof path", func(m *refundManifest) { m.Inspection.Evidence[0].SupplierHistoryProofSHA256 = strings.Repeat("b", 64) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, o := reviewedNondeliveryManifest()
+			tc.change(m)
+			data, o := freezeReviewedManifest(t, m, o, true)
+			_, err := decodeManifest(data, o)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestInspectEmbedsExactReviewedProofBytesWithoutApplyBackfill(t *testing.T) {
+	for _, kind := range []string{"supplier", "nondelivery"} {
+		t.Run(kind, func(t *testing.T) {
+			m, o := reviewedSupplierManifest()
+			if kind == "nondelivery" {
+				m, o = reviewedNondeliveryManifest()
+			}
+			o.mode = "inspect"
+			proofBytes, err := common.Marshal(m.Inspection.Inputs[0].SupplierHistoryProof)
+			if kind == "nondelivery" {
+				proofBytes, err = common.Marshal(m.Inspection.Inputs[0].OperatorNondeliveryReview)
+				o.operatorReviewPath, o.operatorReviewSHA = "/synthetic/review.json", textSHA256(string(proofBytes))
+			} else {
+				o.supplierHistoryProofPath, o.supplierHistoryProofSHA = "/synthetic/proof.json", textSHA256(string(proofBytes))
+			}
+			require.NoError(t, err)
+			_, o = freezeReviewedManifest(t, m, o, true)
+			require.NoError(t, validateManifest(m, o))
+			if kind == "nondelivery" {
+				o.operatorReviewSHA = strings.Repeat("a", 64)
+			} else {
+				o.supplierHistoryProofSHA = strings.Repeat("a", 64)
+			}
+			require.Error(t, validateManifest(m, o))
+		})
+	}
+}
+
+func TestFrozenInspectionEvidenceFileRetainsExactPrivateCanonicalBytes(t *testing.T) {
+	m, _ := reviewedSupplierManifest()
+	proof := m.Inspection.Inputs[0].SupplierHistoryProof
+	data, err := common.Marshal(proof)
+	require.NoError(t, err)
+	root := t.TempDir()
+	path := filepath.Join(root, "supplier-proof.json")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	decoded, err := readFrozenInspectionEvidence[model.MediaPlatformRefundSupplierHistoryProof](path, textSHA256(string(data)))
+	require.NoError(t, err)
+	require.Equal(t, proof, decoded)
+	_, err = readFrozenInspectionEvidence[model.MediaPlatformRefundSupplierHistoryProof](path, strings.Repeat("a", 64))
+	require.Error(t, err)
+	for _, changed := range [][]byte{
+		append(bytes.Clone(data), '\n'),
+		bytes.Replace(data, []byte(`"schema_version":1`), []byte(`"schema_version":1,"schema_version":1`), 1),
+		bytes.Replace(data, []byte(`"schema_version":1`), []byte(`"schema_version":1,"unknown":true`), 1),
+		append(bytes.Clone(data), []byte(`{}`)...),
+	} {
+		require.NoError(t, os.WriteFile(path, changed, 0600))
+		_, err := readFrozenInspectionEvidence[model.MediaPlatformRefundSupplierHistoryProof](path, textSHA256(string(changed)))
+		require.Error(t, err)
+	}
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	require.NoError(t, os.Chmod(path, 0644))
+	_, err = readFrozenInspectionEvidence[model.MediaPlatformRefundSupplierHistoryProof](path, textSHA256(string(data)))
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(path, 0600))
+	link := filepath.Join(root, "proof-link.json")
+	require.NoError(t, os.Symlink(path, link))
+	_, err = readFrozenInspectionEvidence[model.MediaPlatformRefundSupplierHistoryProof](link, textSHA256(string(data)))
+	require.Error(t, err)
 }
 
 func TestFrozen402ManifestRequiresOriginalObservationDigest(t *testing.T) {
@@ -326,12 +668,17 @@ func TestPrivateManifestIsWriteOnceAndRejectsSymlinks(t *testing.T) {
 func TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T) {
 	for _, originalHTTPStatus := range []int{400, 402} {
 		t.Run(strconv.Itoa(originalHTTPStatus), func(t *testing.T) {
-			testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t, originalHTTPStatus)
+			testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t, originalHTTPStatus, model.WalletFundingPaid)
+		})
+	}
+	for _, source := range []string{model.WalletFundingGift, "mixed"} {
+		t.Run(source, func(t *testing.T) {
+			testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t, 400, source)
 		})
 	}
 }
 
-func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, originalHTTPStatus int) {
+func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, originalHTTPStatus int, fundingSource string) {
 	scratch := os.Getenv("MEDIA_PLATFORM_REFUND_TEST_SCRATCH")
 	if scratch == "" {
 		t.Skip("requires an explicitly registered MEDIA_PLATFORM_REFUND_TEST_SCRATCH")
@@ -346,10 +693,10 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 	require.NoError(t, err)
 	require.False(t, relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)))
 	origin, err := json.Marshal(map[string]any{
-		"origin":               "TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle: fresh public-model synthetic schema and paid lot only",
+		"origin":               "TestCLIPlatformRefundSyntheticFinancialAndCacheLifecycle: fresh public-model synthetic schema and exact paid/gift/mixed lots only",
 		"status":               "active; all generated descendants removed by t.TempDir cleanup",
 		"ephemeral_disposable": true, "path": root,
-		"generated_leaves": []string{"synthetic-cli.db", "synthetic-cli.db-journal", "synthetic-cli.db-wal", "synthetic-cli.db-shm", "frozen-manifest.json", "task.json"},
+		"generated_leaves": []string{"synthetic-cli.db", "synthetic-cli.db-journal", "synthetic-cli.db-wal", "synthetic-cli.db-shm", "frozen-manifest.json", "unselected-source.json", "task.json"},
 		"production_data":  false, "production_connections": false,
 	})
 	require.NoError(t, err)
@@ -380,24 +727,45 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 
 	user := model.User{Username: "synthetic-cli-owner", Password: "synthetic-password-hash", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 7, Group: "default", UsedQuota: 50}
 	require.NoError(t, db.Create(&user).Error)
+	const originalQuota = 300
 	cash := decimal.RequireFromString("80.5")
+	expectedReservationCash := "24.15"
+	expectedPaidQuota, expectedGiftQuota := int64(originalQuota), int64(0)
+	primarySource, primarySourceKey, primaryOriginalQuota := model.WalletFundingPaid, "synthetic-cli-paid-lot", int64(1000)
+	if fundingSource == model.WalletFundingGift {
+		cash, expectedReservationCash = decimal.Zero, "0"
+		expectedPaidQuota, expectedGiftQuota = 0, originalQuota
+		primarySource, primarySourceKey = model.WalletFundingGift, "synthetic-cli-gift-lot"
+	} else if fundingSource == "mixed" {
+		expectedReservationCash = "10.0625"
+		expectedPaidQuota, expectedGiftQuota, primaryOriginalQuota = 100, 200, 800
+	} else {
+		require.Equal(t, model.WalletFundingPaid, fundingSource)
+	}
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		return model.CreditWalletFundingWithTx(tx, user.Id, 1000, model.WalletFundingPaid, "synthetic-cli-paid-lot", &cash)
+		if fundingSource == "mixed" {
+			zero := decimal.Zero
+			if err := model.CreditWalletFundingWithTx(tx, user.Id, 200, model.WalletFundingGift, "synthetic-cli-earlier-gift-lot", &zero); err != nil {
+				return err
+			}
+		}
+		return model.CreditWalletFundingWithTx(tx, user.Id, int(primaryOriginalQuota), primarySource, primarySourceKey, &cash)
 	}))
 	var lotsBefore []model.WalletFundingLot
 	require.NoError(t, db.Where("user_id = ?", user.Id).Order("id ASC").Find(&lotsBefore).Error)
-	var paidLotBefore model.WalletFundingLot
-	require.NoError(t, db.Where("user_id = ? AND source = ? AND source_key = ?", user.Id, model.WalletFundingPaid, "synthetic-cli-paid-lot").First(&paidLotBefore).Error)
+	var primaryLotBefore model.WalletFundingLot
+	require.NoError(t, db.Where("user_id = ? AND source = ? AND source_key = ?", user.Id, primarySource, primarySourceKey).First(&primaryLotBefore).Error)
 	token := model.Token{UserId: user.Id, Key: "synthetic-cli-owned-token", Name: "synthetic-cli", Status: common.TokenStatusEnabled, RemainQuota: 5000, ExpiredTime: -1}
 	require.NoError(t, db.Create(&token).Error)
 	channel := model.Channel{Name: "synthetic-cli-H3", UsedQuota: 70}
 	require.NoError(t, db.Create(&channel).Error)
 	requestID := "synthetic-cli-original-request"
-	const originalQuota = 300
 	require.NoError(t, model.PrepareWalletFundingRequest(user.Id, requestID, "relay", "MiniMax-H3", channel.Id))
 	funding, err := model.ApplyWalletFundingTarget(user.Id, requestID, "relay", originalQuota, true)
 	require.NoError(t, err)
-	require.Equal(t, "24.15", funding.Total.CashRevenueCNY.String())
+	require.Equal(t, expectedReservationCash, funding.Total.CashRevenueCNY.String())
+	require.Equal(t, expectedPaidQuota, funding.Total.PaidQuota)
+	require.Equal(t, expectedGiftQuota, funding.Total.GiftQuota)
 	require.NoError(t, model.DecreaseTokenQuota(token.Id, token.Key, originalQuota))
 	task := model.Task{TaskID: "task_synthetic_cli_platform_unknown", UserId: user.Id, Platform: "35", ChannelId: channel.Id,
 		Status: model.TaskStatusUnknown, Quota: originalQuota,
@@ -441,7 +809,11 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 	t.Setenv("SESSION_SECRET", "")
 	t.Setenv("MEDIA_PLATFORM_REFUND_EXPECTED_CRYPTO_SHA256", "")
 	base := func(mode string) []string {
-		return []string{"--mode", mode, "--dialect", "sqlite", "--log-dialect", "same", "--user-id", strconv.Itoa(user.Id), "--task-ids", strconv.FormatInt(task.ID, 10), "--operation-id", fixtureOperationID, "--timeout", "20s"}
+		args := []string{"--mode", mode, "--dialect", "sqlite", "--log-dialect", "same", "--user-id", strconv.Itoa(user.Id), "--task-ids", strconv.FormatInt(task.ID, 10), "--operation-id", fixtureOperationID, "--timeout", "20s"}
+		if fundingSource != model.WalletFundingPaid && mode != "status" {
+			args = append(args, "--original-funding-sources")
+		}
+		return args
 	}
 	invoke := func(args []string) (string, error) {
 		t.Helper()
@@ -455,6 +827,16 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 	}
 	manifestPath := filepath.Join(root, "frozen-manifest.json")
 	authorizationSHA := textSHA256("synthetic-explicit-platform-nondelivery-authorization")
+	if fundingSource != model.WalletFundingPaid {
+		unselected := slices.Clone(base("inspect"))
+		unselected = slices.DeleteFunc(unselected, func(s string) bool { return s == "--original-funding-sources" })
+		deniedPath := filepath.Join(root, "unselected-source.json")
+		deniedOutput, err := invoke(append(unselected, "--authorization-sha256", authorizationSHA, "--manifest", deniedPath))
+		require.Error(t, err)
+		require.Empty(t, deniedOutput)
+		_, err = os.Lstat(deniedPath)
+		require.ErrorIs(t, err, os.ErrNotExist, "source permission failure must not create a frozen executable manifest")
+	}
 	inspectionOutput, err := invoke(append(base("inspect"), "--authorization-sha256", authorizationSHA, "--manifest", manifestPath))
 	require.NoError(t, err)
 	var inspected struct {
@@ -494,7 +876,9 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 	require.Len(t, applied.Results, 1)
 	require.True(t, applied.Results[0].Applied)
 	receipt := applied.Results[0].Receipt
-	require.Equal(t, "24.15", receipt.OriginalCashCNY)
+	require.Equal(t, expectedReservationCash, receipt.OriginalCashCNY)
+	require.Equal(t, expectedPaidQuota, receipt.OriginalPaidQuota)
+	require.Equal(t, expectedGiftQuota, receipt.OriginalGiftQuota)
 	statusOutput, err := invoke(base("status"))
 	require.NoError(t, err)
 	var status struct {
@@ -570,11 +954,11 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 	require.NoError(t, db.First(&channelAfter, channel.Id).Error)
 	require.Equal(t, channel.UsedQuota, channelAfter.UsedQuota)
 	var lot model.WalletFundingLot
-	require.NoError(t, db.Where("id = ? AND user_id = ? AND source = ? AND source_key = ?", paidLotBefore.ID, user.Id, model.WalletFundingPaid, "synthetic-cli-paid-lot").First(&lot).Error)
-	require.Equal(t, model.WalletFundingPaid, lot.Source)
+	require.NoError(t, db.Where("id = ? AND user_id = ? AND source = ? AND source_key = ?", primaryLotBefore.ID, user.Id, primarySource, primarySourceKey).First(&lot).Error)
+	require.Equal(t, primarySource, lot.Source)
 	require.True(t, lot.CashKnown)
-	require.EqualValues(t, 1000, lot.RemainingQuota)
-	require.Equal(t, "80.5", lot.RemainingCashCNY)
+	require.EqualValues(t, primaryOriginalQuota, lot.RemainingQuota)
+	require.Equal(t, cash.String(), lot.RemainingCashCNY)
 	var lotsAfter []model.WalletFundingLot
 	require.NoError(t, db.Where("user_id = ?", user.Id).Order("id ASC").Find(&lotsAfter).Error)
 	require.Equal(t, lotsBefore, lotsAfter, "all original lot identities, sources, quota and cash must be restored; zero opening lot remains unchanged")
@@ -588,8 +972,9 @@ func testCLIPlatformRefundSyntheticFinancialAndCacheLifecycle(t *testing.T, orig
 	require.Len(t, events, 2)
 	require.Equal(t, originalDebit, events[0], "original debit event must remain immutable")
 	require.EqualValues(t, -originalQuota, events[1].DeltaQuota)
-	require.EqualValues(t, -originalQuota, events[1].PaidQuota)
-	require.Equal(t, "-24.15", events[1].KnownCashRevenueCNY)
+	require.EqualValues(t, -expectedPaidQuota, events[1].PaidQuota)
+	require.EqualValues(t, -expectedGiftQuota, events[1].GiftQuota)
+	require.Equal(t, decimal.RequireFromString(expectedReservationCash).Neg().String(), events[1].KnownCashRevenueCNY)
 	require.NoError(t, db.Model(&model.WalletFundingAllocation{}).Where("funding_request_id = ? AND quota <> 0", fr.ID).Count(&count).Error)
 	require.Zero(t, count)
 	var taskAfter model.Task

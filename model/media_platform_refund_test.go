@@ -33,6 +33,14 @@ type platformRefundFixture struct {
 }
 
 func newPlatformRefundFixture(t *testing.T, quota int) platformRefundFixture {
+	return newPlatformRefundSourceFixture(t, quota, false)
+}
+
+func newPlatformRefundSourceFixture(t *testing.T, quota int, giftOnly bool) platformRefundFixture {
+	return newPlatformRefundNamedSourceFixture(t, quota, giftOnly, "MiniMax-H3")
+}
+
+func newPlatformRefundNamedSourceFixture(t *testing.T, quota int, giftOnly bool, modelName string) platformRefundFixture {
 	t.Helper()
 	dialect := os.Getenv("TEST_MEDIA_PLATFORM_REFUND_DIALECT")
 	if dialect == "" {
@@ -53,12 +61,15 @@ func newPlatformRefundFixture(t *testing.T, quota int) platformRefundFixture {
 	}
 	db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("mpr_%d_", time.Now().UnixNano())}, Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, err)
-	oldDB, oldLog, oldType, oldRedis, oldBatch := DB, LOG_DB, common.MainDatabaseType(), common.RedisEnabled, common.BatchUpdateEnabled
+	oldDB, oldLog, oldType, oldLogType, oldRedis, oldBatch := DB, LOG_DB, common.MainDatabaseType(), common.LogDatabaseType(), common.RedisEnabled, common.BatchUpdateEnabled
 	DB, LOG_DB, common.RedisEnabled, common.BatchUpdateEnabled = db, db, false, false
-	common.SetMainDatabaseType(common.DatabaseType(dialect))
-	models := append([]any{&User{}, &Token{}, &Channel{}, &Task{}, &H3Account{}, &H3Admission{}, &Log{}}, WalletFundingModels()...)
+	common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+	models := append([]any{&User{}, &Token{}, &Channel{}, &Task{}, &H3Account{}, &H3Admission{}, &Log{}, &Option{}, &MediaPool{}, &MediaAdmission{}}, WalletFundingModels()...)
 	require.NoError(t, db.AutoMigrate(models...))
 	require.NoError(t, db.AutoMigrate(models...))
+	policyValue, err := mediaPolicyValue(defaultMediaConcurrencyPolicy())
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&Option{Key: MediaConcurrencyOption, Value: policyValue}).Error)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(8)
@@ -68,32 +79,38 @@ func newPlatformRefundFixture(t *testing.T, quota int) platformRefundFixture {
 		}
 		require.NoError(t, sqlDB.Close())
 		DB, LOG_DB = oldDB, oldLog
-		common.SetMainDatabaseType(oldType)
+		common.SetDatabaseTypes(oldType, oldLogType)
 		common.RedisEnabled, common.BatchUpdateEnabled = oldRedis, oldBatch
 	})
 	user := createWalletFundingUser(t, 0)
-	cash := decimal.RequireFromString("80.5")
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		return CreditWalletFundingWithTx(tx, user.Id, 1000, WalletFundingPaid, "synthetic-paid-discount", &cash)
-	}))
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
-		return CreditWalletFundingWithTx(tx, user.Id, 200, WalletFundingGift, "synthetic-existing-gift", nil)
-	}))
+	if giftOnly {
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return CreditWalletFundingWithTx(tx, user.Id, 1200, WalletFundingGift, "synthetic-original-gift-only", nil)
+		}))
+	} else {
+		cash := decimal.RequireFromString("80.5")
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return CreditWalletFundingWithTx(tx, user.Id, 1000, WalletFundingPaid, "synthetic-paid-discount", &cash)
+		}))
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return CreditWalletFundingWithTx(tx, user.Id, 200, WalletFundingGift, "synthetic-existing-gift", nil)
+		}))
+	}
 	token := Token{UserId: user.Id, Key: "synthetic-owned-api-token", RemainQuota: 5000, UsedQuota: 0}
 	require.NoError(t, db.Create(&token).Error)
 	channel := Channel{Name: "synthetic-H3", UsedQuota: 70}
 	require.NoError(t, db.Create(&channel).Error)
 	req := "synthetic-original-media-request"
-	require.NoError(t, PrepareWalletFundingRequest(user.Id, req, "relay", "MiniMax-H3", channel.Id))
+	require.NoError(t, PrepareWalletFundingRequest(user.Id, req, "relay", modelName, channel.Id))
 	funding, err := ApplyWalletFundingTarget(user.Id, req, "relay", quota, true)
 	require.NoError(t, err)
 	require.NoError(t, db.Model(&token).Updates(map[string]any{"remain_quota": 5000 - quota, "used_quota": quota}).Error)
 	require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("used_quota", 50).Error)
-	task := Task{TaskID: "task_synthetic_platform_undelivered", UserId: user.Id, Platform: "35", ChannelId: channel.Id, Status: TaskStatusUnknown, Quota: quota, Properties: Properties{OriginModelName: "MiniMax-H3", UpstreamModelName: "MiniMax-H3", Input: "original reference bytes remain retained"}, PrivateData: TaskPrivateData{BillingSource: "wallet", FundingRequestId: req, TokenId: token.Id, H3AdmissionID: "task_synthetic_platform_undelivered", Key: "synthetic-original-provider-key", Execution: &TaskExecutionSnapshot{RequestID: req}}, Data: common.RawMessage(`{}`)}
+	task := Task{TaskID: "task_synthetic_platform_undelivered", UserId: user.Id, Platform: "35", ChannelId: channel.Id, Status: TaskStatusUnknown, Quota: quota, Properties: Properties{OriginModelName: modelName, UpstreamModelName: modelName, Input: "original reference bytes remain retained"}, PrivateData: TaskPrivateData{BillingSource: "wallet", FundingRequestId: req, TokenId: token.Id, H3AdmissionID: "task_synthetic_platform_undelivered", Key: "synthetic-original-provider-key", Execution: &TaskExecutionSnapshot{RequestID: req}}, Data: common.RawMessage(`{}`)}
 	require.NoError(t, db.Create(&task).Error)
 	require.NoError(t, db.Create(&H3Account{ID: "synthetic-provider-account", ChannelID: channel.Id, Limit: 4, Occupied: 1}).Error)
 	require.NoError(t, db.Create(&H3Admission{ID: task.TaskID, TaskDBID: task.ID, ChannelID: channel.Id, AccountID: "synthetic-provider-account", State: H3Unknown, BillingState: "reserved", SendingAt: 1}).Error)
-	require.NoError(t, db.Create(&Log{UserId: user.Id, ChannelId: channel.Id, TokenId: token.Id, RequestId: req, ModelName: "MiniMax-H3", Type: LogTypeError, Other: `{"task_id":"task_synthetic_platform_undelivered","error_code":"fail_to_fetch_task","status_code":"400"}`}).Error)
+	require.NoError(t, db.Create(&Log{UserId: user.Id, ChannelId: channel.Id, TokenId: token.Id, RequestId: req, ModelName: modelName, Type: LogTypeError, Other: `{"task_id":"task_synthetic_platform_undelivered","error_code":"fail_to_fetch_task","status_code":"400"}`}).Error)
 	var fr WalletFundingRequest
 	require.NoError(t, db.Where("user_id = ? AND request_id = ?", user.Id, req).First(&fr).Error)
 	var allocations []WalletFundingAllocation
@@ -145,6 +162,326 @@ func makePlatformRefund402Fixture(t *testing.T, f platformRefundFixture) platfor
 	f.input = inspection.Inputs[0]
 	f.input.ManifestSHA256 = manifestSHA
 	return f
+}
+
+func platformRefundSupplierHistory(task *Task) (MediaPlatformRefundSupplierHistoryProof, Log) {
+	keyHash := sha256.Sum256([]byte(task.PrivateData.Key))
+	proof := MediaPlatformRefundSupplierHistoryProof{SchemaVersion: 1, TaskDBID: task.ID, TaskID: task.TaskID,
+		Method: "GET", URL: "https://codebloom.club/api/log/token", HTTPStatus: 200, Success: true,
+		CredentialSHA256: hex.EncodeToString(keyHash[:]), FrozenPluginSourceSHA256: mediaPlatformCodeBloomImageSource,
+		SourceArtifactSHA256: strings.Repeat("a", 64), SourceRecordSHA256: strings.Repeat("b", 64), SourceResponseSHA256: strings.Repeat("c", 64),
+		Record: MediaPlatformRefundSupplierHistoryRecord{ID: 6, UserID: 838, RequestID: "synthetic-original-supplier-request", CreatedAt: task.CreatedAt + 1, ModelName: "gemini-3-pro-image-preview", Type: LogTypeError, Quota: 0, StatusCode: 500, ErrorCode: "get_channel_failed"}}
+	log := Log{UserId: task.UserId, ChannelId: task.ChannelId, TokenId: task.PrivateData.TokenId, RequestId: task.PrivateData.Execution.RequestID, ModelName: task.Properties.OriginModelName,
+		Type: LogTypeError, CreatedAt: proof.Record.CreatedAt, UpstreamRequestId: proof.Record.RequestID,
+		Other: `{"task_id":"` + task.TaskID + `","error_code":"image_submission_unconfirmed","status_code":502}`}
+	return proof, log
+}
+
+func platformRefundCodeBloomTask() Task {
+	return Task{ID: 6126, CreatedAt: common.GetTimestamp() - 2*24*60*60, TaskID: "task_synthetic_original_codebloom", UserId: 408, ChannelId: 47, Platform: "codebloom-image", Status: TaskStatusUnknown, Quota: 100,
+		Properties: Properties{OriginModelName: "ys-gemini-3-pro-image-preview", UpstreamModelName: "ys-gemini-3-pro-image-preview", Input: "synthetic retained references"}, Data: common.RawMessage(`null`),
+		PrivateData: TaskPrivateData{Key: "synthetic-owned-original-image-key", MediaKind: MediaImage, MediaAdmissionID: "task_synthetic_original_codebloom", BillingSource: "wallet", FundingRequestId: "synthetic-original-image-request", TokenId: 399, RouteDigest: strings.Repeat("d", 64),
+			Execution: &TaskExecutionSnapshot{RequestID: "synthetic-original-image-request", RequestPath: "/v1/images/generations", TaskPlugin: &TaskPluginSnapshot{Key: "codebloom-image", Version: "1.0.1", APIVersion: 1, Generation: 21, SourceHash: mediaPlatformCodeBloomImageSource}}}}
+}
+
+func platformRefundNondeliveryReview(task *Task) MediaPlatformRefundOperatorNondeliveryReview {
+	now := common.GetTimestamp()
+	return MediaPlatformRefundOperatorNondeliveryReview{SchemaVersion: 1, TaskDBID: task.ID, TaskID: task.TaskID,
+		OriginalEvidenceSHA256: strings.Repeat("a", 64), SupplierLookupSHA256: strings.Repeat("b", 64), CompensationReviewSHA256: strings.Repeat("c", 64),
+		ReviewedAt: now - 1, ExpiresAt: now + 300, Reason: "platform_nondelivery_advance"}
+}
+
+func TestMediaPlatformRefundOriginalSourceProofBoundaries(t *testing.T) {
+	t.Run("supplier_history_is_exact_original_key_request_and_zero_charge_failure", func(t *testing.T) {
+		task := platformRefundCodeBloomTask()
+		proof, log := platformRefundSupplierHistory(&task)
+		_, err := mediaPlatformRefundSupplierHistorySHA(&task, &log, &proof)
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			name string
+			edit func(*Task, *Log, *MediaPlatformRefundSupplierHistoryProof)
+		}{
+			{"other original credential", func(t *Task, _ *Log, _ *MediaPlatformRefundSupplierHistoryProof) {
+				t.PrivateData.Key = "different-account"
+			}},
+			{"other local user", func(_ *Task, l *Log, _ *MediaPlatformRefundSupplierHistoryProof) { l.UserId++ }},
+			{"other local request", func(_ *Task, l *Log, _ *MediaPlatformRefundSupplierHistoryProof) { l.RequestId = "different-request" }},
+			{"other supplier request", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) {
+				p.Record.RequestID = "different-request"
+			}},
+			{"missing record anchor", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.SourceRecordSHA256 = "" }},
+			{"missing artifact anchor", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.SourceArtifactSHA256 = "" }},
+			{"wrong frozen plugin", func(t *Task, _ *Log, _ *MediaPlatformRefundSupplierHistoryProof) {
+				t.PrivateData.Execution.TaskPlugin.SourceHash = strings.Repeat("e", 64)
+			}},
+			{"post is not authenticated history", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.Method = "POST" }},
+			{"wrong history origin", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) {
+				p.URL = "https://other.invalid/api/log/token"
+			}},
+			{"failed history lookup", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.HTTPStatus = 500 }},
+			{"nonerror supplier row", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.Record.Type = LogTypeConsume }},
+			{"supplier charge exists", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.Record.Quota = 1 }},
+			{"wrong supplier failure", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) {
+				p.Record.ErrorCode = "unknown_error"
+			}},
+			{"wrong supplier model", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) {
+				p.Record.ModelName = "other-image-model"
+			}},
+			{"outside original interval", func(_ *Task, _ *Log, p *MediaPlatformRefundSupplierHistoryProof) { p.Record.CreatedAt += 121 }},
+			{"fresh in-flight original", func(t *Task, _ *Log, _ *MediaPlatformRefundSupplierHistoryProof) {
+				t.CreatedAt = common.GetTimestamp() - 60
+			}},
+			{"vendor identity already exists", func(t *Task, _ *Log, _ *MediaPlatformRefundSupplierHistoryProof) {
+				t.PrivateData.UpstreamTaskID = "accepted-original"
+			}},
+			{"output already exists", func(t *Task, _ *Log, _ *MediaPlatformRefundSupplierHistoryProof) {
+				t.PrivateData.ResultURL = "https://assets.invalid/original.png"
+			}},
+			{"discarded output", func(t *Task, _ *Log, _ *MediaPlatformRefundSupplierHistoryProof) {
+				t.PrivateData.ResultDiscarded = true
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				task := platformRefundCodeBloomTask()
+				proof, log := platformRefundSupplierHistory(&task)
+				tc.edit(&task, &log, &proof)
+				_, err := mediaPlatformRefundSupplierHistorySHA(&task, &log, &proof)
+				assert.ErrorIs(t, err, ErrMediaPlatformRefundConflict)
+			})
+		}
+	})
+	t.Run("platform_advance_is_separate_bounded_human_review_not_supplier_failure", func(t *testing.T) {
+		base := func() Task {
+			task := platformRefundCodeBloomTask()
+			task.Platform, task.Properties.OriginModelName, task.Properties.UpstreamModelName = "35", "MiniMax-H3", "MiniMax-H3"
+			task.PrivateData.MediaAdmissionID, task.PrivateData.H3AdmissionID = "", task.TaskID
+			return task
+		}
+		task := base()
+		review := platformRefundNondeliveryReview(&task)
+		_, err := mediaPlatformRefundNondeliveryReviewSHA(&task, &review)
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			name string
+			edit func(*Task, *MediaPlatformRefundOperatorNondeliveryReview)
+		}{
+			{"wrong task", func(_ *Task, r *MediaPlatformRefundOperatorNondeliveryReview) { r.TaskID = "other-task" }},
+			{"not nondelivery authorization", func(_ *Task, r *MediaPlatformRefundOperatorNondeliveryReview) { r.Reason = "supplier_failed" }},
+			{"missing compensation review", func(_ *Task, r *MediaPlatformRefundOperatorNondeliveryReview) { r.CompensationReviewSHA256 = "" }},
+			{"expired decision", func(_ *Task, r *MediaPlatformRefundOperatorNondeliveryReview) { r.ExpiresAt = r.ReviewedAt }},
+			{"unbounded decision", func(_ *Task, r *MediaPlatformRefundOperatorNondeliveryReview) { r.ExpiresAt = r.ReviewedAt + 3601 }},
+			{"future decision", func(_ *Task, r *MediaPlatformRefundOperatorNondeliveryReview) { r.ReviewedAt += 300 }},
+			{"unaged original", func(t *Task, _ *MediaPlatformRefundOperatorNondeliveryReview) {
+				t.CreatedAt = common.GetTimestamp() - 60
+			}},
+			{"wrong funding lineage", func(t *Task, _ *MediaPlatformRefundOperatorNondeliveryReview) {
+				t.PrivateData.FundingRequestId = "different-funding"
+			}},
+			{"provider output exists", func(t *Task, _ *MediaPlatformRefundOperatorNondeliveryReview) {
+				t.Data = common.RawMessage(`{"url":"https://assets.invalid/original.mp4"}`)
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				task := base()
+				review := platformRefundNondeliveryReview(&task)
+				tc.edit(&task, &review)
+				_, err := mediaPlatformRefundNondeliveryReviewSHA(&task, &review)
+				assert.ErrorIs(t, err, ErrMediaPlatformRefundConflict)
+			})
+		}
+	})
+}
+
+func TestMediaPlatformRefundOriginalSourceDatabase(t *testing.T) {
+	t.Run("exact_codebloom_history_returns_original_gift_once_and_closes_old_cas", func(t *testing.T) {
+		f := newPlatformRefundNamedSourceFixture(t, 100, true, "ys-gemini-3-pro-image-preview")
+		oldGroup, oldKey, oldTrue, oldFalse, oldLogGroup, oldLogKey := commonGroupCol, commonKeyCol, commonTrueVal, commonFalseVal, logGroupCol, logKeyCol
+		commonKeyCol = ""
+		t.Cleanup(func() {
+			commonGroupCol, commonKeyCol, commonTrueVal, commonFalseVal, logGroupCol, logKeyCol = oldGroup, oldKey, oldTrue, oldFalse, oldLogGroup, oldLogKey
+		})
+		task := platformRefundCodeBloomTask()
+		task.ID, task.TaskID, task.UserId, task.ChannelId = f.old.ID, f.old.TaskID, f.old.UserId, f.old.ChannelId
+		task.PrivateData.MediaAdmissionID, task.PrivateData.FundingRequestId, task.PrivateData.TokenId = task.TaskID, f.input.FundingRequestID, f.input.TokenID
+		task.PrivateData.Execution.RequestID = f.input.FundingRequestID
+		f.old = task
+		require.NoError(t, f.db.Save(&task).Error)
+		require.NoError(t, f.db.Where("id = ?", task.TaskID).Delete(&H3Admission{}).Error)
+		pool := MediaPool{ID: "synthetic-codebloom-original-pool", IdentityDigest: mediaIdentityDigest(task.PrivateData.Key, MediaImage), MediaKind: MediaImage, Occupied: 0, Reconciled: true}
+		require.NoError(t, f.db.Create(&pool).Error)
+		admission := MediaAdmission{ID: task.TaskID, TaskDBID: task.ID, ChannelID: task.ChannelId, PoolID: pool.ID, State: MediaUnknown, BillingState: "reserved", SendingAt: task.CreatedAt, CreatedAt: task.CreatedAt, CapacityReleasedAt: task.CreatedAt + 1800}
+		require.NoError(t, f.db.Create(&admission).Error)
+		proof, log := platformRefundSupplierHistory(&task)
+		require.NoError(t, f.db.Where("type = ?", LogTypeError).Delete(&Log{}).Error)
+		require.NoError(t, f.db.Create(&log).Error)
+		_, err := InspectMediaPlatformRefund(t.Context(), task.UserId, []int64{task.ID}, f.input.AuthorizationSHA256, f.input.OperationID)
+		require.ErrorIs(t, err, ErrMediaPlatformRefundConflict, "the old H3-only operator must not silently admit image tasks")
+		inspection, err := InspectMediaPlatformRefundWithProofs(t.Context(), task.UserId, []int64{task.ID}, f.input.AuthorizationSHA256, f.input.OperationID, &proof, nil)
+		require.NoError(t, err)
+		require.Len(t, inspection.Inputs, 1)
+		require.Len(t, inspection.Evidence, 1)
+		assert.Equal(t, "image_submission_unconfirmed", inspection.Evidence[0].OriginalErrorCode)
+		assert.Equal(t, 502, inspection.Evidence[0].OriginalHTTPStatus, "the original local wrapper is not rewritten to the supplier's500")
+		assert.NotEmpty(t, inspection.Evidence[0].SupplierHistoryProofSHA256)
+		assert.Empty(t, inspection.Evidence[0].OperatorNondeliveryReviewSHA256)
+		input := inspection.Inputs[0]
+		input.ManifestSHA256 = f.input.ManifestSHA256
+		assert.Zero(t, input.ExpectedPaidQuota)
+		assert.EqualValues(t, 100, input.ExpectedGiftQuota)
+		assert.Equal(t, "0", input.ExpectedCashCNY)
+		originalPrivate, err := common.Marshal(task.PrivateData)
+		require.NoError(t, err)
+		var originalPolicy Option
+		require.NoError(t, f.db.First(&originalPolicy).Error)
+		require.NoError(t, f.db.Delete(&originalPolicy).Error)
+		_, err = ApplyMediaPlatformRefund(t.Context(), input)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound, "standalone refund must not create missing runtime configuration")
+		var policyCount int64
+		require.NoError(t, f.db.Model(&Option{}).Count(&policyCount).Error)
+		assert.Zero(t, policyCount)
+		require.NoError(t, f.db.Create(&originalPolicy).Error)
+		// A modified source anchor cannot replace the proof frozen by inspect.
+		bad := input
+		changedProof := *input.SupplierHistoryProof
+		changedProof.SourceRecordSHA256 = strings.Repeat("f", 64)
+		bad.SupplierHistoryProof = &changedProof
+		_, err = ApplyMediaPlatformRefund(t.Context(), bad)
+		require.ErrorIs(t, err, ErrMediaPlatformRefundConflict)
+		var count int64
+		require.NoError(t, f.db.Model(&MediaPlatformRefund{}).Count(&count).Error)
+		assert.Zero(t, count, "all financial writes roll back on a mismatched proof")
+		results := make(chan *MediaPlatformRefundResult, 4)
+		errors := make(chan error, 4)
+		var workers sync.WaitGroup
+		for range 4 {
+			workers.Go(func() {
+				result, err := ApplyMediaPlatformRefund(t.Context(), input)
+				results <- result
+				errors <- err
+			})
+		}
+		workers.Wait()
+		close(results)
+		close(errors)
+		for err := range errors {
+			require.NoError(t, err)
+		}
+		applied := 0
+		for result := range results {
+			require.NotNil(t, result)
+			assert.Equal(t, string(TaskStatusUnknown), result.Receipt.ProviderStatusAtRefund)
+			if result.Applied {
+				applied++
+			}
+		}
+		assert.Equal(t, 1, applied)
+		var saved Task
+		require.NoError(t, f.db.First(&saved, task.ID).Error)
+		assert.EqualValues(t, TaskStatusFailure, saved.Status)
+		assert.Zero(t, saved.Quota)
+		retainedPrivate, err := common.Marshal(saved.PrivateData)
+		require.NoError(t, err)
+		assert.Equal(t, originalPrivate, retainedPrivate)
+		assert.Equal(t, task.Properties, saved.Properties)
+		assert.Equal(t, task.Data, saved.Data)
+		require.NoError(t, f.db.First(&admission, "id = ?", admission.ID).Error)
+		assert.Equal(t, MediaReleased, admission.State)
+		assert.Equal(t, "refunded", admission.BillingState)
+		assert.Equal(t, task.CreatedAt, admission.SendingAt)
+		assert.False(t, admission.ProviderTerminal, "do not fabricate an accepted vendor task terminal")
+		require.NoError(t, f.db.First(&pool, "id = ?", pool.ID).Error)
+		assert.Zero(t, pool.Occupied, "already expired capacity is not decremented again")
+		var user User
+		require.NoError(t, f.db.First(&user, task.UserId).Error)
+		assert.Equal(t, 1200, user.Quota)
+		assert.Equal(t, 50, user.UsedQuota)
+		amounts, err := GetWalletFundingSnapshot(task.UserId, input.FundingRequestID, input.Purpose)
+		require.NoError(t, err)
+		assert.Zero(t, amounts.Quota)
+		_, err = ApplyWalletFundingTarget(task.UserId, input.FundingRequestID, input.Purpose, 1, true)
+		assert.ErrorIs(t, err, ErrMediaPlatformRefundClosed)
+		verified, err := VerifyMediaPlatformRefundReceipts(t.Context(), []MediaPlatformRefundInput{input})
+		require.NoError(t, err)
+		require.Len(t, verified, 1)
+		assert.Zero(t, verified[0].OriginalPaidQuota)
+		assert.EqualValues(t, 100, verified[0].OriginalGiftQuota)
+		assert.Equal(t, "0", verified[0].OriginalCashCNY)
+		var retainedPolicy Option
+		require.NoError(t, f.db.First(&retainedPolicy).Error)
+		assert.Equal(t, originalPolicy, retainedPolicy, "the operator only serializes on the original policy row")
+		assert.Empty(t, commonKeyCol, "standalone operator inspect/apply/replay/verify must not need or initialize API SQL globals")
+		// The separate normal API startup does initialize these dialect
+		// globals; test its retained stale poll CAS under that real setup.
+		initCol()
+		stale := task
+		stale.Status = TaskStatusSuccess
+		won, err := UpdateMediaTaskWithStatus(t.Context(), &stale, TaskStatusUnknown, true)
+		require.NoError(t, err)
+		assert.False(t, won, "the old normal media poll CAS cannot revive a released admission")
+		// This proves financial closure and the normal CAS only, not old HTTP
+		// refund DTO projection, generic Task.Update, or an arbitrary late creator.
+	})
+	t.Run("reviewed_h3_platform_advance_preserves_unknown_and_original_fund_sources", func(t *testing.T) {
+		for _, giftOnly := range []bool{true, false} {
+			t.Run(fmt.Sprintf("gift_only_%t", giftOnly), func(t *testing.T) {
+				quota := 1100
+				if giftOnly {
+					quota = 300
+				}
+				f := newPlatformRefundSourceFixture(t, quota, giftOnly)
+				f.old.CreatedAt = common.GetTimestamp() - 2*24*60*60
+				require.NoError(t, f.db.Model(&Task{}).Where("id = ?", f.old.ID).Update("created_at", f.old.CreatedAt).Error)
+				require.NoError(t, f.db.Model(&H3Admission{}).Where("id = ?", f.old.TaskID).Updates(map[string]any{"created_at": f.old.CreatedAt, "sending_at": f.old.CreatedAt, "capacity_released_at": f.old.CreatedAt + 1800}).Error)
+				require.NoError(t, f.db.Where("type = ?", LogTypeError).Delete(&Log{}).Error)
+				review := platformRefundNondeliveryReview(&f.old)
+				_, err := InspectMediaPlatformRefund(t.Context(), f.input.UserID, []int64{f.old.ID}, f.input.AuthorizationSHA256, f.input.OperationID)
+				require.ErrorIs(t, err, ErrMediaPlatformRefundConflict, "missing history does not become old refusal eligibility")
+				inspection, err := InspectMediaPlatformRefundWithProofs(t.Context(), f.input.UserID, []int64{f.old.ID}, f.input.AuthorizationSHA256, f.input.OperationID, nil, &review)
+				require.NoError(t, err)
+				require.Len(t, inspection.Inputs, 1)
+				assert.Zero(t, inspection.Evidence[0].OriginalErrorLogID)
+				assert.Zero(t, inspection.Evidence[0].OriginalHTTPStatus)
+				assert.Equal(t, "platform_nondelivery_advance", inspection.Evidence[0].OriginalErrorCode)
+				assert.NotEmpty(t, inspection.Evidence[0].OperatorNondeliveryReviewSHA256)
+				input := inspection.Inputs[0]
+				input.ManifestSHA256 = f.input.ManifestSHA256
+				assert.Equal(t, f.input.ExpectedPaidQuota, input.ExpectedPaidQuota)
+				assert.Equal(t, f.input.ExpectedGiftQuota, input.ExpectedGiftQuota)
+				assert.Equal(t, f.input.ExpectedCashCNY, input.ExpectedCashCNY)
+				// Expiry of the original slot, not a zero global account count,
+				// is required before the platform may make this advance.
+				require.NoError(t, f.db.Model(&H3Admission{}).Where("id = ?", f.old.TaskID).Update("capacity_released_at", 0).Error)
+				_, err = ApplyMediaPlatformRefund(t.Context(), input)
+				require.ErrorIs(t, err, ErrMediaPlatformRefundConflict)
+				require.NoError(t, f.db.Model(&H3Admission{}).Where("id = ?", f.old.TaskID).Update("capacity_released_at", f.old.CreatedAt+1800).Error)
+				result, err := ApplyMediaPlatformRefund(t.Context(), input)
+				require.NoError(t, err)
+				require.True(t, result.Applied)
+				assert.Equal(t, string(TaskStatusUnknown), result.Receipt.ProviderStatusAtRefund)
+				var saved Task
+				require.NoError(t, f.db.First(&saved, f.old.ID).Error)
+				assert.EqualValues(t, TaskStatusUnknown, saved.Status)
+				assert.Zero(t, saved.Quota)
+				assert.Equal(t, f.old.PrivateData, saved.PrivateData)
+				var admission H3Admission
+				require.NoError(t, f.db.First(&admission, "id = ?", f.old.TaskID).Error)
+				assert.Equal(t, H3Unknown, admission.State)
+				assert.Equal(t, "refunded", admission.BillingState)
+				assert.Equal(t, f.old.CreatedAt, admission.SendingAt)
+				var account H3Account
+				require.NoError(t, f.db.First(&account, "id = ?", admission.AccountID).Error)
+				assert.Equal(t, 1, account.Occupied, "other work's account occupancy is not changed")
+				_, err = ApplyWalletFundingTarget(input.UserID, input.FundingRequestID, input.Purpose, 1, true)
+				assert.ErrorIs(t, err, ErrMediaPlatformRefundClosed)
+				again, err := ApplyMediaPlatformRefund(t.Context(), input)
+				require.NoError(t, err)
+				assert.False(t, again.Applied)
+				verified, err := VerifyMediaPlatformRefundReceipts(t.Context(), []MediaPlatformRefundInput{input})
+				require.NoError(t, err)
+				require.Len(t, verified, 1)
+			})
+		}
+	})
 }
 
 func TestMediaPlatformRefund402ObservationBoundary(t *testing.T) {
