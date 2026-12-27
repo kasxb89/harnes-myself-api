@@ -1558,6 +1558,7 @@ class SuccessorLibraryTests(unittest.TestCase):
         baseline['live'].update(cid=old['cid'],pid=old['pid'],birth=old['birth'],source=old['source'])
         source_files=factory.manifest_files(json.loads(original['artifacts/SOURCE-MANIFEST.json']))
         source_files['service/task_polling.go']=factory.H3_POLLING_SUCCESSOR_SHA
+        source_files['synthetic/new-unprotected-source.go']='a'*64
         asset_closure=factory.reviewed_protected_source_closure(config,original,
             json.loads(original['artifacts/SOURCE-MANIFEST.json']),factory.H3_RECEIPT_SUCCESSOR_SOURCE,source_files)
         app=dict(source=factory.H3_RECEIPT_SUCCESSOR_SOURCE,version='new-synthetic-version',elf='f'*64,bytes=123456,
@@ -1604,6 +1605,33 @@ class SuccessorLibraryTests(unittest.TestCase):
                          original[reference_path])
         self.assertEqual(factory.constants(out['qualifier-r05/qualifier_binding.py'])[
             'OPERATOR_REFERENCE_PROTECTION_SHA256'],factory.sha(out[reference_path].encode()))
+        qb=factory.constants(out['qualifier-r05/qualifier_binding.py'])
+        auth=factory.constants(out['operator-r01/auth_capture.py'])['AUTH_SOURCE_CLOSURE']
+        self.assertEqual(qb['AUTH_SHA256'],factory.sha(factory.canonical(auth)))
+        self.assertEqual(qb['ASSET_SHA256'],factory.sha(factory.canonical(new_assets)))
+        # Exercise the actual compound semantic-closure admission expression,
+        # rather than only checking the enclosing reference module's file SHA.
+        harness=ast.parse(out['qualifier-r05/harness.py'])
+        gate=next(node.args[0] for node in ast.walk(harness) if isinstance(node,ast.Call)
+                  and isinstance(node.func,ast.Name) and node.func.id=='need' and len(node.args)==2
+                  and isinstance(node.args[1],ast.Constant)
+                  and node.args[1].value=='reviewed_exact_auth_and_asset_closures_required')
+        expression=compile(ast.Expression(gate),'<pure-harness-source-closure-gate>','eval')
+        namespace=dict(operator=types.SimpleNamespace(
+            binding=types.SimpleNamespace(**factory.constants(out['operator-r01/release_binding.py'])),
+            auth_capture=types.SimpleNamespace(AUTH_SOURCE_CLOSURE=auth),
+            protection=types.SimpleNamespace(ASSET_SOURCE_CLOSURE=new_assets)),
+            CANDIDATE_SOURCE=app['source'],OLD_SOURCE=old['source'],binding=types.SimpleNamespace(**qb),
+            digest=lambda value:factory.sha(factory.canonical(value)),files=source_files,
+            self=types.SimpleNamespace(config=dict(auth_files_sha256=auth,asset_cleanup_sources=new_assets)))
+        self.assertTrue(eval(expression,namespace))
+        for key in ('AUTH_SHA256','ASSET_SHA256'):
+            with self.subTest(semantic_digest=key):
+                self.assertFalse(eval(expression,dict(namespace,binding=types.SimpleNamespace(**dict(qb,**{key:'0'*64})))))
+        original_qb=factory.constants(original['qualifier-r05/qualifier_binding.py'])
+        self.assertNotEqual(qb['ASSET_SHA256'],original_qb['ASSET_SHA256'])
+        self.assertFalse(eval(expression,dict(namespace,binding=types.SimpleNamespace(**dict(qb,
+            ASSET_SHA256=original_qb['ASSET_SHA256'])))))
         for name,text in out.items():
             if name.startswith('artifacts/'):
                 continue

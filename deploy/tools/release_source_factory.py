@@ -878,6 +878,8 @@ def prepare(config):
     bundle = sha(canonical(op_hashes))
     qb = {'OPERATOR_BUNDLE':bundle,'OPERATOR_RUNTIME_IO_SHA256':op_hashes['runtime_io.py'],
           'OPERATOR_REFERENCE_PROTECTION_SHA256':op_hashes['reference_protection.py'],
+          'AUTH_SHA256':sha(canonical(constants(out['operator-r01/auth_capture.py'])['AUTH_SOURCE_CLOSURE'])),
+          'ASSET_SHA256':sha(canonical(constants(out['operator-r01/reference_protection.py'])['ASSET_SOURCE_CLOSURE'])),
           'STUB_SHA256':sha(out['qualifier-r05/supplier_stub.py'].encode()),
           'PRODUCTION_RESOURCE_EVIDENCE_SHA256':sha(canonical(caps)+b'\n'),
           'CANDIDATE_SOURCE':app['source'],'CANDIDATE_VERSION':app['version'],
