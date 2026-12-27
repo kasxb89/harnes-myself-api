@@ -25,6 +25,7 @@ import runtime_storage_policy as policy
 TEMPLATE_RECEIPT_SHA = '836f393a90821c605e3fe7c6ca3a9101dde5ca72836941e122f46d616a76b70e'
 CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff9898561f4b0e5561ad'
 FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb80013bab1b28cd9e3df'
+SUCCESSOR_TEMPLATE_RECEIPT_SHA = 'fed16431904756371980adaf4ca2b25aabc26eb6104b06a00c514345c90693eb'
 INCIDENT_RECOVERY_CONTRACT = 'warm_verified_queue_incident_v1'
 SNAPSHOT_PLANNER_POLICY = 'full_snapshot_no_jit_v1'
 RECOVERY_ALLOCATION_POLICY = 'recovery_8000_within_11000_v1'
@@ -577,7 +578,8 @@ def validate_config(config):
 
 def load_templates(config):
     pin = config['template_receipt']['sha256']
-    need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA, FIVE_CASE_TEMPLATE_RECEIPT_SHA),
+    need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA, FIVE_CASE_TEMPLATE_RECEIPT_SHA,
+                 SUCCESSOR_TEMPLATE_RECEIPT_SHA),
          'unreviewed_template_receipt')
     _, receipt = reference(config['template_receipt'], pin)
     names = ({'image/PREPARE-IMAGE.py', 'image/remote_guard.py', 'seeder/main.go',
@@ -592,12 +594,39 @@ def load_templates(config):
          and all(receipt.get(k) == 0 for k in ('execution','approvals','operation_nonces',
              'database_creations','network','production_changes')), 'pinned_source_only_library_required')
     need(config['request_id'] != receipt['request_id'], 'historical_request_must_not_replay')
-    if pin == FIVE_CASE_TEMPLATE_RECEIPT_SHA:
+    if pin in (FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA):
         need(receipt.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT
              and receipt.get('planned_qualification_cases') == list(CASES) + ['queue-incident-new-writer']
              and receipt.get('incident_recovery_policy_sha256') == sha(read(incident_recovery.__file__))
              and config.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT,
              'reviewed_five_case_policy_must_remain_enabled')
+    if pin == SUCCESSOR_TEMPLATE_RECEIPT_SHA:
+        need(receipt.get('app_source') == '5322dd6c4f817cf7521c9581f7a07dd9d2b13867'
+             and receipt.get('deployment_source') == 'a0bc4d1dad5044275cc74e722531bce431e16546',
+             'reviewed_successor_application_parent_required')
+        # These transformations are already present in this exact source
+        # library. A successor may rebind identities, not remove its protections
+        # or apply the same source overlay a second time.
+        for name, value in (
+                ('snapshot_planner_policy', SNAPSHOT_PLANNER_POLICY),
+                ('prestart_protection_policy', prestart_protection.POLICY),
+                ('hold_budget_policy', HOLD_BUDGET_POLICY),
+                ('frontend_build_policy', FRONTEND_BUILD_POLICY),
+                ('platform_refund_protection_policy', platform_refund_protection.POLICY)):
+            need(config.get(name) == receipt.get(name) == value,
+                 'reviewed_successor_profile_must_remain_enabled:'+name)
+        need(config.get('recovery_allocation_policy') is None
+             and receipt.get('recovery_allocation_policy') is None
+             and prestart_protection.selected(config) == receipt.get('prestart_protection_budgets')
+             == {'non_capture_ms':750, 'restore_only_ms':30000},
+             'reviewed_successor_budget_must_remain_unchanged')
+        for name, module in (
+                ('runtime_policy_sha256', policy),
+                ('incident_recovery_policy_sha256', incident_recovery),
+                ('prestart_protection_source_sha256', prestart_protection),
+                ('platform_refund_protection_source_sha256', platform_refund_protection)):
+            need(config.get(name) == receipt.get(name) == sha(read(module.__file__)),
+                 'reviewed_successor_policy_source_changed:'+name)
     root = Path(config['template_directory']).absolute()
     need(root == root.resolve(strict=True), 'direct_template_directory_required')
     original = {name:read(root/name, digest).decode() for name,digest in receipt['sources'].items()}
@@ -696,7 +725,9 @@ def prepare(config):
         need(config.get('incident_recovery_policy_sha256') == sha(recovery_raw),
              'explicit_current_incident_recovery_source_hash_required')
     original, receipt = load_templates(config)
-    inherited_recovery = config['template_receipt']['sha256'] == FIVE_CASE_TEMPLATE_RECEIPT_SHA
+    inherited_profile = config['template_receipt']['sha256'] == SUCCESSOR_TEMPLATE_RECEIPT_SHA
+    inherited_recovery = config['template_receipt']['sha256'] in (
+        FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA)
     artifacts = {name:reference(row)[0].decode() for name,row in config['actual_artifact_refs'].items()}
     config = dict(config, source_manifest=config['actual_artifact_refs']['SOURCE-MANIFEST.json'],
                   build_closure=config['actual_artifact_refs']['BUILD-CLOSURE.json'])
@@ -763,19 +794,39 @@ def prepare(config):
         out[fault_path] = incident_recovery.render_fault_wrapper(out[fault_path])
         render_incident_qualification(out, cases, sha(recovery_raw), config['port_base'])
     path = 'operator-r01/protection.py'
-    out[path] = render_snapshot_planner_policy(out[path], snapshot_planner_policy)
+    if not inherited_profile:
+        out[path] = render_snapshot_planner_policy(out[path], snapshot_planner_policy)
     if refund_policy is not None:
         refund_raw=read(platform_refund_protection.__file__)
         need(config.get('platform_refund_protection_source_sha256')==sha(refund_raw),
              'explicit_current_platform_refund_protection_source_required')
-        out[path]=platform_refund_protection.render(out[path])
-        out['seeder/main.go']=platform_refund_protection.render_synthetic_seed(out['seeder/main.go'])
+        if not inherited_profile:
+            out[path]=platform_refund_protection.render(out[path])
+            out['seeder/main.go']=platform_refund_protection.render_synthetic_seed(out['seeder/main.go'])
+        else:
+            # The new qualification's ordinary old master is 5322, which
+            # already creates this schema. Still require a new empty database;
+            # never repeat the earlier old63-only additive schema preparation.
+            out['seeder/main.go']=once(out['seeder/main.go'], '''	// New qualification scope only: old63 cannot create this additive
+	// schema. Prepare it before any synthetic funding or cold capture.
+	need(!model.DB.Migrator().HasColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID"), "synthetic closing column already exists")
+	need(!model.DB.Migrator().HasTable(&model.MediaPlatformRefund{}), "synthetic platform refund table already exists")
+	need(model.DB.Migrator().AddColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID") == nil, "synthetic additive closing column failed")
+	need(model.DB.AutoMigrate(&model.MediaPlatformRefund{}) == nil, "synthetic independent refund schema failed")
+''', '''	// The ordinary current old master owns schema creation in this new
+	// qualification database. Assert it before any synthetic funding.
+	need(model.DB.Migrator().HasColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID"), "normal closing column missing")
+	need(model.DB.Migrator().HasTable(&model.MediaPlatformRefund{}), "normal platform refund schema missing")
+	var platformRefunds int64
+	need(model.DB.Model(&model.MediaPlatformRefund{}).Count(&platformRefunds).Error == nil && platformRefunds == 0, "database is not fresh for one-shot refund seed")
+''')
     render_recovery_allocation(out, recovery_allocation)
     path = 'operator-r01/runtime_io.py'
     out[path] = render_process_disappearance(out[path])
-    if prestart_budgets is not None:
+    if prestart_budgets is not None and not inherited_profile:
         prestart_protection.render(out, prestart_budgets, prestart_raw.decode(), sha(prestart_raw))
-    render_hold_budget(out, hold_budget, prestart_raw.decode() if prestart_raw is not None else '')
+    if not inherited_profile:
+        render_hold_budget(out, hold_budget, prestart_raw.decode() if prestart_raw is not None else '')
     for name in ('CASE-RUNNER-R09.py','EXACT-CASE-TEARDOWN-R09.py'):
         path = 'case-runner-r09/'+name
         out[path] = assignments(out[path], {'SCOPES':dict(config['case_scopes'])})

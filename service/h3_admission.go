@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
@@ -275,7 +274,7 @@ func SaveH3ProviderReceipt(c *gin.Context, providerID string, data []byte, state
 	return nil
 }
 
-const H3AuthRejectedCode = "h3_upstream_auth_rejected"
+const H3AuthRejectedCode = model.H3AuthRejectedCode
 
 // ClassifyH3SubmitAuthRejection is deliberately narrower than generic 4xx.
 // RFC 9110 15.5.2/15.5.4 define 401/403 as an unapplied/refused request. We
@@ -283,23 +282,34 @@ const H3AuthRejectedCode = "h3_upstream_auth_rejected"
 // reject any receipt/contradictory envelope. This is not a billing observation.
 func ClassifyH3SubmitAuthRejection(c *gin.Context, status int, body []byte) bool {
 	submission := H3SubmissionFromContext(c)
-	if submission == nil || !submission.MayHaveSent || submission.Task.PrivateData.UpstreamTaskID != "" || (status != http.StatusUnauthorized && status != http.StatusForbidden) || len(body) > 1<<20 {
+	if submission == nil || submission.Task == nil || !submission.MayHaveSent || submission.Task.PrivateData.UpstreamTaskID != "" ||
+		(status != http.StatusUnauthorized && status != http.StatusForbidden) || len(body) == 0 || len(body) > 4096 {
+		return false
+	}
+	observation := submission.Task.PrivateData.H3CreateObservation
+	hash := sha256.Sum256(body)
+	if observation == nil || !observation.BodyComplete || observation.HTTPStatus != status || observation.BodyBytes != int64(len(body)) ||
+		observation.BodySHA256 != hex.EncodeToString(hash[:]) || observation.ProviderRequestID == "" || observation.UpstreamTaskID != "" {
 		return false
 	}
 	var envelope map[string]any
-	if common.Unmarshal(body, &envelope) != nil || envelope == nil {
+	if common.Unmarshal(body, &envelope) != nil || len(envelope) != 3 || h3ResponseMembers(body) != 6 || envelope["type"] != "error" || envelope["request_id"] != observation.ProviderRequestID {
 		return false
 	}
 	errorValue, ok := envelope["error"].(map[string]any)
-	if !ok {
+	if !ok || len(errorValue) != 3 {
 		return false
 	}
-	code, ok := errorValue["http_code"].(float64)
-	if !ok || code != float64(status) {
+	expectedType, expectedCode := "authorized_error", "401"
+	if status == http.StatusForbidden {
+		expectedType, expectedCode = "forbidden_error", "403"
+	}
+	validType := errorValue["type"] == expectedType || status == http.StatusForbidden && errorValue["type"] == "authorized_error"
+	if !validType || errorValue["http_code"] != expectedCode && errorValue["http_code"] != float64(status) {
 		return false
 	}
 	message, ok := errorValue["message"].(string)
-	if !ok || strings.TrimSpace(message) == "" {
+	if !ok || len(message) > 2048 || strings.TrimSpace(message) == "" {
 		return false
 	}
 	nodes := 0
@@ -318,9 +328,7 @@ func ClassifyH3SubmitAuthRejection(c *gin.Context, status int, body []byte) bool
 // envelope cannot release the original reservation.
 func ClassifyH3SubmitMaterialRejection(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, body []byte) bool {
 	submission := H3SubmissionFromContext(c)
-	if submission == nil || submission.Task == nil || !submission.MayHaveSent || submission.Unknown || submission.Rejected ||
-		submission.SlotReleased || submission.BillingUncertain || info == nil || info.ChannelMeta == nil ||
-		resp == nil || resp.Request == nil || resp.Request.URL == nil || resp.StatusCode != http.StatusBadRequest {
+	if submission == nil || submission.Rejected || !h3OriginalCreateResponse(c, info, resp) || resp.StatusCode != http.StatusBadRequest {
 		return false
 	}
 	rejection, accepted := model.ParseH3MaterialRejectionBody(body)
@@ -335,30 +343,14 @@ func ClassifyH3SubmitMaterialRejection(c *gin.Context, info *relaycommon.RelayIn
 		strings.Contains(string(body), info.ApiKey) || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
 		return false
 	}
-	if info.ChannelSetting.TLSInsecureSkipVerify || (info.ChannelType != constant.ChannelTypeMiniMax && info.ChannelType != constant.ChannelTypeTaskPlugin) ||
-		req.Method != http.MethodPost || req.Response != nil || req.URL.String() != "https://metaso.cn/api/minimax/v2/video_generation" ||
-		req.Host != "" && req.Host != req.URL.Host || strings.TrimSuffix(info.ChannelBaseUrl, "/") != "https://metaso.cn/api/minimax" ||
-		hasMediaReceiptHeader(resp.Header) || hasMediaReceiptHeader(resp.Trailer) {
-		return false
-	}
-	authorization := req.Header.Values("Authorization")
-	if len(authorization) != 1 || authorization[0] != "Bearer "+task.PrivateData.Key {
+	if hasMediaReceiptHeader(resp.Header) || hasMediaReceiptHeader(resp.Trailer) {
 		return false
 	}
 	contentType, _, contentErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if contentErr != nil || contentType != "application/json" || len(resp.Header.Values("Content-Type")) != 1 {
 		return false
 	}
-	value, _ := c.Get(jsplugin.ContextKeyPinnedPlugin)
-	pinned, _ := value.(jsplugin.PinnedPlugin)
 	execution, plugin := task.PrivateData.Execution, task.PrivateData.Execution.TaskPlugin
-	if pinned.Plugin == nil || pinned.Generation == nil || plugin.Key != "hailuo" || plugin.Generation == 0 ||
-		plugin.Generation != pinned.Generation.Number || plugin.Key != pinned.Plugin.Meta.Key || plugin.Version != pinned.Plugin.Meta.Version ||
-		plugin.APIVersion != pinned.Plugin.Meta.APIVersion || plugin.SourceHash != pinned.Plugin.SourceHash ||
-		execution.RequestID == "" || execution.RequestID != c.GetString(common.RequestIdKey) ||
-		task.PrivateData.RouteDigest == "" || task.PrivateData.RouteDigest != mediaSubmissionRouteDigest(c, info) {
-		return false
-	}
 	hash := sha256.Sum256(body)
 	task.PrivateData.H3CreateRejection = &model.H3CreateRejection{
 		SchemaVersion: 1, TaskID: task.TaskID, RequestID: execution.RequestID, RouteDigest: task.PrivateData.RouteDigest,

@@ -124,9 +124,12 @@ type TaskPrivateData struct {
 	// H3CreateRejection records a bounded, host-verified refusal of the original
 	// create POST. It is private evidence, never a supplier task or retry token.
 	H3CreateRejection *H3CreateRejection `json:"h3_create_rejection,omitempty"`
-	Key               string             `json:"key,omitempty"`
-	UpstreamTaskID    string             `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL         string             `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	// H3CreateObservation binds the original bounded create response to this
+	// task. It contains no response prose, request payload or usable credential.
+	H3CreateObservation *H3CreateObservation `json:"h3_create_observation,omitempty"`
+	Key                 string               `json:"key,omitempty"`
+	UpstreamTaskID      string               `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL           string               `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
@@ -266,7 +269,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.ResultURL = ""
 	}
 	if p.SubmissionErrorCode == "" && p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
-		p.H3AdmissionID == "" && p.H3CreateRejection == nil && p.MediaAdmissionID == "" && p.MediaKind == "" && p.RouteDigest == "" && p.H3IdentityDigest == "" && p.Execution == nil && p.BillingSource == "" && p.FundingRequestId == "" && p.SubscriptionId == 0 &&
+		p.H3AdmissionID == "" && p.H3CreateRejection == nil && p.H3CreateObservation == nil && p.MediaAdmissionID == "" && p.MediaKind == "" && p.RouteDigest == "" && p.H3IdentityDigest == "" && p.Execution == nil && p.BillingSource == "" && p.FundingRequestId == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
 		!p.ResultDiscarded && p.CredentialAccount == "" && p.RequestPlugins == nil {

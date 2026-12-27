@@ -602,6 +602,24 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (_ *TaskSubmit
 		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
 	}
 	defer resp.Body.Close()
+	if h3 := service.H3SubmissionFromContext(c); h3 != nil && service.H3CreateObservationEnabled(info) {
+		// Capture the original response before a plugin parser can consume it or
+		// fail. The saved facts are private and bounded, never supplier prose.
+		responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+		if evidenceErr := service.ObserveH3CreateResponse(c, info, resp, responseBody, readErr); evidenceErr != nil {
+			return nil, evidenceErr
+		}
+		if h3.Rejected {
+			return nil, service.H3SubmitRejectionError(c)
+		}
+		if readErr != nil || len(responseBody) > 1<<20 || h3.Task.PrivateData.H3CreateObservation == nil || !h3.Task.PrivateData.H3CreateObservation.BodyComplete {
+			return nil, service.TaskErrorWrapperLocal(errors.New("H3 create response was incomplete"), "fail_to_fetch_task", http.StatusBadGateway)
+		}
+		if resp.StatusCode/100 != 2 {
+			return nil, service.TaskErrorWrapperLocal(errors.New("H3 create response did not confirm acceptance or a verified refusal"), "fail_to_fetch_task", resp.StatusCode)
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
+	}
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if resp.StatusCode/100 != 2 {
@@ -610,9 +628,6 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (_ *TaskSubmit
 			reader = io.LimitReader(resp.Body, (1<<20)+1)
 		}
 		responseBody, readErr := io.ReadAll(reader)
-		if readErr == nil && (service.ClassifyH3SubmitMaterialRejection(c, info, resp, responseBody) || service.ClassifyH3SubmitAuthRejection(c, resp.StatusCode, responseBody)) {
-			return nil, service.H3SubmitRejectionError(c)
-		}
 		if readErr == nil && service.ClassifyMediaCreateRejection(c, info, resp, responseBody) {
 			return nil, service.MediaSubmissionFromContext(c).CreateRejectionError()
 		}

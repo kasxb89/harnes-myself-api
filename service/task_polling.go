@@ -272,6 +272,19 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				continue
 			}
 			if task.PrivateData.H3AdmissionID != "" {
+				// Only a newly persisted, original-response-bound refusal can
+				// resume its idempotent original wallet return after a crash.
+				// Unknown historical tasks without this proof are untouched.
+				if observation := task.PrivateData.H3CreateObservation; observation != nil && observation.RejectionCode != "" {
+					recovered, recoveryErr := model.RecoverH3CreateRejection(ctx, task)
+					if recoveryErr != nil {
+						logger.LogWarn(ctx, "H3 create refusal remains pending original financial reconciliation")
+						continue
+					}
+					if recovered {
+						continue
+					}
+				}
 				pollable, admissionErr := model.H3TaskPollable(ctx, task.PrivateData.H3AdmissionID)
 				if admissionErr != nil || !pollable || task.GetUpstreamTaskID() == "" {
 					continue

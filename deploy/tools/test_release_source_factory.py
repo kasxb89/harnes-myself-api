@@ -1436,5 +1436,145 @@ class InheritedFiveCaseLibraryTests(unittest.TestCase):
             factory.render_recovery_allocation(damaged,factory.RECOVERY_ALLOCATION_POLICY)
 
 
+SUCCESSOR_LIBRARY = EVIDENCE / 'media-unconfirmed-billing-20261226-432326f8/stage18-whole-sources-r09'
+
+
+@unittest.skipUnless((SUCCESSOR_LIBRARY/'SOURCE-GENERATION-RECEIPT.json').is_file(),
+                     'reviewed current-parent source library required')
+class SuccessorLibraryTests(unittest.TestCase):
+    def config(self):
+        config=InheritedFiveCaseLibraryTests.config(self)
+        config.update(template_directory=str(SUCCESSOR_LIBRARY),
+            template_receipt={'path':str(SUCCESSOR_LIBRARY/'SOURCE-GENERATION-RECEIPT.json'),
+                              'sha256':factory.SUCCESSOR_TEMPLATE_RECEIPT_SHA},
+            hold_budget_policy=factory.HOLD_BUDGET_POLICY,
+            prestart_protection_policy=prestart.POLICY,
+            prestart_protection_source_sha256=factory.sha(Path(prestart.__file__).read_bytes()),
+            prestart_non_capture_budget_ms=750, prestart_restore_only_budget_ms=30000,
+            frontend_build_policy=factory.FRONTEND_BUILD_POLICY,
+            platform_refund_protection_policy=refund_protection.POLICY,
+            platform_refund_protection_source_sha256=factory.sha(Path(refund_protection.__file__).read_bytes()))
+        return config
+
+    def test_current_parent_library_preserves_all_hashes_without_executing_old_sources(self):
+        config=self.config()
+        with patch('builtins.exec',side_effect=AssertionError('no historical source executes')):
+            original,receipt=factory.load_templates(config)
+        self.assertEqual(len(original),39)
+        self.assertEqual(receipt['app_source'],'5322dd6c4f817cf7521c9581f7a07dd9d2b13867')
+        self.assertEqual({name:factory.sha(raw.encode()) for name,raw in original.items()},receipt['sources'])
+        for name,changed in (
+                ('snapshot_planner_policy',None),('new_writer_incident_recovery',None),
+                ('hold_budget_policy',None),('prestart_protection_policy',None),
+                ('frontend_build_policy',None),('platform_refund_protection_policy',None),
+                ('platform_refund_protection_source_sha256','0'*64),
+                ('prestart_protection_source_sha256','0'*64),
+                ('runtime_policy_sha256','0'*64),('prestart_non_capture_budget_ms',500),
+                ('recovery_allocation_policy',factory.RECOVERY_ALLOCATION_POLICY)):
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                factory.load_templates(dict(config,**{name:changed}))
+        changed=copy.deepcopy(config)
+        changed['template_receipt']['sha256']='0'*64
+        with self.assertRaisesRegex(ValueError,'unreviewed_template_receipt'):
+            factory.load_templates(changed)
+        changed=dict(config,request_id=receipt['request_id'])
+        with self.assertRaisesRegex(ValueError,'historical_request_must_not_replay'):
+            factory.load_templates(changed)
+
+    def test_successor_requires_the_current_parent_not_the_original_63_baseline(self):
+        config=self.config()
+        original,receipt=factory.load_templates(config)
+        build=json.loads(original['artifacts/BUILD-CLOSURE.json'])
+        baseline=json.loads(original['baseline.json'])
+        caps=json.loads(original['service-caps.json'])
+        live=baseline['live'];api=baseline['services']['api']
+        baseline['request_id']=config['request_id']
+        live.update(source=receipt['app_source'],elf=build['artifact_sha256'],
+                    used=40<<30,available=30<<30)
+        api['image']=receipt['candidate_image']
+        caps[api['name'].lstrip('/')]['image']=api['image']
+        docs={'/synthetic/baseline':baseline,'/synthetic/service-caps':caps}
+        def reference(row,expected=None):
+            value=docs[row['path']]
+            return factory.canonical(value),copy.deepcopy(value)
+        with patch.object(factory,'reference',side_effect=reference):
+            _,_,_,old=factory.fresh_baseline(config,receipt,original)
+            self.assertEqual(old['source'],receipt['app_source'])
+            self.assertEqual(old['elf'],build['artifact_sha256'])
+            for key,value in (('source','63f3675a3fa3841bd3f2d508acd0c1e40355f8c6'),
+                              ('elf','0'*64)):
+                with self.subTest(key=key):
+                    before=live[key];live[key]=value
+                    with self.assertRaisesRegex(ValueError,'fresh_current_application_identity_required'):
+                        factory.fresh_baseline(config,receipt,original)
+                    live[key]=before
+            live['used']=93<<30;live['available']=7<<30
+            with self.assertRaisesRegex(ValueError,'strict93_positive1GiB_growth_floor3GiB_required'):
+                factory.fresh_baseline(config,receipt,original)
+
+    def test_successor_rebinds_once_and_keeps_qualified_policy_bodies_and_five_cases(self):
+        config=self.config()
+        original,receipt=factory.load_templates(config)
+        build=json.loads(original['artifacts/BUILD-CLOSURE.json'])
+        baseline=json.loads(original['baseline.json'])
+        caps=json.loads(original['service-caps.json'])
+        image=json.loads(Path(receipt['current_image_config_ref']['path']).read_bytes())
+        old=dict(source=receipt['app_source'],version=build['version'],cid='d'*64,
+                 pid=222222,birth=333333,elf=build['artifact_sha256'],
+                 image=receipt['candidate_image'],log_config=policy.bounded_api_host_config({})['LogConfig'])
+        image['Labels']['org.opencontainers.image.revision']=old['source']
+        config['approved_image_config_sha256']=policy.image_config_sha256(image)
+        baseline['request_id']=config['request_id']
+        baseline['live'].update(cid=old['cid'],pid=old['pid'],birth=old['birth'],source=old['source'])
+        app=dict(source='e'*40,version='new-synthetic-version',elf='f'*64,bytes=123456,
+                 count=build['source_tracked_count']+1,main='a'*64,
+                 frontend_count=build['frontend_files'],changed_files=[])
+        normal_reference=factory.reference
+        def reference(row,expected=None):
+            if row['path']=='/synthetic/image-config':
+                return factory.canonical(image),copy.deepcopy(image)
+            if row['path'].startswith('/synthetic/'):
+                return b'{}',{}
+            return normal_reference(row,expected)
+        # These are pure source-rendering inputs, not runtime qualification or
+        # a claim that the synthetic baseline/build was observed in production.
+        with patch.object(factory,'reference',side_effect=reference), \
+                patch.object(factory,'application_build',return_value=app), \
+                patch.object(factory,'fresh_baseline',return_value=(factory.canonical(baseline).decode(),baseline,caps,old)), \
+                patch('builtins.exec',side_effect=AssertionError('no generated source executes')):
+            out,report=factory.prepare(config)
+        plan=json.loads(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+        self.assertEqual([row['case'] for row in plan['cases']],list(factory.selected_cases(config)))
+        self.assertEqual([row['api_port'] for row in plan['cases']],[59000,59004,59008,59012,59016])
+        self.assertEqual(len(out),39)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('def recover_verified_new_writer_incident('),1)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('def validate_hold_budget('),1)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('PRESTART_PROTECTION_POLICY_SHA256 = '),1)
+        self.assertEqual(out['operator-r01/protection.py'].count('_original_validate_protection = validate_protection'),1)
+        self.assertIn("need(cold['platform_refunds']==warm['platform_refunds']",out['operator-r01/protection.py'])
+        self.assertEqual(out['operator-r01/protection.py'].count('SET LOCAL jit=off;'),1)
+        self.assertIn('LOCK TABLE public.tasks,public.wallet_funding_requests,public.media_platform_refunds IN ACCESS SHARE MODE;',
+                      out['operator-r01/protection.py'])
+        self.assertNotIn('AddColumn(',out['seeder/main.go'])
+        self.assertNotIn('AutoMigrate(',out['seeder/main.go'])
+        self.assertIn('HasColumn(&model.WalletFundingRequest{}, "PlatformRefundReceiptID")',out['seeder/main.go'])
+        self.assertIn('platformRefunds == 0',out['seeder/main.go'])
+        self.assertIn('database is not fresh for one-shot seed',out['seeder/main.go'])
+        for name,text in out.items():
+            if name.startswith('artifacts/'):
+                continue
+            self.assertNotIn(receipt['request_id'],text)
+            if name.endswith('.py'):ast.parse(text)
+        for metadata in (report,json.loads(out['binding.json'])):
+            self.assertEqual(metadata['hold_budget_policy'],factory.HOLD_BUDGET_POLICY)
+            self.assertEqual(metadata['hold_limit_ms'],13000)
+            self.assertEqual(metadata['declared_client_budget_ms'],14000)
+        self.assertEqual(report['template_application_parent'],receipt['app_source'])
+        self.assertEqual(report['planned_qualification_cases'],list(factory.selected_cases(config)))
+        for key in ('execution','approvals','operation_nonces','database_creations','network','production_changes'):
+            self.assertEqual(report[key],0)
+        self.assertIs(report['hold_budget_runtime_qualified'],False)
+
+
 if __name__ == '__main__':
     unittest.main()

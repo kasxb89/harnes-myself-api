@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -23,6 +24,10 @@ var ErrH3AdmissionUnavailable = errors.New("H3 admission is unavailable")
 const H3AccountLimit = 4
 const H3Reserved = "reserved"
 const H3Sending = "sending"
+
+// H3ReceiptPending retains the original controller's bounded settlement lease
+// after a provider identity is durable, separately from an ordinary poll error.
+const H3ReceiptPending = "receipt_pending"
 const H3Active = "active"
 const H3Unknown = "unknown"
 const H3Released = "released"
@@ -104,6 +109,9 @@ func ParseH3MaterialRejectionBody(body []byte) (H3MaterialRejection, bool) {
 // H3MaterialFailureCode projects only a task's original authenticated refusal.
 // A nearby log line or a current channel can never supply this classification.
 func H3MaterialFailureCode(task *Task) string {
+	if validH3AuthCreateObservation(task) {
+		return H3AuthRejectedCode
+	}
 	if task == nil || !validH3CreateRejection(task, task.PrivateData.H3CreateRejection) {
 		return ""
 	}
@@ -113,7 +121,7 @@ func H3MaterialFailureCode(task *Task) string {
 
 func validH3CreateRejection(task *Task, proof *H3CreateRejection) bool {
 	if !IsH3Task(task) || proof == nil || proof.SchemaVersion != 1 || proof.HTTPStatus != 400 || proof.Method != "POST" ||
-		proof.URL != "https://metaso.cn/api/minimax/v2/video_generation" || task.PrivateData.UpstreamTaskID != "" ||
+		!validH3ObservationURL(proof.URL) || task.PrivateData.UpstreamTaskID != "" ||
 		task.PrivateData.ResultURL != "" || task.PrivateData.ResultDiscarded || !noCreatePayload(task.Data) || !noCreatePayload(task.PrivateData.PluginState) ||
 		task.PrivateData.H3AdmissionID != task.TaskID || task.PrivateData.Execution == nil || task.PrivateData.Execution.TaskPlugin == nil {
 		return false
@@ -462,7 +470,7 @@ func acquireH3Admission(db *gorm.DB, task *Task, selectedKey string) error {
 
 func SaveH3BillingReservation(ctx context.Context, task *Task) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		closed, err := protectMediaPlatformRefundTaskWrite(tx, task)
+		closed, err := protectH3TaskWrite(tx, task)
 		if err != nil {
 			return err
 		}
@@ -493,11 +501,49 @@ func MarkH3Sending(ctx context.Context, id string) error {
 }
 
 func HoldH3Unknown(ctx context.Context, task *Task) error {
+	if task == nil {
+		return ErrH3AdmissionUnavailable
+	}
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&H3Admission{}).Where("id = ? AND state IN ?", task.PrivateData.H3AdmissionID, []string{H3Sending, H3Active, H3Unknown}).Updates(map[string]any{"state": H3Unknown, "updated_at": time.Now().Unix()}).Error; err != nil {
+		closed, err := protectH3TaskWrite(tx, task)
+		if err != nil {
 			return err
 		}
-		return tx.Model(&Task{}).Where("id = ? AND status NOT IN ?", task.ID, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Updates(map[string]any{"status": TaskStatusUnknown, "finish_time": 0, "progress": "0%", "private_data": task.PrivateData, "data": task.Data, "submit_time": task.SubmitTime}).Error
+		if closed {
+			return nil
+		}
+		var admission H3Admission
+		if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
+			return err
+		}
+		var current Task
+		if err := lockForUpdate(tx).Where("id = ?", task.ID).First(&current).Error; err != nil {
+			return err
+		}
+		if mergeH3ReceiptEvidence(&current, task) != nil || admission.ID != task.TaskID || admission.TaskDBID != task.ID || admission.ChannelID != task.ChannelId {
+			return ErrH3AdmissionUnavailable
+		}
+		if current.Status == TaskStatusSuccess || current.Status == TaskStatusFailure || admission.State == H3Released {
+			*task = current
+			return nil
+		}
+		if admission.State != H3Sending && admission.State != H3ReceiptPending && admission.State != H3Active && admission.State != H3Unknown {
+			return ErrH3AdmissionUnavailable
+		}
+		// The response observer and receipt writer already committed the newest
+		// private state. Unknown presentation must never replace it with an
+		// earlier snapshot, nor erase accepted provider data.
+		task.PrivateData = current.PrivateData
+		task.Data = current.Data
+		task.SubmitTime = current.SubmitTime
+		state := H3Unknown
+		if admission.State == H3ReceiptPending {
+			state = H3ReceiptPending
+		}
+		if err := tx.Model(&H3Admission{}).Where("id = ?", admission.ID).Updates(map[string]any{"state": state, "updated_at": time.Now().Unix()}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Task{}).Where("id = ? AND status = ?", current.ID, current.Status).Updates(map[string]any{"status": TaskStatusUnknown, "finish_time": 0, "progress": "0%"}).Error
 	})
 }
 
@@ -505,7 +551,7 @@ func HoldH3Unknown(ctx context.Context, task *Task) error {
 // terminal releases in the same transaction; uncertain results never do.
 func CompleteH3Submission(ctx context.Context, task *Task, terminal bool) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		closed, err := protectMediaPlatformRefundTaskWrite(tx, task)
+		closed, err := protectH3TaskWrite(tx, task)
 		if err != nil {
 			return err
 		}
@@ -519,7 +565,14 @@ func CompleteH3Submission(ctx context.Context, task *Task, terminal bool) error 
 		if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
 			return err
 		}
-		if admission.State != H3Sending && admission.State != H3Unknown {
+		if admission.State != H3Sending && admission.State != H3ReceiptPending && admission.State != H3Unknown {
+			return ErrH3AdmissionUnavailable
+		}
+		var current Task
+		if err := lockForUpdate(tx).Where("id = ?", task.ID).First(&current).Error; err != nil {
+			return err
+		}
+		if mergeH3ReceiptEvidence(&current, task) != nil || admission.ID != task.TaskID || admission.TaskDBID != task.ID || admission.ChannelID != task.ChannelId {
 			return ErrH3AdmissionUnavailable
 		}
 		update := tx.Model(&Task{}).Where("id = ? AND status NOT IN ?", task.ID, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Select("*").Updates(task)
@@ -542,7 +595,9 @@ func CompleteH3Submission(ctx context.Context, task *Task, terminal bool) error 
 func UpdateH3TaskWithStatus(ctx context.Context, task *Task, from TaskStatus, terminalConfirmed bool) (bool, error) {
 	var won bool
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := protectMediaPlatformRefundTaskWrite(tx, task); err != nil {
+		// Financial closure clamps quota to zero; it does not erase a later
+		// original provider's status or artifacts from the historical task.
+		if _, err := protectH3TaskWrite(tx, task); err != nil {
 			return err
 		}
 		var admission H3Admission
@@ -550,6 +605,13 @@ func UpdateH3TaskWithStatus(ctx context.Context, task *Task, from TaskStatus, te
 			if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
 				return err
 			}
+		}
+		var current Task
+		if err := lockForUpdate(tx).Where("id = ?", task.ID).First(&current).Error; err != nil {
+			return err
+		}
+		if mergeH3ReceiptEvidence(&current, task) != nil {
+			return ErrH3AdmissionUnavailable
 		}
 		result := tx.Model(task).Where("status = ?", from).Select("*").Updates(task)
 		if result.Error != nil {
@@ -668,7 +730,8 @@ func ReadH3ReceiptEvidence(ctx context.Context, task *Task) (H3ReceiptEvidence, 
 		evidence.ProviderTerminal = true
 		return evidence, nil
 	}
-	if snapshot.SendingAt > 0 && snapshot.BillingState == "refunded" && validH3CreateRejection(&snapshot.Task, snapshot.PrivateData.H3CreateRejection) {
+	if snapshot.SendingAt > 0 && snapshot.BillingState == "refunded" &&
+		(validH3CreateRejection(&snapshot.Task, snapshot.PrivateData.H3CreateRejection) || validH3AuthCreateObservation(&snapshot.Task)) {
 		evidence.BillingState = "rejected_refunded"
 		return evidence, nil
 	}
@@ -755,13 +818,80 @@ func SetH3BillingState(ctx context.Context, id, state string) error {
 // SaveH3Receipt preserves a known provider identity before any adjusted-price,
 // client-cancellation, or presentation failure can interrupt the controller.
 func SaveH3Receipt(ctx context.Context, task *Task) error {
-	return DB.WithContext(ctx).Model(&Task{}).Where("id = ? AND status NOT IN ?", task.ID, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Updates(map[string]any{"private_data": task.PrivateData, "data": task.Data, "submit_time": task.SubmitTime}).Error
+	if task == nil || task.PrivateData.UpstreamTaskID == "" {
+		return ErrH3AdmissionUnavailable
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		closed, err := protectH3TaskWrite(tx, task)
+		if err != nil {
+			return err
+		}
+		if closed {
+			return ErrMediaPlatformRefundClosed
+		}
+		var admission H3Admission
+		if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
+			return err
+		}
+		if admission.ID != task.TaskID || admission.TaskDBID != task.ID || admission.ChannelID != task.ChannelId || admission.SendingAt <= 0 ||
+			(admission.State != H3Sending && admission.State != H3ReceiptPending && admission.State != H3Unknown && admission.State != H3Active) || admission.BillingState != "reserved" {
+			return ErrH3AdmissionUnavailable
+		}
+		var current Task
+		if err := lockForUpdate(tx).Where("id = ?", task.ID).First(&current).Error; err != nil {
+			return err
+		}
+		if current.Status == TaskStatusSuccess || current.Status == TaskStatusFailure || mergeH3ReceiptEvidence(&current, task) != nil ||
+			task.PrivateData.H3CreateRejection != nil || validH3AuthCreateObservation(task) {
+			return ErrH3AdmissionUnavailable
+		}
+		private := current.PrivateData
+		private.UpstreamTaskID = task.PrivateData.UpstreamTaskID
+		private.H3CreateObservation = task.PrivateData.H3CreateObservation
+		private.PluginState = task.PrivateData.PluginState
+		if len(private.PluginState) == 0 {
+			private.PluginState = current.PrivateData.PluginState
+		}
+		if current.SubmitTime > 0 {
+			task.SubmitTime = current.SubmitTime
+		}
+		if task.SubmitTime <= 0 {
+			task.SubmitTime = time.Now().Unix()
+		}
+		if len(task.Data) == 0 {
+			task.Data = current.Data
+		}
+		if !reflect.DeepEqual(private, current.PrivateData) || !reflect.DeepEqual(task.Data, current.Data) || task.SubmitTime != current.SubmitTime {
+			result := tx.Model(&Task{}).Where("id = ? AND status = ?", current.ID, current.Status).
+				Updates(map[string]any{"private_data": private, "data": task.Data, "submit_time": task.SubmitTime})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrH3AdmissionUnavailable
+			}
+		}
+		if admission.State == H3Sending || admission.State == H3Unknown {
+			if err := tx.Model(&H3Admission{}).Where("id = ? AND state = ?", admission.ID, admission.State).
+				Updates(map[string]any{"state": H3ReceiptPending, "updated_at": time.Now().Unix()}).Error; err != nil {
+				return err
+			}
+		}
+		task.PrivateData = private
+		return nil
+	})
 }
 
 func H3TaskPollable(ctx context.Context, id string) (bool, error) {
 	var row H3Admission
-	if err := DB.WithContext(ctx).Select("state").Where("id = ?", id).First(&row).Error; err != nil {
+	if err := DB.WithContext(ctx).Select("state", "sending_at").Where("id = ?", id).First(&row).Error; err != nil {
 		return false, err
+	}
+	// A durable early receipt is recoverable after a crash, but the original
+	// bounded controller still owns settlement during its 90-second HTTP work
+	// and safety margin. Polling cannot race that live original operation.
+	if row.State == H3ReceiptPending {
+		return row.SendingAt > 0 && row.SendingAt <= time.Now().Unix()-120, nil
 	}
 	return row.State == H3Active || row.State == H3Unknown, nil
 }
@@ -864,7 +994,10 @@ func H3BillingNeedsReview(ctx context.Context, id string) (bool, error) {
 	return row.BillingState == "preparing" || row.BillingState == "legacy_uncertain" || row.BillingState == "settlement_uncertain", nil
 }
 func MarkH3BillingUncertain(ctx context.Context, id string) error {
-	result := DB.WithContext(ctx).Model(&H3Admission{}).Where("id = ?", id).Update("billing_state", "settlement_uncertain")
+	result := DB.WithContext(ctx).Model(&H3Admission{}).
+		Where("id = ? AND state IN ? AND billing_state IN ?", id, []string{H3Sending, H3ReceiptPending, H3Unknown, H3Active}, []string{"reserved", "settlement_uncertain"}).
+		Where("task_db_id IN (?)", DB.Model(&Task{}).Select("id").Where("status NOT IN ?", []TaskStatus{TaskStatusSuccess, TaskStatusFailure})).
+		Updates(map[string]any{"billing_state": "settlement_uncertain", "updated_at": time.Now().Unix()})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -920,26 +1053,36 @@ func IsH3Task(task *Task) bool {
 // original create POST. Query errors and uncertain submissions never call it.
 func RejectH3Submission(ctx context.Context, task *Task) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		closed, err := protectH3TaskWrite(tx, task)
+		if err != nil {
+			return err
+		}
+		if closed {
+			return ErrMediaPlatformRefundClosed
+		}
 		var admission H3Admission
 		if err := lockForUpdate(tx).Where("id = ?", task.PrivateData.H3AdmissionID).First(&admission).Error; err != nil {
 			return err
 		}
-		if admission.State != H3Sending {
-			return ErrH3AdmissionUnavailable
-		}
 		var persisted Task
-		if err := tx.First(&persisted, task.ID).Error; err != nil {
+		if err := lockForUpdate(tx).First(&persisted, task.ID).Error; err != nil {
 			return err
 		}
-		if task.PrivateData.UpstreamTaskID != "" || persisted.PrivateData.UpstreamTaskID != "" || persisted.Status != TaskStatusUnknown {
+		if mergeH3ReceiptEvidence(&persisted, task) != nil || task.PrivateData.UpstreamTaskID != "" || persisted.PrivateData.UpstreamTaskID != "" ||
+			admission.ID != task.TaskID || admission.TaskDBID != task.ID || admission.ChannelID != task.ChannelId || admission.SendingAt <= 0 {
+			return ErrH3AdmissionUnavailable
+		}
+		if admission.State == H3Released && admission.BillingState == "refunded" && persisted.Status == TaskStatusFailure && persisted.Quota == 0 &&
+			(validH3CreateRejection(&persisted, persisted.PrivateData.H3CreateRejection) || validH3AuthCreateObservation(&persisted)) {
+			*task = persisted
+			return nil
+		}
+		if admission.State != H3Sending || persisted.Status != TaskStatusUnknown {
 			return ErrH3AdmissionUnavailable
 		}
 		if proof := task.PrivateData.H3CreateRejection; proof != nil {
 			if !validH3CreateRejection(task, proof) || !validH3CreateRejection(&persisted, proof) ||
-				admission.ID != task.TaskID || admission.TaskDBID != task.ID || admission.ChannelID != task.ChannelId || admission.SendingAt <= 0 ||
-				task.ID != persisted.ID || task.UserId != persisted.UserId || task.ChannelId != persisted.ChannelId ||
-				task.Quota != persisted.Quota || task.PrivateData.FundingRequestId != persisted.PrivateData.FundingRequestId ||
-				persisted.PrivateData.H3CreateRejection != nil {
+				task.Quota != persisted.Quota {
 				return ErrH3AdmissionUnavailable
 			}
 			persisted.PrivateData.H3CreateRejection = proof
@@ -948,6 +1091,8 @@ func RejectH3Submission(ctx context.Context, task *Task) error {
 				Updates(map[string]any{"private_data": persisted.PrivateData, "fail_reason": rejection.Message}).Error; err != nil {
 				return err
 			}
+		} else if !validH3AuthCreateObservation(task) || !validH3AuthCreateObservation(&persisted) {
+			return ErrH3AdmissionUnavailable
 		}
 		// Keep the task UNKNOWN until the original refund is confirmed. A crash
 		// after capacity release must not make GET claim a financial outcome.
