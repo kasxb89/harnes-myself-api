@@ -266,7 +266,7 @@ func TestMediaGenerationSixParameterAudioControllerExport(t *testing.T) {
 	require.NoError(t, err)
 	plugin, err := jsplugin.DefaultRegistry.Register(producer, jsplugin.Options{})
 	require.NoError(t, err)
-	require.Equal(t, "1.0.9", plugin.Meta.Version)
+	require.Equal(t, "1.0.10", plugin.Meta.Version)
 	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("ycapi") })
 	channel := model.Channel{Id: 46, Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled, Name: "Synthetic six-parameter controller only", Key: "synthetic-no-provider-credential", BaseURL: common.GetPointer("http://127.0.0.1:1"), Models: strings.Join(ids, ","), Group: "default,product"}
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "ycapi"})
@@ -397,7 +397,7 @@ func TestMediaGenerationSixParameterAudioControllerExport(t *testing.T) {
 		"grok_extension": "transform intent and extend batch mode restored; no paid qualification claim", "muse_extension": "raw enum retained; undeclared video source mode blocked by generic conditions",
 		"network_calls": 0, "generation_posts": 0, "wallet_writes": 0})
 	require.NoError(t, err)
-	for name, bytes := range map[string][]byte{"ACTUAL-CONTROLLER-NINE-V2-R01.json": recorder.Body.Bytes(), "SIX-PARAMETER-CANDIDATE-REVIEW-R01.json": review, "NORMAL-PARAMETER-REVIEW-R01.json": planRaw, "YCAPI-1.0.9-REVIEW-R01.js": []byte(producer)} {
+	for name, bytes := range map[string][]byte{"ACTUAL-CONTROLLER-NINE-V2-R01.json": recorder.Body.Bytes(), "SIX-PARAMETER-CANDIDATE-REVIEW-R01.json": review, "NORMAL-PARAMETER-REVIEW-R01.json": planRaw, "YCAPI-1.0.10-REVIEW-R01.js": []byte(producer)} {
 		file, err := os.OpenFile(filepath.Join(output, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		require.NoError(t, err)
 		_, err = file.Write(bytes)

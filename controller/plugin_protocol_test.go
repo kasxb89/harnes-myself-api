@@ -1828,7 +1828,7 @@ func TestServeYCAPIImageProtocolReviewedAsyncVersions(t *testing.T) {
 	}{
 		{"1.0.3", "respond-async", true}, {"1.0.4", "respond-async", true}, {"1.0.5", "respond-async", true}, {"1.0.6", "respond-async", true}, {"1.0.7", "respond-async", true},
 		{"1.0.8", "respond-async", true}, {"1.0.9", "respond-async", true},
-		{"1.0.2", "respond-async", false}, {"1.0.10", "respond-async", false}, {"2.0.0", "respond-async", false}, {"1.0.5", "", false}, {"1.0.7", "", false}, {"1.0.9", "", false},
+		{"1.0.2", "respond-async", false}, {"1.0.10", "respond-async", true}, {"1.0.11", "respond-async", false}, {"2.0.0", "respond-async", false}, {"1.0.5", "", false}, {"1.0.7", "", false}, {"1.0.9", "", false},
 	} {
 		t.Run(tc.version+"/"+tc.prefer, func(t *testing.T) {
 			pinned := imageProtocolTestEndpoint(t)

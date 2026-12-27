@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-12-25T03:34:54.842416+00:00",
-  "source_sha256": "70b469bd4099dedcb438c0c3c0339ef634488f4ae7413e5b4819f96621691b09",
+  "checked_at": "2026-12-27T13:19:19.632764+00:00",
+  "source_sha256": "1b4622dafca838008709900df6200f76ccc7a47035ca8dca5f550ead18e00162",
   "sources": [
     {
       "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
@@ -96,6 +96,18 @@
       "sha256": "77032e74e7f8cc499a9a4b7c34466b5ffb8497d30660431c90cc3765de88e43c",
       "checked_at": "2026-12-25T03:34:54.842416+00:00",
       "server_date": "Fri, 25 Dec 2026 03:34:54 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 276342,
+      "sha256": "ad1c48305984fee00105fb5c487fd40bdde26ee2a9e8f75401dddb730c031d08",
+      "checked_at": "2026-12-27T13:19:19.632764+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 544410,
+      "sha256": "9265aa42e396136a88910500ca2c8d726064c03a23b3d8afebc36e4f1f2dfe81",
+      "checked_at": "2026-12-27T13:19:19.632764+00:00"
     }
   ],
   "models": [
@@ -2263,6 +2275,31 @@
           "required": false,
           "type": "enum",
           "ui_widget": "dropdown"
+        },
+        "background": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "opaque",
+          "enum": [
+            "opaque",
+            "transparent"
+          ],
+          "options": [
+            {
+              "is_default": true,
+              "value": "opaque"
+            },
+            {
+              "value": "transparent"
+            }
+          ],
+          "required": false,
+          "type": "enum"
         }
       },
       "frame_reference_exclusive": false,
@@ -3320,7 +3357,7 @@
             "multiple_of": 16,
             "max_edge": 3840,
             "aspect_max": 3,
-            "min_pixels": 1310720,
+            "min_pixels": 655360,
             "max_pixels": 8294400
           },
           "required": false,
@@ -4780,6 +4817,7 @@
               "",
               "8.1",
               "8.2",
+              "9",
               "8"
             ]
           },
@@ -5411,7 +5449,8 @@
             "6.1",
             "6",
             "5.2",
-            "5.1"
+            "5.1",
+            "9"
           ],
           "label": {
             "en": "Model version",
@@ -5483,6 +5522,14 @@
               "description_en": "Old version, supports early stop; not available in Niji anime mode",
               "label": "v5.1",
               "value": "5.1"
+            },
+            {
+              "available_when": {
+                "mode": [
+                  "text-to-image"
+                ]
+              },
+              "value": "9"
             }
           ],
           "required": false,
@@ -5540,6 +5587,23 @@
           "required": false,
           "type": "enum",
           "ui_widget": "dropdown"
+        },
+        "thinking": {
+          "affects_l2": false,
+          "available_when": {
+            "bot_type": [
+              "MID_JOURNEY"
+            ],
+            "mode": [
+              "text-to-image"
+            ],
+            "version": [
+              "9"
+            ]
+          },
+          "default": false,
+          "required": false,
+          "type": "bool"
         }
       },
       "frame_reference_exclusive": false,
@@ -5580,7 +5644,8 @@
             "21:9",
             "1:4",
             "4:1",
-            "8:1"
+            "8:1",
+            "auto"
           ],
           "label": {
             "en": "Aspect ratio",
@@ -5703,6 +5768,9 @@
                 "total": 6
               },
               "value": "8:1"
+            },
+            {
+              "value": "auto"
             }
           ],
           "required": true,
@@ -6546,7 +6614,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "2:3"
+              "value": "2:3",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             },
             {
               "label": "3:2 横版",
@@ -6555,7 +6625,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "3:2"
+              "value": "3:2",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             },
             {
               "label": "3:4 竖版",
@@ -6564,7 +6636,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "3:4"
+              "value": "3:4",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             },
             {
               "label": "4:3 横版",
@@ -6573,7 +6647,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "4:3"
+              "value": "4:3",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             },
             {
               "label": "4:5 竖版",
@@ -6582,7 +6658,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "4:5"
+              "value": "4:5",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             },
             {
               "label": "5:4 横版",
@@ -6591,7 +6669,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "5:4"
+              "value": "5:4",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             },
             {
               "label": "9:16 竖屏",
@@ -6618,7 +6698,9 @@
                 "supported": 3,
                 "total": 5
               },
-              "value": "21:9"
+              "value": "21:9",
+              "available": false,
+              "unavailable_reason": "支持该选项的渠道暂不可用"
             }
           ],
           "required": true,
@@ -6653,7 +6735,7 @@
             "en": "Upload reference images as input for image-to-image / editing."
           },
           "max_bytes": 10485760,
-          "max_items": 14,
+          "max_items": 8,
           "required": false,
           "type": "upload",
           "ui_widget": "upload"

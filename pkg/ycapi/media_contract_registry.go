@@ -33,6 +33,13 @@ var previousB7MediaContractData []byte
 //go:embed media-contracts-63-compat.json
 var previous63MediaContractData []byte
 
+// Only these five replaced 61cb image contracts require another exact source
+// slice. Their original parameters and operation recovery remain independent
+// of the current supplier declaration.
+//
+//go:embed media-contracts-61cb-compat.json
+var previous61cbMediaContractData []byte
+
 var registeredMediaContracts map[string]map[string]MediaContract
 
 func init() {
@@ -49,6 +56,32 @@ func init() {
 	registeredMediaContracts = map[string]map[string]MediaContract{}
 	for _, current := range mediaContracts.Models {
 		registeredMediaContracts[current.ID] = map[string]MediaContract{MediaContractSHA256(current): current}
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(previous61cbMediaContractData)) != "bf3cf3ccab512b96e3a2878503f8b78f6aed52d2e11c1d8c2c7abf357eaab5db" {
+		panic("invalid released61cb YCAPI protocol source")
+	}
+	var previous61cb mediaContractSnapshot
+	if common.Unmarshal(previous61cbMediaContractData, &previous61cb) != nil || previous61cb.SchemaVersion != 1 || previous61cb.CheckedAt != "2026-12-25T03:34:54.842416+00:00" || previous61cb.SourceSHA256 != "70b469bd4099dedcb438c0c3c0339ef634488f4ae7413e5b4819f96621691b09" || len(previous61cb.Sources) != 14 || len(previous61cb.Models) != 5 {
+		panic("invalid released61cb YCAPI protocol snapshot")
+	}
+	expected61cb := map[string]string{
+		"ycapi-gpt-image-2.6-flare":          "98fe7f8b337d6219bda868325336044b9aec709a272eed37cc6cc869ce9bd452",
+		"ycapi-gpt-image-2":                  "9a3a0a1e9e2d132a41ecd796fb692111736b4c0bc5c2f156440b24308be4a418",
+		"ycapi-mj_imagine":                   "126defe93d450d310abbfe146820d94eb271b12d0df8c038ac7cc97c60f91fb1",
+		"ycapi-gemini-nano-banana-2.1-image": "cce18f40e51a020b6ad192f592ce0806872485d5a1bc5d06ce6a6a0036a67efc",
+		"ycapi-gemini-3.1-flash-lite-image":  "f3ffa8b6e42c87b217a164c5738db9f3047ca0df37ed82d12b21c452eb9fa2df",
+	}
+	for _, old := range previous61cb.Models {
+		current, known := LookupMediaContract(old.ID)
+		digest := MediaContractSHA256(old)
+		if !known || expected61cb[old.ID] != digest || old.NativeID != current.NativeID || old.Kind != current.Kind || old.UpstreamPublicID != current.UpstreamPublicID || old.Available != current.Available {
+			panic("released61cb YCAPI protocol identity changed")
+		}
+		delete(expected61cb, old.ID)
+		registeredMediaContracts[old.ID][digest] = old
+	}
+	if len(expected61cb) != 0 {
+		panic("released61cb YCAPI protocol identities are missing")
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(previous63MediaContractData)) != "66e75fd75d101a364737ec769930d23f0b96c0b77e9f6512550d5a9b856a2809" {
 		panic("invalid released63 YCAPI protocol source")

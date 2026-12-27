@@ -1,0 +1,2704 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-12-25T03:34:54.842416+00:00",
+  "source_sha256": "70b469bd4099dedcb438c0c3c0339ef634488f4ae7413e5b4819f96621691b09",
+  "sources": [
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 170980,
+      "sha256": "e5195e9d31d906375d51d595f1c0be85c182f731d0614798d6d70988d4644318",
+      "checked_at": "2026-11-27T04:39:31.311079+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 315643,
+      "sha256": "5dfbb9d54b12eda7cc4d03974ef24d9134a9b5d6c583c00a92abc36dc89cb947",
+      "checked_at": "2026-11-27T04:39:31.834675+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 176071,
+      "sha256": "61a27aa9424f06b8fa3619eb43a48e40ed3be342a67d1be20af29fd20cce546c",
+      "checked_at": "2026-11-28T05:29:32.390472+00:00",
+      "server_date": "Sat, 28 Nov 2026 05:29:32 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 336155,
+      "sha256": "3ac5f707e2cab8a4391705de0a0a6d85ee1d74fa73b6e6a055b09c16defa044c",
+      "checked_at": "2026-11-28T05:29:32.408043+00:00",
+      "server_date": "Sat, 28 Nov 2026 05:29:32 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 175351,
+      "sha256": "0a0aac0a77986526fe191197060d369b49925c9a0fe0f303b63fec2a2498f1bb",
+      "checked_at": "2026-11-29T03:16:48.965565+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 336205,
+      "sha256": "e4beced9b43fd6f0c6a2165101d5f0034133d8787f3e1192452e15d66400f5af",
+      "checked_at": "2026-11-29T03:16:49.312037+00:00"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 175229,
+      "sha256": "400f70ce81091641d5f5eb8f1dd93a97de43c07909c6682cb14c53409532b3ec",
+      "checked_at": "2026-11-29T17:47:29.462483+00:00",
+      "server_date": "Sun, 29 Nov 2026 17:47:29 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 336648,
+      "sha256": "c3fdcbad12c963e456ef01d7215f6ff5ac0e65e34b3dce84113058ca063fbab8",
+      "checked_at": "2026-11-29T17:47:29.552774+00:00",
+      "server_date": "Sun, 29 Nov 2026 17:47:29 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 243666,
+      "sha256": "01df3db8590e91ce4e7fdc80e92f373c4e6e6795273567fa811232a8c5628ca7",
+      "checked_at": "2026-12-18T03:13:47.690245+00:00",
+      "server_date": "Fri, 18 Dec 2026 03:13:47 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 462347,
+      "sha256": "298ab60e2400d62249d8c56f26a36cd171609b90ed49749568004f0398fd8ce4",
+      "checked_at": "2026-12-18T03:13:49.446217+00:00",
+      "server_date": "Fri, 18 Dec 2026 03:13:49 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 462967,
+      "sha256": "f16c83f5c26df2a77fb60c06e0b0dd975007a1549e45acac4d26e839fb745356",
+      "checked_at": "2026-12-19T06:44:36.805113+00:00",
+      "server_date": "Sat, 19 Dec 2026 06:44:37 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=image",
+      "bytes": 244163,
+      "sha256": "f9a22e2e96cb10164d11f422de2d260e59ac386b736c1804ca9e161507702967",
+      "checked_at": "2026-12-20T07:27:53.214488+00:00",
+      "server_date": "Sun, 20 Dec 2026 07:27:52 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 465284,
+      "sha256": "313d9174dedc1703a68361224a54999891abea278aac543e9a432a8ed3883a08",
+      "checked_at": "2026-12-20T07:27:53.214488+00:00",
+      "server_date": "Sun, 20 Dec 2026 07:27:52 GMT"
+    },
+    {
+      "url": "https://ycapi.token6688.com/api/v1/public/logical-models?type=video",
+      "bytes": 546519,
+      "sha256": "77032e74e7f8cc499a9a4b7c34466b5ffb8497d30660431c90cc3765de88e43c",
+      "checked_at": "2026-12-25T03:34:54.842416+00:00",
+      "server_date": "Fri, 25 Dec 2026 03:34:54 GMT"
+    }
+  ],
+  "models": [
+    {
+      "id": "ycapi-gpt-image-2.6-flare",
+      "native_id": "gpt-image-2.6-flare",
+      "upstream_public_id": "gt-image-2.6-flare",
+      "kind": "image",
+      "name": "GT Image 2.6 Flare",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "1:1",
+          "description": "图片的宽高比例。",
+          "enum": [
+            "1:1",
+            "auto",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "5:4",
+            "4:5",
+            "16:9",
+            "9:16",
+            "21:9",
+            "9:21"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image."
+          },
+          "options": [
+            {
+              "description": "1024x1024 / 2048x2048 / 2880x2880",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "description": "由模型按画面内容选择比例 (有参考图时跟参考图形状)",
+              "description_en": "The model picks the ratio from the picture content (follows the shape of the reference image when there is one)",
+              "label": "自适应",
+              "label_en": "Adaptive",
+              "value": "auto"
+            },
+            {
+              "description": "1536x1024 / 3072x2048 / 3456x2304",
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "value": "3:2"
+            },
+            {
+              "description": "1024x1536 / 2048x3072 / 2304x3456",
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "value": "2:3"
+            },
+            {
+              "description": "1280x960 / 2560x1920 / 3200x2400",
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "value": "4:3"
+            },
+            {
+              "description": "960x1280 / 1920x2560 / 2400x3200",
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "value": "3:4"
+            },
+            {
+              "description": "1280x1024 / 2560x2048 / 3216x2576",
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "value": "5:4"
+            },
+            {
+              "description": "1024x1280 / 2048x2560 / 2576x3216",
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "value": "4:5"
+            },
+            {
+              "description": "1920x1088 / 2048x1152 / 3840x2160",
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "1088x1920 / 1152x2048 / 2160x3840",
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "description": "2016x864 / 2688x1152 / 3840x1648",
+              "label": "21:9 超宽",
+              "label_en": "21:9 Ultrawide",
+              "value": "21:9"
+            },
+            {
+              "description": "864x2016 / 1152x2688 / 1648x3840",
+              "label": "9:21 超长",
+              "label_en": "9:21 Extra tall",
+              "value": "9:21"
+            }
+          ],
+          "pixel_size": {
+            "multiple_of": 16,
+            "max_edge": 3840,
+            "aspect_max": 3,
+            "min_pixels": 1310720,
+            "max_pixels": 8294400
+          },
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "frame_count": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "gif"
+            ]
+          },
+          "default": 9,
+          "description": "GIF 动图的帧数 2–16，默认 9 帧；帧数越多动作越细，每帧画面越小。",
+          "label": {
+            "en": "Frame count",
+            "zh": "动图帧数"
+          },
+          "localized_description": {
+            "en": "Number of frames in the GIF, 2-16, default 9; more frames give finer motion but a smaller picture per frame."
+          },
+          "max": 16,
+          "min": 2,
+          "required": false,
+          "type": "int",
+          "ui_widget": "slider"
+        },
+        "frame_duration_ms": {
+          "affects_l2": false,
+          "available_when": {
+            "output_format": [
+              "gif"
+            ]
+          },
+          "default": 200,
+          "description": "GIF 每一帧停留的时间，单位毫秒，20–655350，默认 200；数值越小播放越快。",
+          "label": {
+            "en": "Frame duration (ms)",
+            "zh": "每帧时长（毫秒）"
+          },
+          "localized_description": {
+            "en": "How long each GIF frame stays on screen, in milliseconds, 20-655350, default 200; a smaller value plays faster."
+          },
+          "max": 655350,
+          "min": 20,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传图片作为参考",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Upload images as references."
+          },
+          "max_bytes": 26214400,
+          "max_items": 16,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "image-edit",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传 1 张待编辑图, AI 按提示词改写",
+              "description_en": "Upload 1 image to edit; the AI rewrites it according to the prompt",
+              "label": "图编辑",
+              "label_en": "Image edit",
+              "ref_max": 1,
+              "value": "image-edit"
+            },
+            {
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "moderation": {
+          "affects_l2": false,
+          "default": "low",
+          "description": "宽松：减少对合规内容的误拦截（默认）；标准：使用模型默认审核强度。",
+          "enum": [
+            "low",
+            "auto"
+          ],
+          "label": {
+            "en": "Moderation",
+            "zh": "内容审核"
+          },
+          "localized_description": {
+            "en": "Relaxed: fewer false blocks on compliant content (default); Standard: uses the model's default moderation strength."
+          },
+          "options": [
+            {
+              "description": "减少误拦截（默认）",
+              "description_en": "Fewer false blocks (default)",
+              "is_default": true,
+              "label": "宽松",
+              "label_en": "Relaxed",
+              "value": "low"
+            },
+            {
+              "description": "模型默认审核强度",
+              "description_en": "The model's default moderation strength",
+              "label": "标准",
+              "label_en": "Standard",
+              "value": "auto"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "output_format": {
+          "affects_l2": false,
+          "default": "jpeg",
+          "description": "PNG 无损，文件较大；JPEG 体积小，适合分享与快速加载；GIF 为循环动图；SVG 为矢量图，可任意缩放不失真。",
+          "enum": [
+            "png",
+            "jpeg",
+            "gif",
+            "svg"
+          ],
+          "label": {
+            "en": "Output format",
+            "zh": "输出格式"
+          },
+          "localized_description": {
+            "en": "PNG is lossless and the file is larger; JPEG is smaller and suits sharing and fast loading; GIF is a looping animation; SVG is a vector image that scales without losing quality."
+          },
+          "options": [
+            {
+              "description": "无损，体积大",
+              "description_en": "Lossless, large size",
+              "label": "PNG",
+              "value": "png"
+            },
+            {
+              "description": "有损，体积小",
+              "description_en": "Lossy, small size",
+              "is_default": true,
+              "label": "JPEG",
+              "value": "jpeg"
+            },
+            {
+              "description": "循环动图，尺寸由帧数决定，不支持选比例和分辨率",
+              "description_en": "Looping animation; the size is decided by the frame count; ratio and resolution cannot be chosen",
+              "label": "GIF 动图",
+              "label_en": "Animated GIF",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 9
+              },
+              "value": "gif"
+            },
+            {
+              "description": "矢量图，可任意缩放不失真，不支持选比例、分辨率和画质",
+              "description_en": "Vector image, scales without distortion; ratio, resolution and quality cannot be chosen",
+              "label": "SVG 矢量图",
+              "label_en": "SVG vector graphic",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 9
+              },
+              "value": "svg"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "quality": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "low",
+          "description": "生成图片的质量。档位越高细节越好、价格越高。",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "label": {
+            "en": "Image quality",
+            "zh": "图片质量"
+          },
+          "localized_description": {
+            "en": "Quality of the generated image. A higher level gives better detail and a higher price."
+          },
+          "options": [
+            {
+              "description": "成本最低",
+              "description_en": "Lowest cost",
+              "is_default": true,
+              "label": "低",
+              "label_en": "Low",
+              "lane_coverage": {
+                "supported": 7,
+                "total": 9
+              },
+              "value": "low"
+            },
+            {
+              "description": "均衡",
+              "description_en": "Balanced",
+              "label": "中",
+              "label_en": "Medium",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 9
+              },
+              "value": "medium"
+            },
+            {
+              "description": "细节与质感更好",
+              "description_en": "Better detail and texture",
+              "label": "高",
+              "label_en": "High",
+              "lane_coverage": {
+                "supported": 8,
+                "total": 9
+              },
+              "value": "high"
+            },
+            {
+              "description": "生成更精细、出图更慢，价格明显更高",
+              "description_en": "Finer generation, slower output; the price is clearly higher",
+              "label": "超高",
+              "label_en": "Ultra",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 9
+              },
+              "value": "xhigh"
+            },
+            {
+              "description": "生成最精细、出图最慢，价格最高",
+              "description_en": "Finest generation, slowest output, highest price",
+              "label": "极致",
+              "label_en": "Extreme",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 9
+              },
+              "value": "max"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "resolution": {
+          "affects_l2": true,
+          "available_when": {
+            "output_format": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "default": "4K",
+          "description": "图片清晰度。部分比例只能选部分分辨率。",
+          "enum": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Image sharpness. Some aspect ratios offer only some resolutions."
+          },
+          "options": [
+            {
+              "description": "约1024像素，生成速度快",
+              "description_en": "About 1024 pixels, fast generation",
+              "label": "1K 标清",
+              "label_en": "1K SD",
+              "value": "1K"
+            },
+            {
+              "description": "约2048像素，画质清晰",
+              "description_en": "About 2048 pixels, sharp image quality",
+              "label": "2K 高清",
+              "label_en": "2K HD",
+              "value": "2K"
+            },
+            {
+              "description": "约2880-3840像素，超高清",
+              "description_en": "About 2880-3840 pixels, ultra HD",
+              "is_default": true,
+              "label": "4K 超清",
+              "label_en": "4K Ultra HD",
+              "value": "4K"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 32000,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-gpt-image-2",
+      "native_id": "gpt-image-2",
+      "upstream_public_id": "gt-image-2",
+      "kind": "image",
+      "name": "GT Image 2",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": true,
+          "default": "1:1",
+          "description": "图片的宽高比例。与 size(像素串, 兼容老 API) 二选一。",
+          "enum": [
+            "1:1",
+            "auto",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "5:4",
+            "4:5",
+            "16:9",
+            "9:16",
+            "21:9",
+            "9:21"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image. Use either this or size (pixel string, kept for the old API)."
+          },
+          "options": [
+            {
+              "description": "1024x1024 / 2048x2048 / 2880x2880",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "description": "由模型按画面内容自动选择比例(有参考图时跟参考图形状)",
+              "description_en": "The model picks the ratio automatically from the picture content (follows the shape of the reference image when there is one)",
+              "label": "自适应",
+              "label_en": "Adaptive",
+              "value": "auto"
+            },
+            {
+              "description": "1536x1024 / 3072x2048 / 3456x2304",
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "value": "3:2"
+            },
+            {
+              "description": "1024x1536 / 2048x3072 / 2304x3456",
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "value": "2:3"
+            },
+            {
+              "description": "1280x960 / 2560x1920 / 3200x2400",
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "value": "4:3"
+            },
+            {
+              "description": "960x1280 / 1920x2560 / 2400x3200",
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "value": "3:4"
+            },
+            {
+              "description": "1280x1024 / 2560x2048 / 3216x2576",
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "value": "5:4"
+            },
+            {
+              "description": "1024x1280 / 2048x2560 / 2576x3216",
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "value": "4:5"
+            },
+            {
+              "description": "1920x1088 / 2048x1152 / 3840x2160",
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "1088x1920 / 1152x2048 / 2160x3840",
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "description": "2016x864 / 2688x1152 / 3840x1648",
+              "label": "21:9 超宽",
+              "label_en": "21:9 Ultrawide",
+              "value": "21:9"
+            },
+            {
+              "description": "864x2016 / 1152x2688 / 1648x3840",
+              "label": "9:21 超长",
+              "label_en": "9:21 Extra tall",
+              "value": "9:21"
+            }
+          ],
+          "pixel_size": {
+            "multiple_of": 16,
+            "max_edge": 3840,
+            "aspect_max": 3,
+            "min_pixels": 1310720,
+            "max_pixels": 8294400
+          },
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传图片作为参考",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Upload images as references."
+          },
+          "max_bytes": 26214400,
+          "max_items": 16,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "image-edit",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传 1 张待编辑图, AI 按提示词改写",
+              "description_en": "Upload 1 image to edit; the AI rewrites it according to the prompt",
+              "label": "图编辑",
+              "label_en": "Image edit",
+              "ref_max": 1,
+              "value": "image-edit"
+            },
+            {
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "lane_coverage": {
+                "supported": 15,
+                "total": 16
+              },
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "output_format": {
+          "affects_l2": false,
+          "default": "jpeg",
+          "description": "PNG 无损，文件较大；JPEG 体积小，适合分享与快速加载。",
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "label": {
+            "en": "Output format",
+            "zh": "输出格式"
+          },
+          "localized_description": {
+            "en": "PNG is lossless and the file is larger; JPEG is smaller and suits sharing and fast loading."
+          },
+          "options": [
+            {
+              "description": "无损，体积大",
+              "description_en": "Lossless, large size",
+              "label": "PNG",
+              "value": "png"
+            },
+            {
+              "description": "有损，体积小",
+              "description_en": "Lossy, small size",
+              "is_default": true,
+              "label": "JPEG",
+              "value": "jpeg"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "quality": {
+          "affects_l2": true,
+          "default": "high",
+          "description": "生成图片的质量。推荐 auto，由模型自动决定。",
+          "enum": [
+            "auto",
+            "high",
+            "medium",
+            "low"
+          ],
+          "label": {
+            "en": "Image quality",
+            "zh": "图片质量"
+          },
+          "localized_description": {
+            "en": "Quality of the generated image. auto is recommended and lets the model decide."
+          },
+          "options": [
+            {
+              "label": "自适应",
+              "label_en": "Adaptive",
+              "value": "auto"
+            },
+            {
+              "is_default": true,
+              "label": "高",
+              "label_en": "High",
+              "value": "high"
+            },
+            {
+              "label": "中",
+              "label_en": "Medium",
+              "value": "medium"
+            },
+            {
+              "label": "低",
+              "label_en": "Low",
+              "value": "low"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "resolution": {
+          "affects_l2": true,
+          "default": "4K",
+          "description": "图片清晰度。三档对全部比例可用。",
+          "enum": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Image sharpness. All three levels are available for every aspect ratio."
+          },
+          "options": [
+            {
+              "description": "约1024像素，生成速度快",
+              "description_en": "About 1024 pixels, fast generation",
+              "label": "1K 标清",
+              "label_en": "1K SD",
+              "value": "1K"
+            },
+            {
+              "description": "约2048像素，画质清晰",
+              "description_en": "About 2048 pixels, sharp image quality",
+              "label": "2K 高清",
+              "label_en": "2K HD",
+              "value": "2K"
+            },
+            {
+              "description": "约2880-3840像素，超高清",
+              "description_en": "About 2880-3840 pixels, ultra HD",
+              "is_default": true,
+              "label": "4K 超清",
+              "label_en": "4K Ultra HD",
+              "value": "4K"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 50000,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-mj_imagine",
+      "native_id": "mj_imagine",
+      "upstream_public_id": "mj-img",
+      "kind": "image",
+      "name": "MJ",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图",
+        "多图融合"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "default": "1:1",
+          "description": "图片的宽高比例",
+          "enum": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "4:3",
+            "3:4",
+            "3:2",
+            "2:3",
+            "4:5",
+            "5:4",
+            "21:9"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image."
+          },
+          "options": [
+            {
+              "description": "正方形图片",
+              "description_en": "Square image",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "description": "宽屏横版图片",
+              "description_en": "Widescreen landscape image",
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "竖版图片",
+              "description_en": "Portrait image",
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "description": "经典横版比例",
+              "description_en": "Classic landscape ratio",
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "value": "4:3"
+            },
+            {
+              "description": "经典竖版比例",
+              "description_en": "Classic portrait ratio",
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "value": "3:4"
+            },
+            {
+              "description": "单反相机比例",
+              "description_en": "DSLR ratio",
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "value": "3:2"
+            },
+            {
+              "description": "竖版单反比例",
+              "description_en": "Portrait DSLR ratio",
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "value": "2:3"
+            },
+            {
+              "description": "社交媒体常用",
+              "description_en": "Common on social media",
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "value": "4:5"
+            },
+            {
+              "description": "横版社交比例",
+              "description_en": "Landscape social ratio",
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "value": "5:4"
+            },
+            {
+              "description": "电影级超宽比例",
+              "description_en": "Cinematic ultra-wide ratio",
+              "label": "21:9 超宽屏",
+              "label_en": "21:9 Ultrawide",
+              "value": "21:9"
+            }
+          ],
+          "required": true,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "bot_type": {
+          "affects_l2": false,
+          "default": "MID_JOURNEY",
+          "description": "选择 MJ 主引擎或 Niji 动漫引擎",
+          "enum": [
+            "MID_JOURNEY",
+            "NIJI_JOURNEY"
+          ],
+          "label": {
+            "en": "Engine",
+            "zh": "模型引擎"
+          },
+          "localized_description": {
+            "en": "Choose the MJ main engine or the Niji anime engine."
+          },
+          "options": [
+            {
+              "description": "擅长写实、电影感、艺术性强的图片",
+              "description_en": "Good at realistic, cinematic and artistic images",
+              "is_default": true,
+              "label": "MJ 写实模式",
+              "label_en": "MJ (realistic)",
+              "value": "MID_JOURNEY"
+            },
+            {
+              "description": "擅长动漫、二次元、插画风格的图片",
+              "description_en": "Good at anime, 2D and illustration-style images",
+              "label": "Niji 动漫模式",
+              "label_en": "Niji (anime)",
+              "value": "NIJI_JOURNEY"
+            }
+          ],
+          "required": true,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "chaos": {
+          "affects_l2": false,
+          "default": "0",
+          "description": "变化多样性，0=稳定一致，100=差异很大",
+          "enum": [
+            "0",
+            "5",
+            "10",
+            "15",
+            "20",
+            "25",
+            "30",
+            "35",
+            "40",
+            "45",
+            "50",
+            "55",
+            "60",
+            "65",
+            "70",
+            "75",
+            "80",
+            "85",
+            "90",
+            "95",
+            "100"
+          ],
+          "label": {
+            "en": "Chaos",
+            "zh": "混乱度"
+          },
+          "localized_description": {
+            "en": "Variation diversity: 0 = stable and consistent, 100 = very different."
+          },
+          "max": 100,
+          "min": 0,
+          "options": [
+            {
+              "description": "每次生成结果相似，推荐新手",
+              "description_en": "Results are similar each time, recommended for beginners",
+              "is_default": true,
+              "label": "0 稳定",
+              "label_en": "0 Stable",
+              "value": "0"
+            },
+            {
+              "description": "轻微随机性",
+              "description_en": "Slight randomness",
+              "label": "5 轻微变化",
+              "label_en": "5 Slight variation",
+              "value": "5"
+            },
+            {
+              "description": "轻微随机性",
+              "description_en": "Slight randomness",
+              "label": "10 轻微变化",
+              "label_en": "10 Slight variation",
+              "value": "10"
+            },
+            {
+              "description": "轻微随机性",
+              "description_en": "Slight randomness",
+              "label": "15 轻微变化",
+              "label_en": "15 Slight variation",
+              "value": "15"
+            },
+            {
+              "description": "轻微随机性",
+              "description_en": "Slight randomness",
+              "label": "20 轻微变化",
+              "label_en": "20 Slight variation",
+              "value": "20"
+            },
+            {
+              "description": "轻微随机性",
+              "description_en": "Slight randomness",
+              "label": "25 轻微变化",
+              "label_en": "25 Slight variation",
+              "value": "25"
+            },
+            {
+              "description": "中等随机性",
+              "description_en": "Medium randomness",
+              "label": "30 中等变化",
+              "label_en": "30 Moderate variation",
+              "value": "30"
+            },
+            {
+              "description": "中等随机性",
+              "description_en": "Medium randomness",
+              "label": "35 中等变化",
+              "label_en": "35 Moderate variation",
+              "value": "35"
+            },
+            {
+              "description": "中等随机性",
+              "description_en": "Medium randomness",
+              "label": "40 中等变化",
+              "label_en": "40 Moderate variation",
+              "value": "40"
+            },
+            {
+              "description": "中等随机性",
+              "description_en": "Medium randomness",
+              "label": "45 中等变化",
+              "label_en": "45 Moderate variation",
+              "value": "45"
+            },
+            {
+              "description": "中等随机性",
+              "description_en": "Medium randomness",
+              "label": "50 中等变化",
+              "label_en": "50 Moderate variation",
+              "value": "50"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "55 大变化",
+              "label_en": "55 High variation",
+              "value": "55"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "60 大变化",
+              "label_en": "60 High variation",
+              "value": "60"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "65 大变化",
+              "label_en": "65 High variation",
+              "value": "65"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "70 大变化",
+              "label_en": "70 High variation",
+              "value": "70"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "75 大变化",
+              "label_en": "75 High variation",
+              "value": "75"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "80 大变化",
+              "label_en": "80 High variation",
+              "value": "80"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "85 大变化",
+              "label_en": "85 High variation",
+              "value": "85"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "90 大变化",
+              "label_en": "90 High variation",
+              "value": "90"
+            },
+            {
+              "description": "较大随机性",
+              "description_en": "Larger randomness",
+              "label": "95 大变化",
+              "label_en": "95 High variation",
+              "value": "95"
+            },
+            {
+              "description": "每次结果差异很大",
+              "description_en": "Results vary greatly each time",
+              "label": "100 最大变化",
+              "label_en": "100 Max variation",
+              "value": "100"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "cref": {
+          "affects_l2": false,
+          "available_when": {
+            "version": [
+              "6",
+              "6.1",
+              "7"
+            ]
+          },
+          "description": "让生成的人物保持成同一个角色（换场景/换动作不换脸）。填公网可访问的图片地址，可直接用本站已生成图片的链接。仅 v6 / v6.1 可用（v7 起 MJ 官方已移除该参数）",
+          "label": {
+            "en": "Character reference URL",
+            "zh": "角色参考图链接"
+          },
+          "localized_description": {
+            "en": "Keep the generated person as the same character (change scene / action without changing the face). Fill in a publicly accessible image URL; you can use the link of an image already generated on this site directly. Available only for v6 / v6.1 (MJ officially removed this parameter from v7)."
+          },
+          "required": false,
+          "type": "string",
+          "ui_widget": "input",
+          "value_format": "http_url"
+        },
+        "cw": {
+          "affects_l2": false,
+          "available_when": {
+            "version": [
+              "6",
+              "6.1",
+              "7"
+            ]
+          },
+          "default": "100",
+          "description": "配合角色参考图使用：0 = 只保留脸，100 = 连发型和服装一起保留。仅 v6 / v6.1 可用",
+          "enum": [
+            "0",
+            "50",
+            "100"
+          ],
+          "label": {
+            "en": "Character weight",
+            "zh": "角色相似度"
+          },
+          "localized_description": {
+            "en": "Used with a character reference image: 0 = keep only the face, 100 = keep the hairstyle and clothing as well. Available only for v6 / v6.1."
+          },
+          "options": [
+            {
+              "description": "服装发型可自由变化",
+              "description_en": "Clothing and hairstyle can change freely",
+              "label": "0 只保留脸",
+              "label_en": "0 Face only",
+              "value": "0"
+            },
+            {
+              "description": "部分保留造型",
+              "description_en": "Partly keeps the look",
+              "label": "50 中等",
+              "label_en": "50 Medium",
+              "value": "50"
+            },
+            {
+              "description": "脸+发型+服装都保留",
+              "description_en": "Keeps the face, hairstyle and clothing",
+              "is_default": true,
+              "label": "100 完整保留",
+              "label_en": "100 Full",
+              "value": "100"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "draft": {
+          "affects_l2": false,
+          "available_when": {
+            "version": [
+              "7",
+              "8.1"
+            ]
+          },
+          "default": false,
+          "description": "更快出图、成本更低，画质略降，适合先大量比稿再挑。仅 v7 / v8.1 支持；未选版本时自动按 v8.1 生成",
+          "label": {
+            "en": "Draft mode",
+            "zh": "草图模式"
+          },
+          "localized_description": {
+            "en": "Faster output and lower cost with slightly lower quality, suited to producing many drafts first and then picking. Supported only by v7 / v8.1; if no version is chosen it generates with v8.1 automatically."
+          },
+          "required": false,
+          "type": "bool",
+          "ui_widget": "switch"
+        },
+        "extra": {
+          "affects_l2": false,
+          "description": "给熟悉 MJ 的用户：直接填官方参数原样追加，如 --sameseed。⚠ 三条硬规则：① 必须双横线（--sameseed 对，-sameseed 错，会被 MJ 直接拒）；② 上面已有独立字段的参数（比例/版本/风格/种子等）请用对应字段，不要在这里或 prompt 里重复写，重复会冲突；③ 不允许改变出图张数或任务类型的参数（--repeat/--video）；速度档（--fast/--turbo/--relax）会被自动去掉，不影响出图内容",
+          "label": {
+            "en": "Advanced parameters",
+            "zh": "高级参数"
+          },
+          "localized_description": {
+            "en": "For users familiar with MJ: fill in official parameters and they are appended as is, e.g. --sameseed. Note three hard rules: (1) double hyphens are required (--sameseed is right, -sameseed is wrong and is rejected by MJ outright); (2) for parameters that already have their own field above (ratio / version / style / seed etc.), use that field and do not repeat them here or in the prompt, as repeating them conflicts; (3) parameters that change the number of images or the task type (--repeat / --video) are not allowed; speed tiers (--fast / --turbo / --relax) are removed automatically and do not affect the output."
+          },
+          "required": false,
+          "type": "string",
+          "ui_widget": "input"
+        },
+        "hd": {
+          "affects_l2": false,
+          "available_when": {
+            "version": [
+              "",
+              "8.1",
+              "8.2",
+              "8"
+            ]
+          },
+          "default": false,
+          "description": "开启后出图分辨率大幅提升，不额外收费。仅 v8.1 / v8.2 / Niji 8 支持；未选版本时自动按 v8.1 生成，Niji 动漫模式请选版本 8",
+          "label": {
+            "en": "HD",
+            "zh": "HD 高清"
+          },
+          "localized_description": {
+            "en": "When on, the output resolution rises considerably at no extra charge. Supported only by v8.1 / v8.2 / Niji 8; if no version is chosen it generates with v8.1 automatically, and for Niji anime mode choose version 8."
+          },
+          "required": false,
+          "type": "bool",
+          "ui_widget": "switch"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "文生图模式：上传1-4张作为垫图参考（参考其风格、氛围与构图，不是复刻原图；想更贴近就调高“参考图权重”）；多图融合模式：上传2-4张进行 Blend 混合（必填）",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Text-to-image mode: upload 1-4 images as image-prompt references (they reference style, atmosphere and composition, not a copy of the original; raise the \"reference image weight\" to stay closer); multi-image fusion mode: upload 2-4 images for a Blend (required)."
+          },
+          "max_items": 4,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "iw": {
+          "affects_l2": false,
+          "default": "2",
+          "description": "仅在上传了参考图片时生效：越大越贴近参考图，越小越自由发挥。注意垫图是“参考风格与氛围”，不是复刻原图；想保持同一个人物请用角色参考图，想沿用画风请用风格参考图",
+          "enum": [
+            "0.5",
+            "1",
+            "2",
+            "3"
+          ],
+          "label": {
+            "en": "Image weight",
+            "zh": "参考图权重"
+          },
+          "localized_description": {
+            "en": "Takes effect only when reference images are uploaded: a larger value sticks closer to the reference image, a smaller value gives the model more freedom. Note that an image prompt is a \"reference for style and atmosphere\", not a copy of the original; to keep the same character use a character reference image, and to keep an art style use a style reference image."
+          },
+          "options": [
+            {
+              "description": "基本按描述发挥，参考图只作轻微提示",
+              "description_en": "Mostly follows the description; the reference image is only a light hint",
+              "label": "0.5 自由",
+              "label_en": "0.5 Loose",
+              "value": "0.5"
+            },
+            {
+              "description": "MJ 原生默认，参考图影响较弱",
+              "description_en": "MJ native default; the reference image has a weak influence",
+              "label": "1 较弱",
+              "label_en": "1 Weak",
+              "value": "1"
+            },
+            {
+              "description": "明显贴近参考图，推荐",
+              "description_en": "Clearly close to the reference image, recommended",
+              "is_default": true,
+              "label": "2 贴近",
+              "label_en": "2 Close",
+              "value": "2"
+            },
+            {
+              "description": "最大程度保留参考图的构图与配色",
+              "description_en": "Keeps the composition and colors of the reference image as much as possible",
+              "label": "3 最贴近",
+              "label_en": "3 Closest",
+              "value": "3"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "ref_max": 4,
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传多张参考图, AI 融合主体/风格生成",
+              "description_en": "Upload multiple reference images; the AI blends the subject / style to generate",
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "prompt_optional": true,
+              "ref_max": 4,
+              "ref_min": 2,
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "negative_prompt": {
+          "affects_l2": false,
+          "description": "不想出现在画面里的东西，逗号分隔（如：文字, 水印, 多余的手）。不能填 -- 开头的参数",
+          "label": {
+            "en": "Negative prompt",
+            "zh": "排除内容"
+          },
+          "localized_description": {
+            "en": "Things you do not want in the picture, comma-separated (for example: text, watermark, extra hands). Parameters starting with -- cannot be entered."
+          },
+          "required": false,
+          "type": "string",
+          "ui_widget": "textarea"
+        },
+        "output_format": {
+          "affects_l2": false,
+          "default": "jpeg",
+          "description": "PNG 无损，文件较大；JPEG 体积小，适合分享与快速加载。",
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "label": {
+            "en": "Output format",
+            "zh": "输出格式"
+          },
+          "localized_description": {
+            "en": "PNG is lossless and the file is larger; JPEG is smaller and suits sharing and fast loading."
+          },
+          "options": [
+            {
+              "description": "无损，体积大",
+              "description_en": "Lossless, large size",
+              "label": "PNG",
+              "value": "png"
+            },
+            {
+              "description": "有损，体积小",
+              "description_en": "Lossy, small size",
+              "is_default": true,
+              "label": "JPEG",
+              "value": "jpeg"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "quality": {
+          "affects_l2": true,
+          "default": "1",
+          "description": "图片精细度，数值越高生成越慢但质量越好；Niji 7 / Niji 8 不支持质量参数，选 Niji 动漫模式 + 版本 7 或 8 时不生效",
+          "enum": [
+            "0.25",
+            "0.5",
+            "1",
+            "2"
+          ],
+          "label": {
+            "en": "Quality",
+            "zh": "质量"
+          },
+          "localized_description": {
+            "en": "Image detail: the higher the value, the slower the generation and the better the quality; Niji 7 / Niji 8 do not support the quality parameter, which has no effect with Niji anime mode + version 7 or 8."
+          },
+          "options": [
+            {
+              "description": "最快速度，质量较低",
+              "description_en": "Fastest speed, lower quality",
+              "label": "0.25 快速",
+              "label_en": "0.25 Fast",
+              "value": "0.25"
+            },
+            {
+              "description": "平衡速度和质量",
+              "description_en": "Balances speed and quality",
+              "label": "0.5 标准",
+              "label_en": "0.5 Standard",
+              "value": "0.5"
+            },
+            {
+              "description": "默认质量，推荐新手使用",
+              "description_en": "Default quality, recommended for beginners",
+              "is_default": true,
+              "label": "1 高清",
+              "label_en": "1 HD",
+              "value": "1"
+            },
+            {
+              "description": "最高质量，耗时较长",
+              "description_en": "Highest quality, takes longer",
+              "label": "2 超清",
+              "label_en": "2 Ultra HD",
+              "value": "2"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "return_seed": {
+          "affects_l2": false,
+          "available_when": {
+            "mode": [
+              "text-to-image"
+            ]
+          },
+          "default": false,
+          "description": "开启后会返回这次出图用的随机种子（没填种子时自动生成一个），之后用相同描述 + 这个种子可以复现同一张图。不额外收费",
+          "label": {
+            "en": "Return seed",
+            "zh": "返回种子"
+          },
+          "localized_description": {
+            "en": "Returns the random seed used for this generation (one is picked for you if you didn't set a seed). Reuse the same prompt with this seed to reproduce the image. No extra charge.",
+            "zh": "开启后会返回这次出图用的随机种子（没填种子时自动生成一个），之后用相同描述 + 这个种子可以复现同一张图。不额外收费"
+          },
+          "required": false,
+          "type": "bool",
+          "ui_widget": "switch"
+        },
+        "seed": {
+          "affects_l2": false,
+          "description": "填相同种子 + 相同描述会生成几乎一样的图，用于复现或在同一张图上微调；留空则每次随机",
+          "label": {
+            "en": "Seed",
+            "zh": "随机种子"
+          },
+          "localized_description": {
+            "en": "The same seed + the same description generate nearly identical images, for reproducing or fine-tuning the same image; leave empty for a random seed each time."
+          },
+          "max": 4294967295,
+          "min": 0,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "sref": {
+          "affects_l2": false,
+          "description": "让生成的画面沿用这张图的美术风格（配色/笔触/质感），内容仍按你的描述来。填公网可访问的图片地址",
+          "label": {
+            "en": "Style reference URL",
+            "zh": "风格参考图链接"
+          },
+          "localized_description": {
+            "en": "Make the generated picture follow this image's art style (colors / brushwork / texture) while the content still follows your description. Fill in a publicly accessible image URL."
+          },
+          "required": false,
+          "type": "string",
+          "ui_widget": "input",
+          "value_format": "http_url"
+        },
+        "stop": {
+          "affects_l2": false,
+          "available_when": {
+            "version": [
+              "5.1",
+              "5.2",
+              "6",
+              "6.1"
+            ]
+          },
+          "default": "100",
+          "description": "在生成到一定进度时停下，得到更模糊柔和的效果。仅 v5-v6.1 / Niji 6 可用，其它版本会报错",
+          "enum": [
+            "50",
+            "80",
+            "100"
+          ],
+          "label": {
+            "en": "Stop early",
+            "zh": "提前停止"
+          },
+          "localized_description": {
+            "en": "Stop generating at a certain progress to get a blurrier, softer result. Available only for v5-v6.1 / Niji 6; other versions return an error."
+          },
+          "options": [
+            {
+              "description": "强烈的柔焦感",
+              "description_en": "Strong soft-focus look",
+              "label": "50% 很朦胧",
+              "label_en": "50% Very soft",
+              "value": "50"
+            },
+            {
+              "description": "轻微柔焦",
+              "description_en": "Slight soft focus",
+              "label": "80% 略柔化",
+              "label_en": "80% Slightly soft",
+              "value": "80"
+            },
+            {
+              "description": "完整生成（默认）",
+              "description_en": "Full generation (default)",
+              "is_default": true,
+              "label": "100% 不停止",
+              "label_en": "100% No stop",
+              "value": "100"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "style": {
+          "affects_l2": false,
+          "description": "默认 vs Raw 原始渲染",
+          "enum": [
+            "",
+            "raw"
+          ],
+          "label": {
+            "en": "Render mode",
+            "zh": "渲染模式"
+          },
+          "localized_description": {
+            "en": "Default vs Raw rendering."
+          },
+          "options": [
+            {
+              "description": "使用 MJ 默认渲染",
+              "description_en": "Use the default MJ rendering",
+              "is_default": true,
+              "label": "默认",
+              "label_en": "Default",
+              "value": ""
+            },
+            {
+              "description": "更写实、更少艺术加工",
+              "description_en": "More realistic, less artistic processing",
+              "label": "Raw 原始",
+              "label_en": "Raw",
+              "value": "raw"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "stylize": {
+          "affects_l2": false,
+          "default": "100",
+          "description": "艺术风格强度，0=写实，1000=极度艺术化",
+          "enum": [
+            "0",
+            "50",
+            "100",
+            "150",
+            "200",
+            "250",
+            "300",
+            "350",
+            "400",
+            "450",
+            "500",
+            "550",
+            "600",
+            "650",
+            "700",
+            "750",
+            "800",
+            "850",
+            "900",
+            "950",
+            "1000"
+          ],
+          "label": {
+            "en": "Stylize",
+            "zh": "风格化强度"
+          },
+          "localized_description": {
+            "en": "Strength of artistic style, 0 = realistic, 1000 = extremely artistic."
+          },
+          "max": 1000,
+          "min": 0,
+          "options": [
+            {
+              "description": "几乎不加艺术渲染，更贴合原图",
+              "description_en": "Almost no artistic rendering; stays closer to the original image",
+              "label": "0 写实",
+              "label_en": "0 Realistic",
+              "value": "0"
+            },
+            {
+              "description": "轻微艺术化",
+              "description_en": "Slightly artistic",
+              "label": "50 轻微",
+              "label_en": "50 Slight",
+              "value": "50"
+            },
+            {
+              "description": "默认风格化强度，推荐新手",
+              "description_en": "Default stylization strength, recommended for beginners",
+              "is_default": true,
+              "label": "100 默认",
+              "label_en": "100 Default",
+              "value": "100"
+            },
+            {
+              "description": "轻微艺术化",
+              "description_en": "Slightly artistic",
+              "label": "150 轻微",
+              "label_en": "150 Slight",
+              "value": "150"
+            },
+            {
+              "description": "轻微艺术化",
+              "description_en": "Slightly artistic",
+              "label": "200 轻微",
+              "label_en": "200 Slight",
+              "value": "200"
+            },
+            {
+              "description": "明显艺术化效果",
+              "description_en": "Clearly artistic effect",
+              "label": "250 中等",
+              "label_en": "250 Medium",
+              "value": "250"
+            },
+            {
+              "description": "明显艺术化效果",
+              "description_en": "Clearly artistic effect",
+              "label": "300 中等",
+              "label_en": "300 Medium",
+              "value": "300"
+            },
+            {
+              "description": "明显艺术化效果",
+              "description_en": "Clearly artistic effect",
+              "label": "350 中等",
+              "label_en": "350 Medium",
+              "value": "350"
+            },
+            {
+              "description": "明显艺术化效果",
+              "description_en": "Clearly artistic effect",
+              "label": "400 中等",
+              "label_en": "400 Medium",
+              "value": "400"
+            },
+            {
+              "description": "明显艺术化效果",
+              "description_en": "Clearly artistic effect",
+              "label": "450 中等",
+              "label_en": "450 Medium",
+              "value": "450"
+            },
+            {
+              "description": "强烈的艺术风格",
+              "description_en": "Strong artistic style",
+              "label": "500 强烈",
+              "label_en": "500 Strong",
+              "value": "500"
+            },
+            {
+              "description": "强烈的艺术风格",
+              "description_en": "Strong artistic style",
+              "label": "550 强烈",
+              "label_en": "550 Strong",
+              "value": "550"
+            },
+            {
+              "description": "强烈的艺术风格",
+              "description_en": "Strong artistic style",
+              "label": "600 强烈",
+              "label_en": "600 Strong",
+              "value": "600"
+            },
+            {
+              "description": "强烈的艺术风格",
+              "description_en": "Strong artistic style",
+              "label": "650 强烈",
+              "label_en": "650 Strong",
+              "value": "650"
+            },
+            {
+              "description": "强烈的艺术风格",
+              "description_en": "Strong artistic style",
+              "label": "700 强烈",
+              "label_en": "700 Strong",
+              "value": "700"
+            },
+            {
+              "description": "极强艺术表现",
+              "description_en": "Extremely strong artistic expression",
+              "label": "750 极强",
+              "label_en": "750 Very strong",
+              "value": "750"
+            },
+            {
+              "description": "极强艺术表现",
+              "description_en": "Extremely strong artistic expression",
+              "label": "800 极强",
+              "label_en": "800 Very strong",
+              "value": "800"
+            },
+            {
+              "description": "极强艺术表现",
+              "description_en": "Extremely strong artistic expression",
+              "label": "850 极强",
+              "label_en": "850 Very strong",
+              "value": "850"
+            },
+            {
+              "description": "极强艺术表现",
+              "description_en": "Extremely strong artistic expression",
+              "label": "900 极强",
+              "label_en": "900 Very strong",
+              "value": "900"
+            },
+            {
+              "description": "极强艺术表现",
+              "description_en": "Extremely strong artistic expression",
+              "label": "950 极强",
+              "label_en": "950 Very strong",
+              "value": "950"
+            },
+            {
+              "description": "最大艺术化，可能偏离描述",
+              "description_en": "Maximum artistry; may drift from the description",
+              "label": "1000 极致",
+              "label_en": "1000 Extreme",
+              "value": "1000"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "sw": {
+          "affects_l2": false,
+          "default": "100",
+          "description": "配合风格参考图使用：越大越像参考图的风格",
+          "enum": [
+            "0",
+            "100",
+            "500",
+            "1000"
+          ],
+          "label": {
+            "en": "Style weight",
+            "zh": "风格强度"
+          },
+          "localized_description": {
+            "en": "Used with a style reference image: the larger, the closer to the reference image's style."
+          },
+          "options": [
+            {
+              "description": "基本忽略参考风格",
+              "description_en": "Mostly ignores the reference style",
+              "label": "0 几乎不用",
+              "label_en": "0 Minimal",
+              "value": "0"
+            },
+            {
+              "description": "适中的风格迁移",
+              "description_en": "Moderate style transfer",
+              "is_default": true,
+              "label": "100 默认",
+              "label_en": "100 Default",
+              "value": "100"
+            },
+            {
+              "description": "明显沿用参考风格",
+              "description_en": "Clearly follows the reference style",
+              "label": "500 强烈",
+              "label_en": "500 Strong",
+              "value": "500"
+            },
+            {
+              "description": "最大程度复刻风格",
+              "description_en": "Replicates the style as much as possible",
+              "label": "1000 最强",
+              "label_en": "1000 Strongest",
+              "value": "1000"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "tile": {
+          "affects_l2": false,
+          "default": false,
+          "description": "生成可四方连续拼接的图案，用于做背景、贴图、布料花纹",
+          "label": {
+            "en": "Seamless tile",
+            "zh": "无缝平铺"
+          },
+          "localized_description": {
+            "en": "Generate a pattern that tiles seamlessly in all four directions, for backgrounds, textures and fabric prints."
+          },
+          "required": false,
+          "type": "bool",
+          "ui_widget": "switch"
+        },
+        "version": {
+          "affects_l2": false,
+          "description": "MJ 引擎版本；不选则跟随账号默认版本。⚠ Niji 动漫模式只接受 5 / 6 / 7 / 8 —— 选 6.1 或 8.1 / 8.2 会直接提交失败（不扣费）",
+          "enum": [
+            "",
+            "8.2",
+            "8.1",
+            "8",
+            "7",
+            "6.1",
+            "6",
+            "5.2",
+            "5.1"
+          ],
+          "label": {
+            "en": "Model version",
+            "zh": "模型版本"
+          },
+          "localized_description": {
+            "en": "MJ engine version; if not chosen it follows the account's default version. Note: Niji anime mode accepts only 5 / 6 / 7 / 8; choosing 6.1 or 8.1 / 8.2 fails to submit directly (not charged)."
+          },
+          "options": [
+            {
+              "description": "跟随账号当前版本",
+              "description_en": "Follows the version currently on your account",
+              "is_default": true,
+              "label": "默认",
+              "label_en": "Default",
+              "value": ""
+            },
+            {
+              "description": "画质与细节最好，支持 HD 高清；Niji 动漫模式不可用",
+              "description_en": "Best quality and detail, supports HD; not available in Niji anime mode",
+              "label": "v8.2 最新",
+              "label_en": "v8.2 Latest",
+              "value": "8.2"
+            },
+            {
+              "description": "支持 HD 高清；Niji 动漫模式不可用",
+              "description_en": "Supports HD; not available in Niji anime mode",
+              "label": "v8.1",
+              "value": "8.1"
+            },
+            {
+              "available_when": {
+                "bot_type": [
+                  "NIJI_JOURNEY"
+                ]
+              },
+              "description": "动漫插画最新版本，支持 HD 高清；仅 Niji 动漫模式可选",
+              "description_en": "Latest anime illustration version, supports HD; available in Niji anime mode only",
+              "label": "Niji 8 最新",
+              "label_en": "Niji 8 Latest",
+              "value": "8"
+            },
+            {
+              "description": "支持草图模式；Niji 动漫模式可选",
+              "description_en": "Supports sketch mode; available in Niji anime mode",
+              "label": "v7 / Niji 7",
+              "value": "7"
+            },
+            {
+              "description": "经典稳定版，支持提前停止；Niji 动漫模式不可用（Niji 请选 6、7 或 8）",
+              "description_en": "Classic stable version, supports early stop; not available in Niji anime mode (for Niji choose 6, 7 or 8)",
+              "label": "v6.1",
+              "value": "6.1"
+            },
+            {
+              "description": "Niji 动漫模式可选",
+              "description_en": "Available in Niji anime mode",
+              "label": "v6 / Niji 6",
+              "value": "6"
+            },
+            {
+              "description": "老版本，支持提前停止；Niji 动漫模式不可用",
+              "description_en": "Old version, supports early stop; not available in Niji anime mode",
+              "label": "v5.2",
+              "value": "5.2"
+            },
+            {
+              "description": "老版本，支持提前停止；Niji 动漫模式不可用",
+              "description_en": "Old version, supports early stop; not available in Niji anime mode",
+              "label": "v5.1",
+              "value": "5.1"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "weird": {
+          "affects_l2": false,
+          "default": "0",
+          "description": "越高越猎奇、越非常规；追求独特视觉时用，0 = 正常",
+          "enum": [
+            "0",
+            "250",
+            "1000",
+            "3000"
+          ],
+          "label": {
+            "en": "Weird",
+            "zh": "怪异度"
+          },
+          "localized_description": {
+            "en": "The higher, the more bizarre and unconventional; use it for a distinctive look, 0 = normal."
+          },
+          "options": [
+            {
+              "description": "不加怪异感",
+              "description_en": "No added weirdness",
+              "is_default": true,
+              "label": "0 正常",
+              "label_en": "0 Normal",
+              "value": "0"
+            },
+            {
+              "description": "略微独特",
+              "description_en": "Slightly distinctive",
+              "label": "250 轻微",
+              "label_en": "250 Slight",
+              "value": "250"
+            },
+            {
+              "description": "明显的非常规感",
+              "description_en": "Clearly unconventional",
+              "label": "1000 明显",
+              "label_en": "1000 Noticeable",
+              "value": "1000"
+            },
+            {
+              "description": "最大怪异度，可能偏离描述",
+              "description_en": "Maximum weirdness; may drift from the description",
+              "label": "3000 极致",
+              "label_en": "3000 Extreme",
+              "value": "3000"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 1980,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": "midjourney"
+    },
+    {
+      "id": "ycapi-gemini-nano-banana-2.1-image",
+      "native_id": "gemini-nano-banana-2.1-image",
+      "upstream_public_id": "gm-nb-2.1-image",
+      "kind": "image",
+      "name": "GM NB 2.1 Image",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图",
+        "4k",
+        "高清",
+        "香蕉"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "default": "1:1",
+          "description": "图片的宽高比例",
+          "enum": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "4:5",
+            "5:4",
+            "9:16",
+            "16:9",
+            "21:9",
+            "1:4",
+            "4:1",
+            "8:1"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image."
+          },
+          "options": [
+            {
+              "description": "1024x1024 / 2048x2048 / 4096x4096",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "description": "848x1264 / 1696x2528 / 3392x5056",
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "2:3"
+            },
+            {
+              "description": "1264x848 / 2528x1696 / 5056x3392",
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "3:2"
+            },
+            {
+              "description": "896x1200 / 1792x2400 / 3584x4800",
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "value": "3:4"
+            },
+            {
+              "description": "1200x896 / 2400x1792 / 4800x3584",
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "value": "4:3"
+            },
+            {
+              "description": "928x1152 / 1856x2304 / 3712x4608",
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "4:5"
+            },
+            {
+              "description": "1152x928 / 2304x1856 / 4608x3712",
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 6
+              },
+              "value": "5:4"
+            },
+            {
+              "description": "768x1376 / 1536x2752 / 3072x5504",
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "value": "9:16"
+            },
+            {
+              "description": "1376x768 / 2752x1536 / 5504x3072",
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "value": "16:9"
+            },
+            {
+              "description": "1584x672 / 3168x1344 / 6336x2688",
+              "label": "21:9 超宽屏",
+              "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "21:9"
+            },
+            {
+              "description": "1K 实测 512x2064",
+              "description_en": "1K measured 512x2064",
+              "label": "1:4 超竖版",
+              "label_en": "1:4 Extra tall",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "1:4"
+            },
+            {
+              "description": "1K 实测 2064x512",
+              "description_en": "1K measured 2064x512",
+              "label": "4:1 超横版",
+              "label_en": "4:1 Extra wide",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "4:1"
+            },
+            {
+              "description": "1K 实测 2928x352",
+              "description_en": "1K measured 2928x352",
+              "label": "8:1 极横版",
+              "label_en": "8:1 Ultra wide",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 6
+              },
+              "value": "8:1"
+            }
+          ],
+          "required": true,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传1-14张图片作为参考",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Upload 1-14 images as references."
+          },
+          "max_bytes": 10485760,
+          "max_items": 14,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "image-edit",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传 1 张待编辑图, AI 按提示词改写",
+              "description_en": "Upload 1 image to edit; the AI rewrites it according to the prompt",
+              "label": "图编辑",
+              "label_en": "Image edit",
+              "ref_max": 1,
+              "value": "image-edit"
+            },
+            {
+              "description": "上传多张参考图, AI 融合主体/风格生成",
+              "description_en": "Upload multiple reference images; the AI blends the subject / style to generate",
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "size": {
+          "affects_l2": true,
+          "default": "1K",
+          "description": "图片清晰度",
+          "enum": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Image sharpness."
+          },
+          "options": [
+            {
+              "description": "约1024像素，生成速度快",
+              "description_en": "About 1024 pixels, fast generation",
+              "is_default": true,
+              "label": "1K 标清",
+              "label_en": "1K SD",
+              "value": "1K"
+            },
+            {
+              "description": "约2048像素，画质清晰",
+              "description_en": "About 2048 pixels, sharp image quality",
+              "label": "2K 高清",
+              "label_en": "2K HD",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "2K"
+            },
+            {
+              "description": "约4096像素，超高画质",
+              "description_en": "About 4096 pixels, ultra-high image quality",
+              "label": "4K 超清",
+              "label_en": "4K Ultra HD",
+              "lane_coverage": {
+                "supported": 5,
+                "total": 6
+              },
+              "value": "4K"
+            }
+          ],
+          "required": true,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 0,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    },
+    {
+      "id": "ycapi-gemini-3.1-flash-lite-image",
+      "native_id": "gemini-3.1-flash-lite-image",
+      "upstream_public_id": "gm-3.1-flash-lite-image",
+      "kind": "image",
+      "name": "GM-3.1 Flash Lite Image",
+      "available": true,
+      "capabilities": [
+        "文生图",
+        "图生图",
+        "香蕉",
+        "极速"
+      ],
+      "param_schema": {
+        "aspect_ratio": {
+          "affects_l2": false,
+          "default": "1:1",
+          "description": "图片的宽高比例",
+          "enum": [
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "4:5",
+            "5:4",
+            "9:16",
+            "16:9",
+            "21:9"
+          ],
+          "label": {
+            "en": "Aspect ratio",
+            "zh": "图片比例"
+          },
+          "localized_description": {
+            "en": "Aspect ratio of the image."
+          },
+          "options": [
+            {
+              "description": "1024x1024",
+              "is_default": true,
+              "label": "1:1 正方形",
+              "label_en": "1:1 Square",
+              "value": "1:1"
+            },
+            {
+              "label": "2:3 竖版",
+              "label_en": "2:3 Portrait",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "2:3"
+            },
+            {
+              "label": "3:2 横版",
+              "label_en": "3:2 Landscape",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "3:2"
+            },
+            {
+              "label": "3:4 竖版",
+              "label_en": "3:4 Portrait",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "3:4"
+            },
+            {
+              "label": "4:3 横版",
+              "label_en": "4:3 Landscape",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "4:3"
+            },
+            {
+              "label": "4:5 竖版",
+              "label_en": "4:5 Portrait",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "4:5"
+            },
+            {
+              "label": "5:4 横版",
+              "label_en": "5:4 Landscape",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "5:4"
+            },
+            {
+              "label": "9:16 竖屏",
+              "label_en": "9:16 Portrait",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 5
+              },
+              "value": "9:16"
+            },
+            {
+              "label": "16:9 横屏",
+              "label_en": "16:9 Landscape",
+              "lane_coverage": {
+                "supported": 4,
+                "total": 5
+              },
+              "value": "16:9"
+            },
+            {
+              "label": "21:9 超宽屏",
+              "label_en": "21:9 Ultrawide",
+              "lane_coverage": {
+                "supported": 3,
+                "total": 5
+              },
+              "value": "21:9"
+            }
+          ],
+          "required": true,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        },
+        "count": {
+          "affects_l2": false,
+          "default": 1,
+          "description": "一次生成的图片数量（1-50）。",
+          "label": {
+            "en": "Count",
+            "zh": "生成数量"
+          },
+          "localized_description": {
+            "en": "Number of images to generate in one request (1-50)."
+          },
+          "max": 50,
+          "min": 1,
+          "required": false,
+          "type": "int",
+          "ui_widget": "input"
+        },
+        "images": {
+          "affects_l2": false,
+          "description": "上传参考图片作为图生图/编辑输入",
+          "label": {
+            "en": "Reference images",
+            "zh": "参考图片"
+          },
+          "localized_description": {
+            "en": "Upload reference images as input for image-to-image / editing."
+          },
+          "max_bytes": 10485760,
+          "max_items": 14,
+          "required": false,
+          "type": "upload",
+          "ui_widget": "upload"
+        },
+        "mode": {
+          "affects_l2": false,
+          "default": "text-to-image",
+          "description": "生成模式: text-to-image=纯文本生成图片 / image-edit=基于已有图片编辑 / multi-reference=基于多张参考图融合生成. 该模型支持的具体模式见下方可选值.",
+          "enum": [
+            "text-to-image",
+            "image-edit",
+            "multi-reference"
+          ],
+          "label": {
+            "en": "Mode",
+            "zh": "生成模式"
+          },
+          "localized_description": {
+            "en": "Generation mode: text-to-image = generate from text only / image-edit = edit based on an existing image / multi-reference = blend several reference images. The modes this model supports are listed in the options below."
+          },
+          "options": [
+            {
+              "description": "纯文本描述, AI 从零生成图片",
+              "description_en": "Plain-text description; the AI generates the image from scratch",
+              "is_default": true,
+              "label": "文生图",
+              "label_en": "Text to image",
+              "value": "text-to-image"
+            },
+            {
+              "description": "上传 1 张待编辑图, AI 按提示词改写",
+              "description_en": "Upload 1 image to edit; the AI rewrites it according to the prompt",
+              "label": "图编辑",
+              "label_en": "Image edit",
+              "ref_max": 1,
+              "value": "image-edit"
+            },
+            {
+              "description": "上传多张参考图, AI 融合主体/风格生成",
+              "description_en": "Upload multiple reference images; the AI blends the subject / style to generate",
+              "label": "多图融合",
+              "label_en": "Multi-image blend",
+              "value": "multi-reference"
+            }
+          ],
+          "required": false,
+          "type": "enum",
+          "ui_widget": "radio"
+        },
+        "size": {
+          "affects_l2": false,
+          "default": "1K",
+          "description": "图片清晰度（NB Lite 仅支持 1K）",
+          "enum": [
+            "1K"
+          ],
+          "label": {
+            "en": "Resolution",
+            "zh": "分辨率"
+          },
+          "localized_description": {
+            "en": "Image sharpness (NB Lite supports 1K only)."
+          },
+          "options": [
+            {
+              "description": "约1024像素",
+              "description_en": "About 1024 pixels",
+              "is_default": true,
+              "label": "1K 标清",
+              "label_en": "1K SD",
+              "value": "1K"
+            }
+          ],
+          "required": true,
+          "type": "enum",
+          "ui_widget": "dropdown"
+        }
+      },
+      "frame_reference_exclusive": false,
+      "max_prompt_chars": 50000,
+      "max_prompt_bytes": 0,
+      "masked_edit": false,
+      "prompt_syntax": ""
+    }
+  ]
+}

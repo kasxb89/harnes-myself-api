@@ -724,3 +724,149 @@ func TestMediaContractInvalidDefaultNeverSubstitutesAnExplicitSelection(t *testi
 		})
 	}
 }
+
+func TestMediaContractFiveImageRefreshRetainsOriginalBindingsAndValidatesCurrentControls(t *testing.T) {
+	var previous mediaContractSnapshot
+	require.NoError(t, common.Unmarshal(previous61cbMediaContractData, &previous))
+	require.Len(t, previous.Models, 5)
+	old := map[string]MediaContract{}
+	rows := []map[string]any{}
+	for _, released := range previous.Models {
+		digest := MediaContractSHA256(released)
+		recovered, found := ResolveMediaContract(released.ID, digest)
+		require.True(t, found)
+		assert.Equal(t, released, recovered)
+		assert.False(t, recovered.previousRules, "the exact released interpretation is not the df73 profile")
+		current, found := LookupMediaContract(released.ID)
+		require.True(t, found)
+		assert.NotEqual(t, digest, MediaContractSHA256(current))
+		assert.Equal(t, released.NativeID, current.NativeID)
+		assert.Equal(t, released.UpstreamPublicID, current.UpstreamPublicID)
+		assert.Equal(t, released.Available, current.Available)
+		assert.Equal(t, MediaContractIntents(released), MediaContractIntents(current))
+		_, wrongModel := ResolveMediaContract("ycapi-video-desubtitle", digest)
+		assert.False(t, wrongModel)
+		schema, projected := MediaContractSchemaFor(current)
+		require.True(t, projected)
+		fields, err := AssetFields(current)
+		require.NoError(t, err)
+		rows = append(rows, map[string]any{"id": current.ID, "contract": current, "contract_sha256": MediaContractSHA256(current),
+			"previous61cb_contract_sha256": digest, "parameters_schema": schema, "asset_fields": fields,
+			"intents": MediaContractIntents(current), "material_conditions": MediaContractMaterialConditions(current), "parameter_conditions": MediaContractParameterConditions(current)})
+		old[released.NativeID] = recovered
+	}
+	images := []string{}
+	metadata := map[string]MediaAssetMetadata{}
+	for i := range 14 {
+		ref := fmt.Sprintf("https://assets.invalid/five-original-image-%02d.png", i)
+		images = append(images, ref)
+		metadata[ref] = MediaAssetMetadata{Kind: "image", Bytes: 1024, Width: 1024, Height: 1024, MIMEType: "image/png", Format: "png"}
+	}
+	for _, example := range []struct {
+		model, field string
+		minimum      float64
+	}{
+		{"gpt-image-2", "aspect_ratio", 655360},
+		{"gpt-image-2.6-flare", "aspect_ratio", 1310720},
+	} {
+		current, found := LookupMediaContract(example.model)
+		require.True(t, found)
+		nativePixel := current.Parameters[example.field].Native["pixel_size"].(map[string]any)
+		assert.Equal(t, example.minimum, nativePixel["min_pixels"])
+		schema, projected := MediaContractSchemaFor(current)
+		require.True(t, projected)
+		projectedField := schema["properties"].(map[string]any)[example.field].(map[string]any)
+		assert.Equal(t, nativePixel, projectedField["x-ycapi-contract"].(map[string]any)["pixel_size"], "pixel-size metadata stays lossless; this does not claim custom-dimension execution support")
+	}
+	assert.Equal(t, float64(1310720), old["gpt-image-2"].Parameters["aspect_ratio"].Native["pixel_size"].(map[string]any)["min_pixels"])
+
+	examples := []map[string]any{}
+	type example struct {
+		name, model, revision string
+		intent                MediaRuntimeIntent
+		params                map[string]any
+		rejection             string
+		expected              map[string]any
+	}
+	cases := []example{
+		{"flash-text-no-references", "gemini-3.1-flash-lite-image", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "1:1"}, "", nil},
+		{"flash-eight-ordered-references", "gemini-3.1-flash-lite-image", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images[:8]}, "", nil},
+		{"flash-nine-references-rejected-not-trimmed", "gemini-3.1-flash-lite-image", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images[:9]}, "too many source assets", nil},
+		{"flash-edit-one-reference", "gemini-3.1-flash-lite-image", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "image-edit", "images": images[:1]}, "", nil},
+		{"flash-edit-two-remains-rejected", "gemini-3.1-flash-lite-image", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "image-edit", "images": images[:2]}, "selected mode", nil},
+		// Only exact historical resolution is proved here. A current binding
+		// still rejects nine; retaining fourteen is not a new-submit grant.
+		{"flash-original-fourteen-exact-contract-recovery", "gemini-3.1-flash-lite-image", "61cb", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images}, "", nil},
+		{"flash-original-unavailable-ratio-keeps-exact-history", "gemini-3.1-flash-lite-image", "61cb", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "21:9"}, "", nil},
+		{"gpt-image-original-selection-keeps4K", "gpt-image-2", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "1:1", "resolution": "4K"}, "", nil},
+		{"gpt-image-custom-dimensions-not-invented", "gpt-image-2", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "1024x640"}, "choice is unavailable", nil},
+		{"flare-newblank-keeps4K-and-opaque", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image"}, "", map[string]any{"resolution": "4K", "background": "opaque"}},
+		{"flare-png-transparent-keeps-selected2K-and-references", "gpt-image-2.6-flare", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "images": images[:2], "output_format": "png", "background": "transparent", "resolution": "2K"}, "", nil},
+		{"flare-jpeg-opaque", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "jpeg", "background": "opaque"}, "", nil},
+		{"flare-svg-background-rejected", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "svg", "background": "transparent"}, "background: field is unavailable", nil},
+		{"flare-gif-background-rejected", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "gif", "background": "opaque"}, "background: field is unavailable", nil},
+		{"flare-invalid-background-not-replaced", "gpt-image-2.6-flare", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "png", "background": "automatic"}, "choice is unavailable", nil},
+		{"flare-old-contract-has-no-new-background", "gpt-image-2.6-flare", "61cb", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "output_format": "png", "background": "transparent"}, "field is not declared", nil},
+		{"nb-auto-keeps-two-references", "gemini-nano-banana-2.1-image", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "aspect_ratio": "auto", "images": images[:2]}, "", nil},
+		{"nb-explicit-original-ratio-preserved", "gemini-nano-banana-2.1-image", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "9:16"}, "", nil},
+		{"nb-original-auto-remains-undeclared", "gemini-nano-banana-2.1-image", "61cb", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": "auto"}, "choice is unavailable", nil},
+		{"mj9-hd-thinking-exact-three-dependencies", "mj_imagine", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "bot_type": "MID_JOURNEY", "version": "9", "hd": true, "thinking": true}, "", nil},
+		{"mj9-explicit-thinking-false-preserved", "mj_imagine", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "bot_type": "MID_JOURNEY", "version": "9", "thinking": false}, "", nil},
+		{"mj9-multi-reference-rejected-without-dropping-images", "mj_imagine", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "version": "9", "images": images[:2]}, "choice is unavailable", nil},
+		{"mj-thinking-requires-main-engine", "mj_imagine", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "bot_type": "NIJI_JOURNEY", "version": "9", "thinking": true}, "thinking: field is unavailable", nil},
+		{"mj-thinking-requires-v9", "mj_imagine", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "version": "8.2", "thinking": true}, "thinking: field is unavailable", nil},
+		{"mj-thinking-requires-text-mode", "mj_imagine", "current", MediaIntentReference, map[string]any{"prompt": "Synthetic original scene", "mode": "multi-reference", "version": "8.2", "images": images[:2], "thinking": true}, "thinking: field is unavailable", nil},
+		{"mj-original-version9-remains-undeclared", "mj_imagine", "61cb", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "version": "9"}, "choice is unavailable", nil},
+		{"mj-existing-niji-version-rule-not-loosened", "mj_imagine", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "bot_type": "NIJI_JOURNEY", "version": "8.2"}, "selected engine", nil},
+		{"mj-thinking-native-flag-still-rejected", "mj_imagine", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "version": "9", "extra": "--thinking"}, "advanced", nil},
+	}
+	for _, ratio := range []string{"21:9", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4"} {
+		cases = append(cases, example{"flash-unavailable-ratio-" + ratio, "gemini-3.1-flash-lite-image", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": ratio}, "choice is unavailable", nil})
+	}
+	for _, ratio := range []string{"1:1", "9:16", "16:9"} {
+		cases = append(cases, example{"flash-available-ratio-" + ratio, "gemini-3.1-flash-lite-image", "current", MediaIntentText, map[string]any{"prompt": "Synthetic original scene", "mode": "text-to-image", "aspect_ratio": ratio}, "", nil})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			contract, found := LookupMediaContract(tc.model)
+			if tc.revision == "61cb" {
+				contract, found = old[tc.model]
+			}
+			require.True(t, found)
+			before, err := common.Marshal(tc.params)
+			require.NoError(t, err)
+			normalized, validationErr := ValidateMediaContractParamsFor(contract, tc.params, metadata)
+			row := map[string]any{"name": tc.name, "model": contract.ID, "contract_sha256": MediaContractSHA256(contract), "revision": tc.revision, "intent": tc.intent, "input": tc.params, "expected_rejection": tc.rejection}
+			if tc.rejection != "" {
+				require.ErrorContains(t, validationErr, tc.rejection)
+				assert.Nil(t, normalized)
+				row["rejected"], row["error"] = true, validationErr.Error()
+			} else {
+				require.NoError(t, validationErr)
+				wire, err := BuildMediaRuntimeRequestFor(contract, normalized, "synthetic-no-network", "synthetic-original-operation", tc.intent)
+				require.NoError(t, err)
+				for name, expected := range tc.expected {
+					assert.Equal(t, expected, normalized[name])
+				}
+				for _, name := range []string{"mode", "images", "resolution", "aspect_ratio", "output_format", "background", "bot_type", "version", "hd", "thinking"} {
+					if value, supplied := tc.params[name]; supplied {
+						assert.Equal(t, value, normalized[name])
+						assert.Equal(t, value, wire.Params[name])
+					}
+				}
+				row["normalized"], row["native_request"] = normalized, wire
+			}
+			after, err := common.Marshal(tc.params)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "original choices and reference ordering must never be changed")
+			row["input_bytes_unchanged"] = string(before) == string(after)
+			examples = append(examples, row)
+		})
+	}
+	encoded, err := common.Marshal(map[string]any{"synthetic": true,
+		"layer": "actual Go contract/schema/validation/normalization export; not an HTTP controller or supplier generation", "source_binding_sha256": reviewedMediaContractSourceSHA256,
+		"target_count": len(rows), "models": rows, "examples": examples, "asset_metadata": metadata,
+		"network_calls": 0, "generation_posts": 0, "wallet_writes": 0, "execution_qualified": false})
+	require.NoError(t, err)
+	t.Logf("YC_FIVE_IMAGE_CONTRACT_EXPORT %s", encoded)
+}

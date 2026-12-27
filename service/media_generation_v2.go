@@ -185,7 +185,7 @@ func mediaGenerationModelsForRecords(c *gin.Context, records map[string]model.Pu
 		return []map[string]any{}, nil
 	}
 	plugin, pluginReady := jsplugin.DefaultRegistry.Get("ycapi")
-	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"}, plugin.Meta.Version) {
+	if !pluginReady || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.0.10"}, plugin.Meta.Version) {
 		return []map[string]any{}, nil
 	}
 	// A single request-local read replaces one Count per candidate route when
@@ -916,7 +916,7 @@ func QuoteMediaGeneration(c *gin.Context, request MediaGenerationRequest) (*mode
 	maximumCredits, _ := decimal.NewFromString(vendorCost.MaximumCredits)
 	facts["vendor_credits"] = maximumCredits.InexactFloat64()
 	plugin, ok := jsplugin.DefaultRegistry.Get("ycapi")
-	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"}, plugin.Meta.Version) || vendorCost != nil && !slices.Contains([]string{"1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9"}, plugin.Meta.Version) {
+	if !ok || !slices.Contains([]string{"1.0.4", "1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.0.10"}, plugin.Meta.Version) || vendorCost != nil && !slices.Contains([]string{"1.0.5", "1.0.6", "1.0.7", "1.0.8", "1.0.9", "1.0.10"}, plugin.Meta.Version) {
 		return nil, errors.New("media runtime unavailable")
 	}
 	schema, _ := plugin.Meta.UsageForModels(request.Model)

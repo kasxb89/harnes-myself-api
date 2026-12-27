@@ -122,7 +122,7 @@ func TestModelParameterRolloutRestoresDeclaredVideoExtensionThroughNormalReview(
 		restored         bool
 	}{
 		{"explicitly reenabled source-video mode", "ycapi-grok-imagine-video", "93a672043cfef5f8294c9103fa0c099f0f1a8626eab2e4c2c57be0a4722d4c29", true},
-		{"undeclared source-video role stays unavailable", "ycapi-muse-video", "5dd1e28bfe20440dc4704fde2fecffabe6108e9d8c5ec6d27851723c28255ddd", false},
+		{"declared source-video role does not expand the old binding", "ycapi-muse-video", "5dd1e28bfe20440dc4704fde2fecffabe6108e9d8c5ec6d27851723c28255ddd", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old, ok := ycapi.ResolveMediaContract(tc.id, tc.oldSHA)
@@ -158,7 +158,9 @@ func TestModelParameterRolloutRestoresDeclaredVideoExtensionThroughNormalReview(
 			assert.Equal(t, *definition, copy, "prices, routes, legacy selections and all non-media fields remain exact")
 			if !tc.restored {
 				require.NoError(t, ycapi.ValidateMediaParameterConditions(old, map[string]any{"mode": "extend"}))
-				require.ErrorContains(t, ycapi.ValidateMediaParameterConditions(current, map[string]any{"mode": "extend"}), "supplier has not declared")
+				require.Equal(t, "upload", current.Parameters["videos"].Type)
+				require.NoError(t, ycapi.ValidateMediaParameterConditions(current, map[string]any{"mode": "extend"}))
+				assert.False(t, reviewParameterRolloutRestoresExtension(old, current), "a declared source role without the exact unavailable-to-available transition cannot authorize omitted transform or batch extend")
 			}
 			snapshot.Entries[0].Draft = &model.ModelConfigurationDraft{BaseVersion: plan.Entries[0].BaseVersion, RouteVersion: strings.Repeat("f", 64), Definition: candidate}
 			reused, err := BuildModelParameterRolloutPlan(snapshot, parameterRolloutTestProducer(), ModelParameterRolloutUsageEvidence{}, "2026-12-20")
