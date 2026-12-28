@@ -27,7 +27,9 @@ CURRENT_TEMPLATE_RECEIPT_SHA = 'b7ade1412991dbaec010b7d4e7d4419e478a979dd514ff98
 FIVE_CASE_TEMPLATE_RECEIPT_SHA = '7728c6c687c37f46d37441537ba55636a82951535f7eb80013bab1b28cd9e3df'
 SUCCESSOR_TEMPLATE_RECEIPT_SHA = 'fed16431904756371980adaf4ca2b25aabc26eb6104b06a00c514345c90693eb'
 H3_RESPONSE_TEMPLATE_RECEIPT_SHA = '0ed4a21edff63956a4cac6dd41b0fd120ad096138e6880368c229109e53b373c'
+H3_BALANCE_TEMPLATE_RECEIPT_SHA = '8172ca6a06f5640aab189da1163ba0ef2b7e164160ca4ee01c8723b3bf6f6969'
 H3_RESPONSE_TEMPLATE_DEPLOYMENT_SOURCE = 'f10bf7314f0da8f141d52f7d01035bc321326d5c'
+H3_BALANCE_TEMPLATE_SOURCE = 'a4a03bc42f8dd2f84f473e7559b9f79b7a921739'
 H3_RECEIPT_SUCCESSOR_SOURCE = '508cdfae41d1c81f012550cf774701c14308857e'
 H3_RECEIPT_PARENT_SOURCE = '5322dd6c4f817cf7521c9581f7a07dd9d2b13867'
 H3_POLLING_PARENT_SHA = '575ff7aaebfaf180df48755bb919e076c6d0a2f95aa03e71e77ea187db0bcaf6'
@@ -437,6 +439,13 @@ def reviewed_protected_source_closure(config, original, parent, source, files):
         # The prior candidate is now the actual old writer. Its exact file
         # stays protected in both roles; this grants no new polling override.
         assets['old'][name] = H3_POLLING_SUCCESSOR_SHA
+    elif config['template_receipt']['sha256']==H3_BALANCE_TEMPLATE_RECEIPT_SHA:
+        parent_files = manifest_files(parent)
+        need(parent.get('source')==H3_BALANCE_TEMPLATE_SOURCE
+             and assets['old']==assets['candidate']
+             and all(parent_files.get(name)==digest
+                     for name,digest in assets['old'].items()),
+             'reviewed_H3_balance_parent_binding_changed')
     for name,digest in assets['candidate'].items():
         need(files.get(name)==digest,'protected_app_source_changed:'+name)
     return assets
@@ -618,7 +627,8 @@ def validate_config(config):
 def load_templates(config):
     pin = config['template_receipt']['sha256']
     need(pin in (TEMPLATE_RECEIPT_SHA, CURRENT_TEMPLATE_RECEIPT_SHA, FIVE_CASE_TEMPLATE_RECEIPT_SHA,
-                 SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA),
+                 SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA,
+                 H3_BALANCE_TEMPLATE_RECEIPT_SHA),
          'unreviewed_template_receipt')
     _, receipt = reference(config['template_receipt'], pin)
     names = ({'image/PREPARE-IMAGE.py', 'image/remote_guard.py', 'seeder/main.go',
@@ -634,18 +644,20 @@ def load_templates(config):
              'database_creations','network','production_changes')), 'pinned_source_only_library_required')
     need(config['request_id'] != receipt['request_id'], 'historical_request_must_not_replay')
     if pin in (FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA,
-               H3_RESPONSE_TEMPLATE_RECEIPT_SHA):
+               H3_RESPONSE_TEMPLATE_RECEIPT_SHA, H3_BALANCE_TEMPLATE_RECEIPT_SHA):
         need(receipt.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT
              and receipt.get('planned_qualification_cases') == list(CASES) + ['queue-incident-new-writer']
              and receipt.get('incident_recovery_policy_sha256') == sha(read(incident_recovery.__file__))
              and config.get('new_writer_incident_recovery') == INCIDENT_RECOVERY_CONTRACT,
              'reviewed_five_case_policy_must_remain_enabled')
-    if pin in (SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA):
-        expected_parent = (
-            ('5322dd6c4f817cf7521c9581f7a07dd9d2b13867',
-             'a0bc4d1dad5044275cc74e722531bce431e16546')
-            if pin==SUCCESSOR_TEMPLATE_RECEIPT_SHA else
-            (H3_RECEIPT_SUCCESSOR_SOURCE,H3_RESPONSE_TEMPLATE_DEPLOYMENT_SOURCE))
+    if pin in (SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA,
+               H3_BALANCE_TEMPLATE_RECEIPT_SHA):
+        expected_parent = {
+            SUCCESSOR_TEMPLATE_RECEIPT_SHA: ('5322dd6c4f817cf7521c9581f7a07dd9d2b13867',
+                                            'a0bc4d1dad5044275cc74e722531bce431e16546'),
+            H3_RESPONSE_TEMPLATE_RECEIPT_SHA: (H3_RECEIPT_SUCCESSOR_SOURCE,H3_RESPONSE_TEMPLATE_DEPLOYMENT_SOURCE),
+            H3_BALANCE_TEMPLATE_RECEIPT_SHA: (H3_BALANCE_TEMPLATE_SOURCE,H3_BALANCE_TEMPLATE_SOURCE),
+        }[pin]
         need((receipt.get('app_source'),receipt.get('deployment_source'))==expected_parent,
              'reviewed_successor_application_parent_required')
         # These transformations are already present in this exact source
@@ -770,10 +782,11 @@ def prepare(config):
              'explicit_current_incident_recovery_source_hash_required')
     original, receipt = load_templates(config)
     inherited_profile = config['template_receipt']['sha256'] in (
-        SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA)
+        SUCCESSOR_TEMPLATE_RECEIPT_SHA, H3_RESPONSE_TEMPLATE_RECEIPT_SHA,
+        H3_BALANCE_TEMPLATE_RECEIPT_SHA)
     inherited_recovery = config['template_receipt']['sha256'] in (
         FIVE_CASE_TEMPLATE_RECEIPT_SHA, SUCCESSOR_TEMPLATE_RECEIPT_SHA,
-        H3_RESPONSE_TEMPLATE_RECEIPT_SHA)
+        H3_RESPONSE_TEMPLATE_RECEIPT_SHA, H3_BALANCE_TEMPLATE_RECEIPT_SHA)
     artifacts = {name:reference(row)[0].decode() for name,row in config['actual_artifact_refs'].items()}
     config = dict(config, source_manifest=config['actual_artifact_refs']['SOURCE-MANIFEST.json'],
                   build_closure=config['actual_artifact_refs']['BUILD-CLOSURE.json'])

@@ -10218,6 +10218,8 @@
     "Invalid parameter review source": "Nguồn duyệt tham số không hợp lệ",
     "A different saved draft already exists. Review it before synchronization.": "Đã có bản nháp khác. Hãy kiểm tra trước khi đồng bộ.",
     "The stored contract does not match a known source.": "Hợp đồng đã lưu không khớp nguồn đã biết.",
-    "The source model identity changed. A separate review is required.": "Định danh mô hình đã thay đổi. Cần xác minh riêng."
+    "The source model identity changed. A separate review is required.": "Định danh mô hình đã thay đổi. Cần xác minh riêng.",
+    "Credits returned to the original funding source": "Đã hoàn tín dụng về nguồn ban đầu",
+    "Upstream result remains unconfirmed": "Kết quả từ nhà cung cấp chưa được xác nhận"
   }
 }

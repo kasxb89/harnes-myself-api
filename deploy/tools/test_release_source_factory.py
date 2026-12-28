@@ -1757,5 +1757,120 @@ class H3ResponseLibraryTests(unittest.TestCase):
             self.assertEqual(report[name],0)
 
 
+H3_BALANCE_LIBRARY = EVIDENCE / 'h3-402-task6434-20261227-a9a17767/stage2-whole-a4-r01'
+H3_BALANCE_RECEIPT_SHA = '8172ca6a06f5640aab189da1163ba0ef2b7e164160ca4ee01c8723b3bf6f6969'
+H3_BALANCE_SOURCE = 'a4a03bc42f8dd2f84f473e7559b9f79b7a921739'
+
+
+@unittest.skipUnless((H3_BALANCE_LIBRARY/'SOURCE-GENERATION-RECEIPT.json').is_file(),
+                     'reviewed current a4 balance-receipt source library required')
+class H3BalanceLibraryTests(unittest.TestCase):
+    def config(self):
+        config=SuccessorLibraryTests.config(self)
+        config.update(template_directory=str(H3_BALANCE_LIBRARY),
+            template_receipt={'path':str(H3_BALANCE_LIBRARY/'SOURCE-GENERATION-RECEIPT.json'),
+                              'sha256':H3_BALANCE_RECEIPT_SHA})
+        return config
+
+    def test_a4_parent_keeps_exact_reviewed_sources_and_all_policies(self):
+        config=self.config()
+        with patch('builtins.exec',side_effect=AssertionError('historical source must not execute')):
+            original,receipt=factory.load_templates(config)
+        self.assertEqual((receipt['app_source'],receipt['deployment_source']),
+                         (H3_BALANCE_SOURCE,H3_BALANCE_SOURCE))
+        self.assertEqual(len(original),39)
+        self.assertEqual({name:factory.sha(raw.encode()) for name,raw in original.items()},receipt['sources'])
+        for name,value in (('hold_budget_policy',None),('new_writer_incident_recovery',None),
+                           ('snapshot_planner_policy',None),('prestart_non_capture_budget_ms',500),
+                           ('frontend_build_policy',None),('platform_refund_protection_policy',None),
+                           ('recovery_allocation_policy',factory.RECOVERY_ALLOCATION_POLICY)):
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                factory.load_templates(dict(config,**{name:value}))
+        with self.assertRaisesRegex(ValueError,'historical_request_must_not_replay'):
+            factory.load_templates(dict(config,request_id=receipt['request_id']))
+
+    def test_a4_fresh_baseline_and_protected_closure_do_not_accept_prior_writer(self):
+        config=self.config();original,receipt=factory.load_templates(config)
+        parent=json.loads(original['artifacts/SOURCE-MANIFEST.json'])
+        files=factory.manifest_files(parent)
+        closure=factory.reviewed_protected_source_closure(config,original,parent,'e'*40,files)
+        previous=factory.constants(original['operator-r01/reference_protection.py'])['ASSET_SOURCE_CLOSURE']
+        self.assertEqual(closure,previous)
+        self.assertEqual(closure['old'],closure['candidate'])
+        for name in ('service/task_polling.go','service/media_generation_asset.go','service/auth_session.go'):
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,'protected_app_source_changed:'):
+                factory.reviewed_protected_source_closure(config,original,parent,'e'*40,
+                    dict(files,**{name:'0'*64}))
+        with self.assertRaisesRegex(ValueError,'reviewed_H3_balance_parent_binding_changed'):
+            factory.reviewed_protected_source_closure(config,original,
+                dict(parent,source=factory.H3_RECEIPT_SUCCESSOR_SOURCE),'e'*40,files)
+        build=json.loads(original['artifacts/BUILD-CLOSURE.json'])
+        baseline=json.loads(original['baseline.json']);caps=json.loads(original['service-caps.json'])
+        live=baseline['live'];api=baseline['services']['api']
+        baseline['request_id']=config['request_id']
+        live.update(source=H3_BALANCE_SOURCE,elf=build['artifact_sha256'],used=40<<30,available=30<<30)
+        api['image']=receipt['candidate_image'];caps[api['name'].lstrip('/')]['image']=api['image']
+        docs={'/synthetic/baseline':baseline,'/synthetic/service-caps':caps}
+        def reference(row,expected=None):
+            value=docs[row['path']]
+            return factory.canonical(value),copy.deepcopy(value)
+        with patch.object(factory,'reference',side_effect=reference):
+            _,_,_,old=factory.fresh_baseline(config,receipt,original)
+            self.assertEqual(old['source'],H3_BALANCE_SOURCE)
+            live['source']=factory.H3_RECEIPT_SUCCESSOR_SOURCE
+            with self.assertRaisesRegex(ValueError,'fresh_current_application_identity_required'):
+                factory.fresh_baseline(config,receipt,original)
+
+    def test_a4_successor_rebinds_five_cases_without_reapplying_schema_or_policy(self):
+        config=self.config();original,receipt=factory.load_templates(config)
+        build=json.loads(original['artifacts/BUILD-CLOSURE.json'])
+        baseline=json.loads(original['baseline.json']);caps=json.loads(original['service-caps.json'])
+        image=json.loads(Path(receipt['current_image_config_ref']['path']).read_bytes())
+        old=dict(source=H3_BALANCE_SOURCE,version=build['version'],cid='d'*64,
+                 pid=222222,birth=333333,elf=build['artifact_sha256'],image=receipt['candidate_image'],
+                 log_config=policy.bounded_api_host_config({})['LogConfig'])
+        image['Labels']['org.opencontainers.image.revision']=old['source']
+        config['approved_image_config_sha256']=policy.image_config_sha256(image)
+        baseline['request_id']=config['request_id']
+        baseline['live'].update(cid=old['cid'],pid=old['pid'],birth=old['birth'],source=old['source'])
+        parent=json.loads(original['artifacts/SOURCE-MANIFEST.json'])
+        closure=factory.reviewed_protected_source_closure(config,original,parent,'e'*40,
+                    factory.manifest_files(parent))
+        app=dict(source='e'*40,version='new-synthetic-version',elf='f'*64,bytes=123456,
+            count=build['source_tracked_count']+1,main='a'*64,frontend_count=build['frontend_files'],
+            changed_files=[],asset_source_closure=closure)
+        normal_reference=factory.reference
+        def reference(row,expected=None):
+            if row['path']=='/synthetic/image-config':
+                return factory.canonical(image),copy.deepcopy(image)
+            if row['path'].startswith('/synthetic/'):
+                return b'{}',{}
+            return normal_reference(row,expected)
+        with patch.object(factory,'reference',side_effect=reference), \
+                patch.object(factory,'application_build',return_value=app), \
+                patch.object(factory,'fresh_baseline',return_value=(factory.canonical(baseline).decode(),baseline,caps,old)), \
+                patch('builtins.exec',side_effect=AssertionError('generated source must not execute')):
+            out,report=factory.prepare(config)
+        plan=json.loads(out['templates-r09/FOUR-CASE-PLAN-R09.json'])
+        self.assertEqual([row['case'] for row in plan['cases']],list(factory.selected_cases(config)))
+        self.assertEqual(len(out),39)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('def validate_hold_budget('),1)
+        self.assertEqual(out['operator-r01/cutover_driver.py'].count('def recover_verified_new_writer_incident('),1)
+        self.assertEqual(out['operator-r01/protection.py'].count('_original_validate_protection = validate_protection'),1)
+        self.assertIn("need(cold['platform_refunds']==warm['platform_refunds']",out['operator-r01/protection.py'])
+        self.assertNotIn('AddColumn(',out['seeder/main.go'])
+        self.assertNotIn('AutoMigrate(',out['seeder/main.go'])
+        self.assertEqual(factory.constants(out['operator-r01/reference_protection.py'])['ASSET_SOURCE_CLOSURE'],closure)
+        self.assertEqual(report['template_application_parent'],H3_BALANCE_SOURCE)
+        self.assertEqual(report['hold_limit_ms'],13000)
+        self.assertEqual(report['prestart_protection_budgets'],{'non_capture_ms':750,'restore_only_ms':30000})
+        for name,text in out.items():
+            if not name.startswith('artifacts/'):
+                self.assertNotIn(receipt['request_id'],text)
+            if name.endswith('.py'):ast.parse(text)
+        for name in ('execution','approvals','operation_nonces','database_creations','network','production_changes'):
+            self.assertEqual(report[name],0)
+
+
 if __name__ == '__main__':
     unittest.main()

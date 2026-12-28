@@ -48,16 +48,34 @@ type TaskDto struct {
 	LegacyVideoAvailable bool   `json:"legacy_video_available,omitempty"`
 	// ResultDiscarded marks a synchronous result that was returned inline and
 	// never persisted; the UI must not offer artifact retrieval for it.
-	ResultDiscarded bool            `json:"result_discarded,omitempty"`
-	SubmitTime      int64           `json:"submit_time"`
-	StartTime       int64           `json:"start_time"`
-	FinishTime      int64           `json:"finish_time"`
-	Progress        string          `json:"progress"`
-	Properties      any             `json:"properties"`
-	Username        string          `json:"username,omitempty"`
-	Data            json.RawMessage `json:"data"`
-	AdminInfo       *TaskAdminInfo  `json:"admin_info,omitempty"`
-	RootInfo        *TaskRootInfo   `json:"root_info,omitempty"`
+	ResultDiscarded     bool                     `json:"result_discarded,omitempty"`
+	SubmitTime          int64                    `json:"submit_time"`
+	StartTime           int64                    `json:"start_time"`
+	FinishTime          int64                    `json:"finish_time"`
+	Progress            string                   `json:"progress"`
+	Properties          any                      `json:"properties"`
+	Username            string                   `json:"username,omitempty"`
+	Data                json.RawMessage          `json:"data"`
+	AdminInfo           *TaskAdminInfo           `json:"admin_info,omitempty"`
+	RootInfo            *TaskRootInfo            `json:"root_info,omitempty"`
+	FinancialResolution *TaskFinancialResolution `json:"financial_resolution,omitempty"`
+}
+
+// TaskFinancialResolution describes a confirmed platform return. Provider task
+// status and submission proofs remain separate, including for unknown work.
+type TaskFinancialResolution struct {
+	SchemaVersion           int      `json:"schema_version"`
+	TaskID                  string   `json:"task_id"`
+	Model                   string   `json:"model"`
+	MediaKind               string   `json:"media_kind"`
+	State                   string   `json:"state"`
+	Resolution              string   `json:"resolution"`
+	RefundConfirmed         bool     `json:"refund_confirmed"`
+	RefundedAt              int64    `json:"refunded_at"`
+	FundingSources          []string `json:"funding_sources"`
+	ProviderStatusAtRefund  string   `json:"provider_status_at_refund"`
+	AutomaticRetry          bool     `json:"automatic_retry"`
+	OriginalOperationClosed bool     `json:"original_operation_closed"`
 }
 
 type TaskPluginInfo struct {

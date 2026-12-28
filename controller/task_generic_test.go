@@ -236,13 +236,13 @@ func TestTaskListsOmitPersistedSnapshot(t *testing.T) {
 	assert.Empty(t, adminTasks[0].Data)
 	assert.Equal(t, task.TaskID, adminTasks[0].TaskID)
 
-	encoded, err := common.Marshal(tasksToDto(adminTasks, false, common.RoleAdminUser)[0])
+	encoded, err := common.Marshal(tasksToDto(t.Context(), adminTasks, false, common.RoleAdminUser)[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"data":null`)
 	assert.NotContains(t, string(encoded), `"result_discarded"`)
 
 	adminTasks[0].PrivateData.ResultDiscarded = true
-	encoded, err = common.Marshal(tasksToDto(adminTasks, false, common.RoleAdminUser)[0])
+	encoded, err = common.Marshal(tasksToDto(t.Context(), adminTasks, false, common.RoleAdminUser)[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"result_discarded":true`, "task lists tell the UI that an inline result was not retained")
 

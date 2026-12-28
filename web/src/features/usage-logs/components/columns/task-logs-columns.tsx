@@ -30,11 +30,12 @@ import { formatTimestampToDate } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
+import { taskActionMapper } from '../../lib/mappers'
 import type { TaskLog } from '../../types'
 import { TaskDetailsDialog } from '../dialogs/task-details-dialog'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { TaskArtifactsCell } from '../task-artifacts'
+import { TaskStatusCell } from '../task-status-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 import {
   createDurationColumn,
@@ -235,20 +236,7 @@ export function useTaskLogsColumns(
       {
         accessorKey: 'status',
         header: t('Status'),
-        cell: ({ row }) => {
-          const status = row.getValue('status') as string
-          return (
-            <StatusBadge
-              label={t(
-                taskStatusMapper.getLabel(status, status || 'Submitting')
-              )}
-              variant={taskStatusMapper.getVariant(status)}
-              size='sm'
-              copyable={false}
-              className='-ml-1.5'
-            />
-          )
-        },
+        cell: ({ row }) => <TaskStatusCell log={row.original} />,
       },
       createProgressColumn<TaskLog>({ headerLabel: t('Progress') }),
       {

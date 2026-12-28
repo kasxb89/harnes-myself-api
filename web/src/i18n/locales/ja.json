@@ -10218,6 +10218,8 @@
     "Invalid parameter review source": "パラメーター確認元が無効です",
     "A different saved draft already exists. Review it before synchronization.": "異なる下書きがあります。同期前に確認してください。",
     "The stored contract does not match a known source.": "保存済み契約が既知のソースと一致しません。",
-    "The source model identity changed. A separate review is required.": "上流モデルの識別が変わりました。個別の確認が必要です。"
+    "The source model identity changed. A separate review is required.": "上流モデルの識別が変わりました。個別の確認が必要です。",
+    "Credits returned to the original funding source": "元の残高へ返還済み",
+    "Upstream result remains unconfirmed": "上流の結果は未確認です"
   }
 }

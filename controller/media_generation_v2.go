@@ -516,6 +516,11 @@ func projectMediaV2TaskForClient(c *gin.Context, t *model.Task, q *model.MediaGe
 			p["failure"] = map[string]any{"code": service.MediaRejectedCode, "message": "上游已明确拒绝受理，退款已确认。原任务已保留，不会自动重新生成。"}
 		}
 	}
+	if financial := service.ProjectTaskFinancialResolution(c.Request.Context(), t); financial != nil {
+		// projectMediaV2Task builds a whitelisted host object rather than
+		// copying vendor JSON. Only this main-DB read can add financial state.
+		p["financial_resolution"] = financial
+	}
 	return p, nil
 }
 func projectMediaV2Task(t *model.Task, q *model.MediaGenerationQuote) (map[string]any, error) {

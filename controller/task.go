@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,7 +66,11 @@ func GetTask(c *gin.Context) {
 				status = "unknown"
 			}
 			c.Header("Cache-Control", "private, no-store")
-			c.JSON(http.StatusOK, gin.H{"task_id": task.TaskID, "model": task.Properties.OriginModelName, "status": status})
+			response := gin.H{"task_id": task.TaskID, "model": task.Properties.OriginModelName, "status": status}
+			if financial := service.ProjectTaskFinancialResolution(c.Request.Context(), task); financial != nil {
+				response["financial_resolution"] = financial
+			}
+			c.JSON(http.StatusOK, response)
 			return
 		}
 	}
@@ -124,6 +129,9 @@ func GetTask(c *gin.Context) {
 	}
 	if providerTerminal {
 		response["provider_terminal_confirmed"] = true
+	}
+	if financial := service.ProjectTaskFinancialResolution(c.Request.Context(), task); financial != nil {
+		response["financial_resolution"] = financial
 	}
 	if c.GetInt("id") > 0 && task.UserId == c.GetInt("id") {
 		if images := persistedToapisImageResult(task); len(images) > 0 {
@@ -560,7 +568,7 @@ func GetAllTask(c *gin.Context) {
 	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp, ChannelID: c.Query("channel_id")}
 	items := model.TaskGetAllTasks(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	pageInfo.SetTotal(int(model.TaskCountAllTasks(queryParams)))
-	pageInfo.SetItems(tasksToDto(items, true, c.GetInt("role")))
+	pageInfo.SetItems(tasksToDto(c.Request.Context(), items, true, c.GetInt("role")))
 	common.ApiSuccess(c, pageInfo)
 }
 
@@ -572,11 +580,11 @@ func GetUserTask(c *gin.Context) {
 	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	items := model.TaskGetAllUserTask(userID, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	pageInfo.SetTotal(int(model.TaskCountAllUserTask(userID, queryParams)))
-	pageInfo.SetItems(tasksToDto(items, false, common.RoleCommonUser))
+	pageInfo.SetItems(tasksToDto(c.Request.Context(), items, false, common.RoleCommonUser))
 	common.ApiSuccess(c, pageInfo)
 }
 
-func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskDto {
+func tasksToDto(ctx context.Context, tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskDto {
 	var userIDMap map[int]*model.UserBase
 	if fillUser {
 		userIDMap = make(map[int]*model.UserBase)
@@ -591,6 +599,7 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 		}
 	}
 	result := make([]*dto.TaskDto, len(tasks))
+	financial := service.ProjectTaskFinancialResolutions(ctx, tasks)
 	for i, task := range tasks {
 		if fillUser {
 			if user, ok := userIDMap[task.UserId]; ok {
@@ -598,6 +607,7 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 			}
 		}
 		item := relay.TaskModel2Dto(task)
+		item.FinancialResolution = financial[task.ID]
 		item.LegacyVideoAvailable = legacyVideoAvailable(task)
 		item.ResultDiscarded = task.PrivateData.ResultDiscarded
 		if task.Status == model.TaskStatusSuccess {

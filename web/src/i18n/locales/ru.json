@@ -10218,6 +10218,8 @@
     "Invalid parameter review source": "Недействительный источник проверки параметров",
     "A different saved draft already exists. Review it before synchronization.": "Существует другой черновик. Проверьте его перед синхронизацией.",
     "The stored contract does not match a known source.": "Сохранённый контракт не соответствует известному источнику.",
-    "The source model identity changed. A separate review is required.": "Идентификатор модели изменился. Требуется отдельная проверка."
+    "The source model identity changed. A separate review is required.": "Идентификатор модели изменился. Требуется отдельная проверка.",
+    "Credits returned to the original funding source": "Средства возвращены на исходный баланс",
+    "Upstream result remains unconfirmed": "Результат поставщика ещё не подтверждён"
   }
 }

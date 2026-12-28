@@ -10218,6 +10218,8 @@
     "Invalid parameter review source": "参数审核来源无效",
     "A different saved draft already exists. Review it before synchronization.": "已有不同的草稿，请核对后再同步。",
     "The stored contract does not match a known source.": "已存合同与已知来源不匹配。",
-    "The source model identity changed. A separate review is required.": "上游型号身份已变化，需要单独核实。"
+    "The source model identity changed. A separate review is required.": "上游型号身份已变化，需要单独核实。",
+    "Credits returned to the original funding source": "额度已原路返还",
+    "Upstream result remains unconfirmed": "上游结果仍待核实"
   }
 }

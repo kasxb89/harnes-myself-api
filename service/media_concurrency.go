@@ -429,12 +429,31 @@ func SanitizeMediaProofFields(value any) (any, error) {
 	return owned, nil
 }
 
+// ProjectTaskFinancialResolutions is separate from submission proof and vendor
+// state. A read failure must not fabricate a return or replace the original GET.
+func ProjectTaskFinancialResolutions(ctx context.Context, tasks []*model.Task) map[int64]*dto.TaskFinancialResolution {
+	views, err := model.TaskFinancialResolutions(ctx, tasks)
+	if err != nil {
+		common.SysError(common.LogText("Could not verify task financial resolution"))
+		return nil
+	}
+	return views
+}
+
+func ProjectTaskFinancialResolution(ctx context.Context, task *model.Task) *dto.TaskFinancialResolution {
+	if task == nil {
+		return nil
+	}
+	return ProjectTaskFinancialResolutions(ctx, []*model.Task{task})[task.ID]
+}
+
 func stripMediaProofFields(value any, depth int) error {
 	if depth > 64 {
 		return errors.New("Task response is too deeply nested")
 	}
 	switch value := value.(type) {
 	case map[string]any:
+		delete(value, "financial_resolution")
 		delete(value, "media_submission_receipt")
 		delete(value, "submission_receipt")
 		delete(value, "provider_terminal_confirmed")

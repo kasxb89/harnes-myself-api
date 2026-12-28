@@ -415,6 +415,21 @@ export interface MidjourneyLog {
 // Task Logs Types
 // ============================================================================
 
+export interface TaskFinancialResolution {
+  schema_version: 1
+  task_id: string
+  model: string
+  media_kind: 'image' | 'video' | 'audio'
+  state: 'refunded'
+  resolution: 'platform_undelivered_refunded'
+  refund_confirmed: true
+  refunded_at: number
+  funding_sources: ('paid' | 'gift')[]
+  provider_status_at_refund: 'UNKNOWN'
+  automatic_retry: false
+  original_operation_closed: true
+}
+
 export interface TaskLog {
   id: number
   user_id: number
@@ -441,6 +456,7 @@ export interface TaskLog {
   // retrieval is not offered for it.
   result_discarded?: boolean
   fail_reason?: string
+  financial_resolution?: TaskFinancialResolution
   status: string // NOT_START, SUBMITTED, IN_PROGRESS, SUCCESS, FAILURE, QUEUED, UNKNOWN
   admin_info?: {
     request_id?: string

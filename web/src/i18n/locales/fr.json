@@ -10218,6 +10218,8 @@
     "Invalid parameter review source": "Source de vérification des paramètres invalide",
     "A different saved draft already exists. Review it before synchronization.": "Un brouillon différent existe. Vérifiez-le avant la synchronisation.",
     "The stored contract does not match a known source.": "Le contrat enregistré ne correspond à aucune source connue.",
-    "The source model identity changed. A separate review is required.": "L’identité du modèle a changé. Une vérification distincte est nécessaire."
+    "The source model identity changed. A separate review is required.": "L’identité du modèle a changé. Une vérification distincte est nécessaire.",
+    "Credits returned to the original funding source": "Crédits restitués à leur source d’origine",
+    "Upstream result remains unconfirmed": "Le résultat du fournisseur reste non confirmé"
   }
 }

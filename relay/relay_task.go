@@ -809,6 +809,12 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		if providerTerminal {
 			response["provider_terminal_confirmed"] = true
 		}
+		if financial := service.ProjectTaskFinancialResolution(c.Request.Context(), originTask); financial != nil {
+			response["financial_resolution"] = financial
+			if taskData, ok := response["data"].(map[string]any); ok && taskData["task_id"] == originTask.TaskID {
+				taskData["financial_resolution"] = financial
+			}
+		}
 		var marshalErr error
 		respBody, marshalErr = common.Marshal(response)
 		if marshalErr != nil {

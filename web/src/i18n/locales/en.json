@@ -10218,6 +10218,8 @@
     "Invalid parameter review source": "Invalid parameter review source",
     "A different saved draft already exists. Review it before synchronization.": "A different saved draft already exists. Review it before synchronization.",
     "The stored contract does not match a known source.": "The stored contract does not match a known source.",
-    "The source model identity changed. A separate review is required.": "The source model identity changed. A separate review is required."
+    "The source model identity changed. A separate review is required.": "The source model identity changed. A separate review is required.",
+    "Credits returned to the original funding source": "Credits returned to the original funding source",
+    "Upstream result remains unconfirmed": "Upstream result remains unconfirmed"
   }
 }
