@@ -36,6 +36,7 @@ import { SearchProvider } from '@/context/search-provider'
 import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { useSidebarView } from '../use-sidebar-view'
 
@@ -126,6 +127,37 @@ afterEach(() => {
   cleanup()
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.getState().auth.reset()
+  useSystemConfigStore.getState().setConfig({ workbenchProductOnly: false })
+})
+
+it('keeps activation, whitelist and enterprise scenes directly accessible in the customer service backend', async () => {
+  useSystemConfigStore.getState().setConfig({ workbenchProductOnly: true })
+  await setup(
+    ROLE.SUPER_ADMIN,
+    undefined,
+    undefined,
+    '/system-settings/auth/phone-whitelist'
+  )
+  expect(screen.getByRole('heading', { name: '客服-api' })).toBeVisible()
+  expect(
+    screen.getByRole('link', { name: 'Customer accounts' })
+  ).toHaveAttribute('href', '/users')
+  expect(screen.getByRole('link', { name: 'Phone whitelist' })).toBeVisible()
+  expect(
+    screen.getByRole('link', { name: 'Enterprise scenes and materials' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('link', { name: 'Client updates' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'User questionnaires' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'AI Creation Management' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'Task Plugins' })
+  ).not.toBeInTheDocument()
 })
 
 it('groups root navigation with the operations screen first under platform operations and lists each destination once', async () => {

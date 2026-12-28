@@ -37,6 +37,7 @@ import { useUserDisplay } from '@/hooks/use-user-display'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 const avatarFallbackClassName = 'font-semibold text-white'
 
@@ -47,6 +48,9 @@ export function ProfileDropdown() {
   const user = useAuthStore((state) => state.auth.user)
   const { displayName, roleLabel } = useUserDisplay(user)
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN
+  const product = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly === true
+  )
   const isWalletVisible = useIsSidebarModuleVisible('/wallet')
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
   const avatarName = user?.username || displayName
@@ -115,7 +119,7 @@ export function ProfileDropdown() {
             </DropdownMenuItem>
           )}
 
-          {isWalletVisible && (
+          {isWalletVisible && !product && (
             <DropdownMenuItem onClick={() => navigate({ to: '/wallet' })}>
               <Wallet className='size-4' />
               {t('Wallet')}

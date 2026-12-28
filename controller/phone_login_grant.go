@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -12,6 +13,18 @@ import (
 
 func ListPhoneLoginGrants(c *gin.Context) {
 	setAuthNoStore(c)
+	if common.WorkbenchProductOnly() {
+		identity, ok := middleware.GetSessionAuthIdentity(c)
+		if !ok {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return
+		}
+		_, user, err := service.ValidateLoginSession(identity)
+		if err != nil || user.Role != common.RoleRootUser {
+			common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges"))
+			return
+		}
+	}
 	page := common.GetPageQuery(c)
 	query := model.DB.Model(&model.PhoneLoginGrant{})
 	if phone := c.Query("phone_e164"); phone != "" {
@@ -28,15 +41,30 @@ func ListPhoneLoginGrants(c *gin.Context) {
 		return
 	}
 	page.SetTotal(int(total))
-	page.SetItems(grants)
-	common.ApiSuccess(c, page)
+	views := make([]struct {
+		model.PhoneLoginGrant
+		Code string `json:"code,omitempty"`
+	}, len(grants))
+	for i := range grants {
+		code, err := grants[i].FixedCodeForDisplay()
+		if err != nil {
+			common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
+			return
+		}
+		views[i].PhoneLoginGrant, views[i].Code = grants[i], code
+	}
+	page.SetItems(views)
+	common.ApiSuccess(c, struct {
+		*common.PageInfo
+		WorkbenchProductOnly bool `json:"workbench_product_only"`
+	}{page, common.WorkbenchProductOnly()})
 }
 
 func ManagePhoneLoginGrant(c *gin.Context) {
 	setAuthNoStore(c)
 	var request service.PhoneLoginGrantContext
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
-	if common.DecodeJson(c.Request.Body, &request) != nil || !common.IsManualLoginPhone(request.PhoneE164) || (request.Action != "issue" && request.Action != "issue_fixed" && request.Action != "revoke") {
+	if common.DecodeJson(c.Request.Body, &request) != nil || !common.IsManualLoginPhone(request.PhoneE164) || (request.Action != "issue" && request.Action != "issue_fixed" && request.Action != "revoke") || common.WorkbenchProductOnly() && request.Action == "issue" {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
@@ -62,15 +90,19 @@ func ManagePhoneLoginGrant(c *gin.Context) {
 		grant, code, err = model.IssuePhoneLoginGrant(request.PhoneE164, authorization.AuthSessionIdentity)
 	}
 	if errors.Is(err, model.ErrPhoneGrantNotAllowed) {
-		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("Manual phone login is restricted to ordinary international accounts"))
+		message := "Manual phone login is restricted to ordinary international accounts"
+		if common.WorkbenchProductOnly() {
+			message = "Manual phone login is restricted to ordinary whitelisted accounts"
+		}
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage(message))
 		return
 	}
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Please try again later."))
 		return
 	}
-	// Deliberately returned only by this root-only, step-up protected issuance.
-	// Generic admin audit stores the route/action, never the response body.
+	// Issuance requires step-up. Product codes may subsequently be read through
+	// the live-root list; generic audits never store response bodies or codes.
 	recordManageAudit(c, "phone_login_grant.issue", map[string]any{"phone_e164": request.PhoneE164, "expires_at": grant.ExpiresAt, "code_kind": grant.CodeKind})
 	common.ApiSuccess(c, gin.H{"grant": grant, "code": code})
 }

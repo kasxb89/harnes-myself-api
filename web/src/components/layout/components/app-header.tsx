@@ -24,6 +24,7 @@ import { Search } from '@/components/search'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
@@ -110,12 +111,15 @@ export function AppHeader({
 
   // Notifications hook
   const notifications = useNotifications()
+  const product = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly === true
+  )
 
   return (
     <Header>
       <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
         <SystemBrand variant='inline' />
-        <SystemUpdateAction presentation='version' />
+        {!product && <SystemUpdateAction presentation='version' />}
       </div>
 
       {leftContent ? (
@@ -124,15 +128,15 @@ export function AppHeader({
 
       {rightContent ?? (
         <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
-          {showTopNav && (
+          {showTopNav && !product && (
             <div className='me-1 hidden lg:block'>
               <TopNav links={links} />
             </div>
           )}
-          {showSearch && (
+          {showSearch && !product && (
             <Search className='w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
           )}
-          {showNotifications && (
+          {showNotifications && !product && (
             <NotificationPopover
               open={notifications.popoverOpen}
               onOpenChange={notifications.setPopoverOpen}

@@ -121,17 +121,19 @@ function QuotaTable(props: { remaining: number; used: number }) {
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
-  useSystemConfigStore
-    .getState()
-    .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG },
+    workbenchProductOnly: false,
+  })
 })
 afterEach(() => {
   cleanup()
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.getState().auth.reset()
-  useSystemConfigStore
-    .getState()
-    .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG },
+    workbenchProductOnly: false,
+  })
 })
 
 it('shows balance above secondary usage text and opens quota details on click', async () => {
@@ -271,6 +273,7 @@ async function renderUsersList(
           {
             id: 2,
             username: 'long-user-name-for-table-layout',
+            phone_e164: '+8613800000080',
             display_name: 'A display name',
             role: 1,
             status: 1,
@@ -290,13 +293,32 @@ async function renderUsersList(
       },
     },
   }
-  const get = vi
-    .spyOn(api, 'get')
-    .mockImplementation(async (url) =>
-      url === '/api/group/'
-        ? { data: { success: true, data: ['default'] } }
-        : usersResponse
-    )
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default'] } }
+    }
+    if (url === '/api/wechat-service/licenses/accounts') {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 42,
+                user_id: 2,
+                code: 'WCS-SYNTHETIC-USER-COLUMN',
+                status: 'pending',
+                duration_days: 30,
+                bound_at: 0,
+                expires_at: 0,
+              },
+            ],
+          },
+        },
+      }
+    }
+    return usersResponse
+  })
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const users = createRoute({
@@ -324,8 +346,36 @@ async function renderUsersList(
   return get
 }
 
+it('loads activation summaries in one batch and opens the full code from the customer table', async () => {
+  useSystemConfigStore.getState().setConfig({ workbenchProductOnly: true })
+  const get = await renderUsersList()
+  const details = await screen.findByRole('button', { name: 'View details' })
+  expect(
+    screen.queryByText('WCS-SYNTHETIC-USER-COLUMN')
+  ).not.toBeInTheDocument()
+  expect(screen.getAllByRole('cell').at(-1)).not.toHaveClass('sticky')
+  expect(
+    screen.getByRole('columnheader', { name: 'Activation code' })
+  ).toBeInTheDocument()
+  await userEvent.click(details)
+  expect(screen.getByText('WCS-SYNTHETIC-USER-COLUMN')).toBeVisible()
+  expect(
+    screen.getByRole('button', {
+      name: 'Reset activation code for long-user-name-for-table-layout',
+    })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('columnheader', { name: 'Invite Info' })
+  ).not.toBeInTheDocument()
+  expect(get).toHaveBeenCalledWith(
+    '/api/wechat-service/licenses/accounts',
+    expect.objectContaining({ params: { user_ids: '2' } })
+  )
+})
+
 it('sends balance sorting to the server and keeps invitation details on two lines', async () => {
   const get = await renderUsersList()
+  expect(screen.getAllByRole('cell').at(-1)).toHaveClass('sticky')
   expect(
     screen.getByRole('columnheader', { name: 'User Group' })
   ).toBeInTheDocument()
@@ -389,6 +439,19 @@ it('shows the reported Yunshu release, platform and observation time', async () 
   expect(within(cell).getByRole('time')).toHaveTextContent(
     formatTimestampToDate(version.last_seen_at)
   )
+})
+
+it('removes the legacy Yunshu client release column from the customer service product', async () => {
+  useSystemConfigStore.getState().setConfig({ workbenchProductOnly: true })
+  await renderUsersList(false, {
+    app_version: 'legacy-client-release',
+    platform: 'win32',
+    last_seen_at: 1793890800,
+  })
+  expect(
+    screen.queryByRole('columnheader', { name: 'Last reported Yunshu version' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('legacy-client-release')).not.toBeInTheDocument()
 })
 
 it('combines creation and last login into one column with full dates visible directly', async () => {

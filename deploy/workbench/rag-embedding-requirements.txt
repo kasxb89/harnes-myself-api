@@ -1,0 +1,4 @@
+# CPython 3.10 Linux CPU wheels, pinned against the existing server runtime.
+onnxruntime==1.23.2
+tokenizers==0.23.3
+numpy==2.2.6

@@ -24,9 +24,9 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
 
 import { getWechatOrderStatus } from '../../api'
+import { formatCnyPayment } from '../../lib/billing'
 import type { WechatNativeOrder } from '../../types'
 
 interface WechatPayDialogProps {
@@ -98,11 +98,7 @@ export function WechatPayDialog(props: WechatPayDialogProps) {
         <p className='font-medium'>{t('Top-up succeeded')}</p>
         {order !== null && (
           <p className='text-muted-foreground text-sm'>
-            {formatLocalCurrencyAmount(order.amount, {
-              digitsLarge: 2,
-              digitsSmall: 2,
-              abbreviate: false,
-            })}
+            {formatCnyPayment(order.amount)}
           </p>
         )}
       </>
@@ -123,11 +119,7 @@ export function WechatPayDialog(props: WechatPayDialogProps) {
         </div>
         <div className='text-center'>
           <p className='text-lg font-semibold'>
-            {formatLocalCurrencyAmount(order.amount, {
-              digitsLarge: 2,
-              digitsSmall: 2,
-              abbreviate: false,
-            })}
+            {formatCnyPayment(order.amount)}
           </p>
           <p className='text-muted-foreground mt-1 text-sm'>
             {t('Expires in {{seconds}}s', { seconds: remaining })}

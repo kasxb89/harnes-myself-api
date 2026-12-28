@@ -63,23 +63,10 @@ type Grant = {
   attempts: number
   code_kind?: string
   locked_until?: number
+  code?: string
 }
 type IssuedCode = { grant: Grant; code: string }
 const queryKey = ['phone-login-grants']
-const schema = z.object({
-  phone: z
-    .string()
-    .trim()
-    .regex(
-      /^\+[1-9][0-9]{6,14}$/,
-      'Enter the full international number including its country code, excluding +86.'
-    )
-    .refine((value) => !value.startsWith('+86'), {
-      message:
-        'Enter the full international number including its country code, excluding +86.',
-    }),
-})
-
 export function PhoneLoginGrantsSection() {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -88,14 +75,14 @@ export function PhoneLoginGrantsSection() {
   const [issued, setIssued] = useState<IssuedCode | null>(null)
   const [resetTarget, setResetTarget] = useState<Grant | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<Grant | null>(null)
-  const form = useForm<z.infer<typeof schema>>({
-    resolver: zodResolver(schema),
-    defaultValues: { phone: '' },
-  })
   const grants = useQuery({
     queryKey: [...queryKey, pagination],
     queryFn: () =>
-      authResult<{ items: Grant[]; total: number }>(
+      authResult<{
+        items: Grant[]
+        total: number
+        workbench_product_only?: boolean
+      }>(
         api.get('/api/option/phone_login_grants', {
           ...authRequestOptions,
           params: {
@@ -105,6 +92,23 @@ export function PhoneLoginGrantsSection() {
         })
       ),
     refetchInterval: 30_000,
+  })
+  const product = grants.data?.workbench_product_only === true
+  const phoneError = product
+    ? 'Enter a full phone number including country code, for example +8613800000000.'
+    : 'Enter the full international number including its country code, excluding +86.'
+  const schema = z.object({
+    phone: z
+      .string()
+      .trim()
+      .regex(/^\+[1-9][0-9]{6,14}$/, phoneError)
+      .refine((value) => product || !value.startsWith('+86'), {
+        message: phoneError,
+      }),
+  })
+  const form = useForm<z.infer<typeof schema>>({
+    resolver: zodResolver(schema),
+    defaultValues: { phone: '' },
   })
   const table = useReactTable({
     data: grants.data?.items ?? [],
@@ -134,10 +138,15 @@ export function PhoneLoginGrantsSection() {
         scope: 'admin.user.phone_grant',
         context: request,
         title: t('Verify manual phone access'),
-        description: t(
-          'Confirm {{phone}} belongs to your WeChat contact. Generating a fixed code replaces the previous code; existing sessions are kept.',
-          { phone: request.phone_e164 }
-        ),
+        description: product
+          ? t(
+              'Changing fixed access for {{phone}} ends its current sessions. The account, wallet and activation remain.',
+              { phone: request.phone_e164 }
+            )
+          : t(
+              'Confirm {{phone}} belongs to your WeChat contact. Generating a fixed code replaces the previous code; existing sessions are kept.',
+              { phone: request.phone_e164 }
+            ),
       })
       if (!proof) return
       const data = await authResult<IssuedCode | null>(
@@ -169,11 +178,15 @@ export function PhoneLoginGrantsSection() {
   }
 
   return (
-    <SettingsSection title={t('Overseas phone whitelist')}>
+    <SettingsSection title={t('Phone whitelist')}>
       <p className='text-muted-foreground max-w-prose text-sm'>
-        {t(
-          'Approve an exact international phone number and send its fixed private code once on WeChat. The same code can be used for future sign-ins until you reset or disable it. Mainland SMS and existing sessions are unchanged.'
-        )}
+        {product
+          ? t(
+              'Approve exact phone numbers for customer service. Each number has its own reusable fixed login code; resetting replaces the code, and disabling the number ends its account access.'
+            )
+          : t(
+              'Approve an exact international phone number and send its fixed private code once on WeChat. The same code can be used for future sign-ins until you reset or disable it. Mainland SMS and existing sessions are unchanged.'
+            )}
       </p>
       <Form {...form}>
         <form
@@ -187,13 +200,13 @@ export function PhoneLoginGrantsSection() {
             name='phone'
             render={({ field }) => (
               <FormItem className='min-w-0 flex-1'>
-                <FormLabel>{t('International phone number')}</FormLabel>
+                <FormLabel>{t('Phone number')}</FormLabel>
                 <FormControl>
                   <Input
                     {...field}
                     type='tel'
                     autoComplete='off'
-                    placeholder='+60123456789'
+                    placeholder={product ? '+8613800000000' : '+60123456789'}
                     disabled={manage.isPending}
                   />
                 </FormControl>
@@ -201,7 +214,11 @@ export function PhoneLoginGrantsSection() {
               </FormItem>
             )}
           />
-          <Button className='sm:mt-6' type='submit' disabled={manage.isPending}>
+          <Button
+            className='sm:mt-6'
+            type='submit'
+            disabled={manage.isPending || grants.isPending}
+          >
             {t('Add phone and generate fixed code')}
           </Button>
         </form>
@@ -216,7 +233,9 @@ export function PhoneLoginGrantsSection() {
             <p className='font-mono text-2xl tracking-widest'>{issued.code}</p>
             <p className='text-muted-foreground text-sm'>
               {t(
-                'Shown once. Send this fixed code privately and ask the user to keep it. It remains valid until reset or disabled.'
+                product
+                  ? 'The fixed code is saved in the whitelist and remains visible until reset or disabled.'
+                  : 'Shown once. Send this fixed code privately and ask the user to keep it. It remains valid until reset or disabled.'
               )}
             </p>
           </div>
@@ -240,16 +259,39 @@ export function PhoneLoginGrantsSection() {
           <StaticDataTable
             data={grants.data.items}
             getRowKey={(grant) => grant.phone_e164}
-            emptyContent={t('No overseas phone numbers approved yet.')}
+            emptyContent={t('No phone numbers approved yet.')}
             columns={[
               {
                 id: 'phone',
-                header: t('International phone number'),
+                header: t('Phone number'),
                 cell: (grant) => (
                   <span className='font-mono'>{grant.phone_e164}</span>
                 ),
               },
               { id: 'status', header: t('Status'), cell: status },
+              ...(product
+                ? [
+                    {
+                      id: 'code',
+                      header: t('Fixed login code'),
+                      cell: (grant: Grant) => {
+                        if (grant.revoked_at) return '—'
+                        if (!grant.code) return t('Reset to display code')
+                        return (
+                          <div className='flex items-center gap-2'>
+                            <code className='font-mono whitespace-nowrap'>
+                              {grant.code}
+                            </code>
+                            <CopyButton
+                              value={grant.code}
+                              aria-label={t('Copy login code')}
+                            />
+                          </div>
+                        )
+                      },
+                    },
+                  ]
+                : []),
               {
                 id: 'expiry',
                 header: t('Validity'),
@@ -293,10 +335,17 @@ export function PhoneLoginGrantsSection() {
           if (!open && !manage.isPending) setResetTarget(null)
         }}
         title={t('Reset fixed code')}
-        desc={t(
-          'Resetting the code for {{phone}} invalidates the old code. Send the replacement to the user on WeChat; existing signed-in sessions are kept.',
-          { phone: resetTarget?.phone_e164 }
-        )}
+        desc={
+          product
+            ? t(
+                'Changing fixed access for {{phone}} ends its current sessions. The account, wallet and activation remain.',
+                { phone: resetTarget?.phone_e164 }
+              )
+            : t(
+                'Resetting the code for {{phone}} invalidates the old code. Send the replacement to the user on WeChat; existing signed-in sessions are kept.',
+                { phone: resetTarget?.phone_e164 }
+              )
+        }
         isLoading={manage.isPending}
         handleConfirm={() => {
           if (resetTarget) {
@@ -313,10 +362,17 @@ export function PhoneLoginGrantsSection() {
           if (!open && !manage.isPending) setRevokeTarget(null)
         }}
         title={t('Revoke manual phone access')}
-        desc={t(
-          'The current code for {{phone}} will stop working. Existing signed-in sessions are kept.',
-          { phone: revokeTarget?.phone_e164 }
-        )}
+        desc={
+          product
+            ? t(
+                'Changing fixed access for {{phone}} ends its current sessions. The account, wallet and activation remain.',
+                { phone: revokeTarget?.phone_e164 }
+              )
+            : t(
+                'The current code for {{phone}} will stop working. Existing signed-in sessions are kept.',
+                { phone: revokeTarget?.phone_e164 }
+              )
+        }
         destructive
         isLoading={manage.isPending}
         handleConfirm={() => {

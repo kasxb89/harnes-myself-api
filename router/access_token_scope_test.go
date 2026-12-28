@@ -44,6 +44,14 @@ import (
 // accessTokenExemptRoutes are /api routes that never reach dashboard
 // authentication, so a personal access token has no rule to satisfy there.
 var accessTokenExemptRoutes = []string{
+	// Product activation has its own challenge/device signature authentication.
+	"POST /api/wechat-service/challenge",
+	"POST /api/wechat-service/activate",
+	"GET /api/wechat-service/check",
+	"GET /api/wechat-service/capabilities",
+	"POST /api/wechat-service/business/context",
+	"POST /api/wechat-service/business/catalog",
+	"POST /api/wechat-service/business/download",
 	// Anonymous pages and setup.
 	"GET /api/setup",
 	"POST /api/setup",

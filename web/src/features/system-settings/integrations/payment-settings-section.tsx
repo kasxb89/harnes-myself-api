@@ -47,6 +47,7 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
+import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
@@ -215,7 +216,37 @@ function parseWaffoPayMethods(value: string): PayMethod[] {
   }
 }
 
-export function PaymentSettingsSection({
+export function PaymentSettingsSection(props: PaymentSettingsSectionProps) {
+  const { status } = useStatus()
+  const { t } = useTranslation()
+
+  if (status?.workbench_product_only) {
+    return (
+      <SettingsSection title={t('WeChat Pay')}>
+        <dl className='grid gap-4 text-sm sm:grid-cols-3'>
+          <div className='space-y-1'>
+            <dt className='text-muted-foreground'>{t('Payment Method')}</dt>
+            <dd className='font-medium'>{t('WeChat Pay')}</dd>
+          </div>
+          <div className='space-y-1'>
+            <dt className='text-muted-foreground'>{t('Currency')}</dt>
+            <dd className='font-medium'>{t('Chinese yuan (CNY)')}</dd>
+          </div>
+          <div className='space-y-1'>
+            <dt className='text-muted-foreground'>{t('Status')}</dt>
+            <dd className='font-medium' role='status'>
+              {t(status.wechat_pay_ready === true ? 'Ready' : 'Not configured')}
+            </dd>
+          </div>
+        </dl>
+      </SettingsSection>
+    )
+  }
+
+  return <StandardPaymentSettingsSection {...props} />
+}
+
+function StandardPaymentSettingsSection({
   defaultValues,
   waffoDefaultValues,
   waffoPancakeDefaultValues,

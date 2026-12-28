@@ -33,6 +33,12 @@ type ModelRequest struct {
 
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if common.WorkbenchProductOnly() {
+			if _, ok := c.Get("workbench_license"); !ok && c.GetInt("xiaoshu_user_id") == 0 {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "code": "PRODUCT_ROUTE_REQUIRED"})
+				return
+			}
+		}
 		var channel *model.Channel
 		defer func() {
 			if c.Writer.Status() >= 400 {

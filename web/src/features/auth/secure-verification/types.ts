@@ -25,6 +25,9 @@ export type VerificationMethod =
   | 'oauth'
   | 'session'
 export type SecurityProofScope =
+  | 'admin.workbench_package.publish'
+  | 'admin.workbench_license.issue'
+  | 'admin.workbench_license.manage'
   | 'channel.key.read'
   | 'passkey.register'
   | 'passkey.delete'
@@ -52,6 +55,29 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
+  | {
+      scope: 'admin.workbench_package.publish'
+      context: {
+        context_id: number
+        series_id: string
+        expected_revision: number
+        content_hash: string
+      }
+    }
+  | {
+      scope: 'admin.workbench_license.issue'
+      context: {
+        name: string
+        token_id: number
+        expires_at: number
+        user_id?: number
+        duration_days?: number
+      }
+    }
+  | {
+      scope: 'admin.workbench_license.manage'
+      context: { id: number; action: 'revoke' | 'unbind' }
+    }
   | {
       scope: 'admin.user.phone_grant'
       context: {

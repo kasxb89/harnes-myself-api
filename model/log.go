@@ -358,6 +358,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if other == nil {
 		other = NewLogOther()
 	}
+	RecordXiaoshuAttribution(c, other)
 	if value, ok := c.Get("wallet_funding"); ok {
 		if funding, valid := value.(*WalletFundingAmounts); valid && funding != nil {
 			other.SetAdmin("funding", funding)

@@ -37,16 +37,21 @@ import {
 } from '@/components/ui/tooltip'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { formatQuota } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import type { UserActivationsState } from '../activation'
 import {
   USER_STATUS,
   USER_STATUSES,
   USER_ROLES,
   isUserDeleted,
 } from '../constants'
+import type { UserModulesState } from '../modules'
 import type { User } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
+import { UserActivationCell } from './user-activation-cell'
+import { UserModulesCell } from './user-modules-cell'
 import { UserQuotaCell } from './user-quota-cell'
 
 const desktopPlatforms: Record<string, string> = {
@@ -55,10 +60,17 @@ const desktopPlatforms: Record<string, string> = {
   linux: 'Linux',
 }
 
-export function useUsersColumns(): ColumnDef<User>[] {
+export function useUsersColumns(
+  activations?: UserActivationsState,
+  modules?: UserModulesState
+): ColumnDef<User>[] {
   const { t } = useTranslation()
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
+  const product = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly === true
+  )
   const { meta: currency } = getCurrencyDisplay()
+  const isRoot = useAuthStore((state) => state.auth.user?.role === 100)
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
   return useMemo<ColumnDef<User>[]>(
     () => [
@@ -207,6 +219,43 @@ export function useUsersColumns(): ColumnDef<User>[] {
         size: 120,
         meta: { mobileBadge: true },
       },
+      ...(product && isRoot
+        ? [
+            {
+              id: 'activation',
+              header: t('Activation code'),
+              cell: ({ row }) =>
+                row.original.role === 1 && row.original.phone_e164 ? (
+                  <UserActivationCell
+                    user={row.original}
+                    activation={activations?.items[row.original.id]}
+                    state={activations}
+                  />
+                ) : (
+                  <span className='text-muted-foreground'>—</span>
+                ),
+              enableSorting: false,
+              enableHiding: false,
+              size: 180,
+              minSize: 160,
+              meta: { mobileOrder: 16 },
+            } satisfies ColumnDef<User>,
+            {
+              id: 'service_modules',
+              header: t('Platform permissions'),
+              cell: ({ row }) =>
+                row.original.role === 1 && row.original.phone_e164 ? (
+                  <UserModulesCell user={row.original} state={modules} />
+                ) : (
+                  <span>—</span>
+                ),
+              size: 170,
+              minSize: 150,
+              enableSorting: false,
+              meta: { mobileOrder: 17 },
+            } satisfies ColumnDef<User>,
+          ]
+        : []),
       {
         id: 'quota',
         accessorKey: 'quota',
@@ -299,43 +348,55 @@ export function useUsersColumns(): ColumnDef<User>[] {
         enableSorting: false,
         meta: { mobileHidden: true },
       },
-      {
-        id: 'client_version',
-        header: t('Last reported Yunshu version'),
-        cell: ({ row }) => {
-          const version = row.original.client_version
-          if (!version) {
-            return <span className='text-muted-foreground'>{t('No data')}</span>
-          }
-          return (
-            <div className='flex min-w-0 flex-col gap-1'>
-              <LongText className='text-sm'>{version.app_version}</LongText>
-              <span className='text-muted-foreground text-xs'>
-                {desktopPlatforms[version.platform] ?? version.platform}
-              </span>
-              <TimestampCell
-                timestamp={version.last_seen_at}
-                format='absolute'
-                justNowLabel={t('Just now')}
-                className='text-muted-foreground text-xs'
-              />
-            </div>
-          )
-        },
-        size: 200,
-        enableSorting: false,
-        meta: { mobileOrder: 20 },
-      },
+      ...(product
+        ? []
+        : [
+            {
+              id: 'client_version',
+              header: t('Last reported Yunshu version'),
+              cell: ({ row }) => {
+                const version = row.original.client_version
+                if (!version) {
+                  return (
+                    <span className='text-muted-foreground'>
+                      {t('No data')}
+                    </span>
+                  )
+                }
+                return (
+                  <div className='flex min-w-0 flex-col gap-1'>
+                    <LongText className='text-sm'>
+                      {version.app_version}
+                    </LongText>
+                    <span className='text-muted-foreground text-xs'>
+                      {desktopPlatforms[version.platform] ?? version.platform}
+                    </span>
+                    <TimestampCell
+                      timestamp={version.last_seen_at}
+                      format='absolute'
+                      justNowLabel={t('Just now')}
+                      className='text-muted-foreground text-xs'
+                    />
+                  </div>
+                )
+              },
+              size: 200,
+              enableSorting: false,
+              meta: { mobileOrder: 20 },
+            } satisfies ColumnDef<User>,
+          ]),
       {
         accessorKey: 'created_at',
         header: t('Time'),
         cell: ({ row }) => (
-          <ActivityTimeCell
-            createdAt={row.original.created_at ?? 0}
-            lastAt={row.original.last_login_at ?? 0}
-            lastLabel={t('Last Login')}
-            format='absolute'
-          />
+          <div className='min-w-60'>
+            <ActivityTimeCell
+              createdAt={row.original.created_at ?? 0}
+              lastAt={row.original.last_login_at ?? 0}
+              lastLabel={t('Last Login')}
+              format='absolute'
+            />
+          </div>
         ),
         size: 260,
         minSize: 240,
@@ -345,11 +406,11 @@ export function useUsersColumns(): ColumnDef<User>[] {
         id: 'actions',
         header: () => t('Actions'),
         cell: ({ row }) => <DataTableRowActions row={row} />,
-        meta: { pinned: 'right' as const },
+        meta: product ? {} : { pinned: 'right' as const },
       },
     ],
     // formatQuota reads the currency configuration from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, quotaUnit, currencyConfig]
+    [t, quotaUnit, currencyConfig, product, isRoot, activations, modules]
   )
 }

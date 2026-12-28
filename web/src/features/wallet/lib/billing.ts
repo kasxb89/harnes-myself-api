@@ -22,7 +22,7 @@ import {
   formatQuotaWithCurrency,
   type CurrencyFormatOptions,
 } from '@/lib/currency'
-import { formatTimestampToDate } from '@/lib/format'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
 import type { TopupRecord, TopupStatus } from '../types'
 
@@ -111,4 +111,21 @@ export function formatTopUpAmount(
   return isQuota
     ? formatQuotaWithCurrency(record.amount, options)
     : formatCurrencyFromUSD(record.amount, options)
+}
+
+const cnyPaymentFormat = new Intl.NumberFormat('zh-CN', {
+  style: 'currency',
+  currency: 'CNY',
+})
+
+export function formatCnyPayment(amount: number): string {
+  return cnyPaymentFormat.format(amount)
+}
+
+export function formatTopUpPayment(
+  record: Pick<TopupRecord, 'money' | 'payment_provider'>
+): string {
+  return record.payment_provider === 'wechat'
+    ? formatCnyPayment(record.money)
+    : formatNumber(record.money)
 }

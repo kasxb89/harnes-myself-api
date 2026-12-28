@@ -45,7 +45,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatNumber } from '@/lib/format'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
@@ -53,6 +53,7 @@ import {
   getPaymentMethodName,
   formatTimestamp,
   formatTopUpAmount,
+  formatTopUpPayment,
 } from '../../lib/billing'
 
 interface BillingHistoryDialogProps {
@@ -65,6 +66,9 @@ export function BillingHistoryDialog({
   onOpenChange,
 }: BillingHistoryDialogProps) {
   const { t } = useTranslation()
+  const workbench = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly
+  )
   const {
     records,
     total,
@@ -260,24 +264,28 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {formatTopUpPayment(record)}
                           </div>
                         </div>
                       </div>
 
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
-                        <div className='mt-4 flex justify-end'>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setConfirmTradeNo(record.trade_no)}
-                            disabled={completing}
-                          >
-                            {t('Complete Order')}
-                          </Button>
-                        </div>
-                      )}
+                      {isAdmin &&
+                        record.status === 'pending' &&
+                        !(
+                          workbench && record.payment_provider === 'wechat'
+                        ) && (
+                          <div className='mt-4 flex justify-end'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setConfirmTradeNo(record.trade_no)}
+                              disabled={completing}
+                            >
+                              {t('Complete Order')}
+                            </Button>
+                          </div>
+                        )}
                     </div>
                   )
                 })}

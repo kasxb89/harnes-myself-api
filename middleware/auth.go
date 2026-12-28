@@ -98,6 +98,9 @@ func ensureDashboardAuth(c *gin.Context, minRole int, rejectionLimit gin.Handler
 	case user.Role < minRole:
 		code, status, message = "AUTH_INSUFFICIENT_PRIVILEGE", http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges")
 	}
+	if status == 0 && common.WorkbenchProductOnly() && user.Role == common.RoleCommonUser && !workbenchCustomerRoute(c) {
+		code, status, message = "PRODUCT_ROUTE_REQUIRED", http.StatusForbidden, common.NewMessage("Unauthorized, insufficient privileges")
+	}
 	var lookup *accessTokenLookup
 	if useAccessToken {
 		lookup = requestAccessTokenLookup(c)
@@ -589,6 +592,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 
 func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if common.WorkbenchProductOnly() {
+			if _, ok := c.Get("workbench_license"); !ok && c.GetInt("xiaoshu_user_id") == 0 {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "code": "PRODUCT_ROUTE_REQUIRED"})
+				return
+			}
+		}
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
 		// 检查path包含/v1/messages 或 /v1/models

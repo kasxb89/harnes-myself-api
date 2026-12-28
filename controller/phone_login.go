@@ -94,10 +94,23 @@ func phoneChallengeData(challenge *model.PhoneChallenge) gin.H {
 }
 
 // SendPhoneLoginCode issues a verification code for phone sign-in.
+func PrepareWorkbenchFixedPhoneChallenge(c *gin.Context) {
+	if !common.WorkbenchProductOnly() || common.PhoneSmsDevBypass {
+		phoneAuthError(c, http.StatusForbidden, "PHONE_LOGIN_DISABLED", "Phone sign-in has been disabled by administrator", 0, nil)
+		return
+	}
+	c.Set("workbench_fixed_phone", true)
+	SendPhoneLoginCode(c)
+}
+
 func SendPhoneLoginCode(c *gin.Context) {
 	setAuthNoStore(c)
-	if !common.PhoneLoginEnabled {
+	if !common.PhoneLoginEnabled && !common.WorkbenchProductOnly() || common.WorkbenchProductOnly() && common.PhoneSmsDevBypass {
 		phoneAuthError(c, http.StatusForbidden, "PHONE_LOGIN_DISABLED", "Phone sign-in has been disabled by administrator", 0, nil)
+		return
+	}
+	if common.WorkbenchProductOnly() && !common.WorkbenchPhoneWhitelist() && !c.GetBool("workbench_fixed_phone") && !common.PhoneLoginReady() {
+		phoneAuthError(c, http.StatusServiceUnavailable, "PHONE_SMS_NOT_CONFIGURED", "SMS service is not configured, please contact customer service", 0, nil)
 		return
 	}
 	var request phoneChallengeRequest
@@ -131,7 +144,7 @@ func SendPhoneLoginCode(c *gin.Context) {
 	if common.PhoneSmsBypassAllows(phone) {
 		code = common.PhoneSmsDevCode
 	}
-	manual := !strings.HasPrefix(phone, "+86")
+	manual := common.IsManualLoginPhone(phone) && (!common.WorkbenchProductOnly() || common.WorkbenchPhoneWhitelist() || c.GetBool("workbench_fixed_phone"))
 	expiresAt := time.Now().Add(time.Duration(common.VerificationValidMinutes) * time.Minute)
 	var challenge *model.PhoneChallenge
 	var created bool
@@ -206,8 +219,12 @@ func SendPhoneLoginCode(c *gin.Context) {
 // Legacy callers still use the durable guard and transaction, but cannot replay
 // a successful response using only an OTP after its challenge was consumed.
 func PhoneLogin(c *gin.Context) {
+	if common.WorkbenchProductOnly() && common.PhoneSmsDevBypass {
+		phoneAuthError(c, http.StatusForbidden, "PHONE_LOGIN_DISABLED", "Phone sign-in has been disabled by administrator", 0, nil)
+		return
+	}
 	setAuthNoStore(c)
-	if !common.PhoneLoginEnabled {
+	if !common.PhoneLoginEnabled && !common.WorkbenchProductOnly() {
 		phoneAuthError(c, http.StatusForbidden, "PHONE_LOGIN_DISABLED", "Phone sign-in has been disabled by administrator", 0, nil)
 		return
 	}

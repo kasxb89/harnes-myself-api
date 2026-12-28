@@ -1,6 +1,9 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+)
 
 // 额度展示类型
 const (
@@ -33,6 +36,9 @@ var generalSetting = GeneralSetting{
 }
 
 func init() {
+	if common.WorkbenchProductOnly() {
+		generalSetting.QuotaDisplayType = QuotaDisplayTypeCNY
+	}
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("general_setting", &generalSetting)
 }

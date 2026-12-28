@@ -122,6 +122,9 @@ func reservePhoneChallenge(phone, key, code string, expiresAt time.Time, manual 
 			if err := common.UnmarshalJsonStr(flow.Payload, &challenge); err != nil {
 				return err
 			}
+			if challenge.ManualCode != manual {
+				return ErrPhoneIdempotencyConflict
+			}
 			challenge.ExpiresAt = flow.ExpiresAt.Unix()
 			// A crashed sender cannot safely decide whether the provider accepted.
 			if challenge.DeliveryStatus == "sending" && time.Since(flow.CreatedAt) > 15*time.Second {
@@ -148,6 +151,17 @@ func reservePhoneChallenge(phone, key, code string, expiresAt time.Time, manual 
 		if err := tx.Where("purpose = ? AND provider = ? AND created_at > ? AND intent IN ?", phoneChallengePurpose, provider, now.Add(-window), []string{"sending", "accepted", "unknown"}).Order("created_at DESC").Find(&prior).Error; err != nil {
 			return err
 		}
+		var sameKind []AuthFlow
+		for _, flow := range prior {
+			var previous PhoneChallenge
+			if err := common.UnmarshalJsonStr(flow.Payload, &previous); err != nil {
+				return err
+			}
+			if previous.ManualCode == manual {
+				sameKind = append(sameKind, flow)
+			}
+		}
+		prior = sameKind
 		var retryAt time.Time
 		if len(prior) >= limit {
 			retryAt = prior[len(prior)-1].CreatedAt.Add(window)
@@ -392,8 +406,8 @@ func CreatePhoneAuthSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).Count(&active).Error; err != nil {
 		return err
 	}
-	if active >= int64(common.UserSessionActiveLimit) {
-		return ErrUserSessionLimit
+	if err := CheckUserSessionActiveLimit(tx, session.UserID, active); err != nil {
+		return err
 	}
 	if err := tx.Model(&UserSession{}).Where("user_id = ? AND created_at > ?", session.UserID, now-common.UserSessionIssuanceWindowSeconds).Count(&issued).Error; err != nil {
 		return err

@@ -41,6 +41,25 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // Casbin-guarded routes declare themselves through
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
+	"GET /api/wechat-service/licenses":                     accessTokenSessionRule,
+	"GET /api/wechat-service/licenses/accounts":            accessTokenSessionRule,
+	"GET /api/wechat-service/packages/contexts":            accessTokenSessionRule,
+	"GET /api/wechat-service/packages/context/:context_id": accessTokenSessionRule,
+	"GET /api/wechat-service/packages/:id":                 accessTokenSessionRule,
+	"POST /api/wechat-service/packages/prepare":            accessTokenSessionRule,
+	"POST /api/wechat-service/packages":                    accessTokenSessionRule,
+	"GET /api/wechat-service/account":                      accessTokenSessionRule,
+	"POST /api/wechat-service/account/credentials":         accessTokenSessionRule,
+	"POST /api/wechat-service/account/redeem":              accessTokenSessionRule,
+	"POST /api/wechat-service/account/session":             accessTokenSessionRule,
+	"POST /api/wechat-service/licenses":                    accessTokenSessionRule,
+	"POST /api/wechat-service/licenses/manage":             accessTokenSessionRule,
+	// Root-only credential issuance and model catalogue changes stay interactive.
+	"GET /api/option/phone_login_grants":     accessTokenSessionRule,
+	"POST /api/option/phone_login_grants":    accessTokenSessionRule,
+	"GET /api/option/model_catalog":          accessTokenSessionRule,
+	"PUT /api/option/model_catalog/draft":    accessTokenSessionRule,
+	"POST /api/option/model_catalog/publish": accessTokenSessionRule,
 	// Preview configuration and questionnaire registrations remain interactive-only.
 	"GET /api/ycapi/catalog":                 accessTokenSessionRule,
 	"GET /api/ycapi/configuration":           accessTokenSessionRule,

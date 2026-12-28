@@ -17,6 +17,18 @@ func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.DecompressRequestMiddleware())
 	router.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	router.Use(middleware.StatsMiddleware())
+	workbenchModels := router.Group("/wechat-service/v1/models", middleware.RouteTag("relay"),
+		middleware.WorkbenchLicenseAuth("/v1/models", true), middleware.TokenAuth())
+	workbenchModels.GET("", func(c *gin.Context) { controller.ListModels(c, constant.ChannelTypeOpenAI) })
+	workbenchRelay := router.Group("/wechat-service/v1", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck())
+	moduleRelay := router.Group("/wechat-service/modules/:module/v1", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck())
+	for endpoint, format := range map[string]types.RelayFormat{"/chat/completions": types.RelayFormatOpenAI, "/embeddings": types.RelayFormatEmbedding, "/rerank": types.RelayFormatRerank} {
+		moduleRelay.POST(endpoint, middleware.WorkbenchModuleRelayAuth("/v1"+endpoint), middleware.TokenAuth(), middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) { controller.Relay(c, format) })
+		workbenchRelay.POST(endpoint, middleware.WorkbenchLicenseAuth("/v1"+endpoint, true), middleware.TokenAuth(),
+			middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) {
+				controller.Relay(c, format)
+			})
+	}
 	// https://platform.openai.com/docs/api-reference/introduction
 	modelsRouter := router.Group("/v1/models")
 	modelsRouter.Use(middleware.RouteTag("relay"))

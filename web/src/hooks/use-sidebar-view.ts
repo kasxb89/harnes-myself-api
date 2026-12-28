@@ -29,6 +29,7 @@ import type {
 import { canAccessAdminRoute } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { useSidebarConfig } from './use-sidebar-config'
 import { useSidebarData } from './use-sidebar-data'
@@ -82,6 +83,9 @@ export function useSidebarView(): ResolvedSidebarView {
   const { t } = useTranslation()
   const pathname = useLocation({ select: (l) => l.pathname })
   const user = useAuthStore((s) => s.auth.user)
+  const product = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly === true
+  )
   const rootSidebarData = useSidebarData()
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 
@@ -96,6 +100,18 @@ export function useSidebarView(): ResolvedSidebarView {
     [configFilteredRoot, user]
   )
 
+  if (product) {
+    return {
+      key: 'customer-service',
+      view: null,
+      navGroups: rootSidebarData.navGroups
+        .map((group) => ({
+          ...group,
+          items: filterAccessibleItems(group.items, user),
+        }))
+        .filter((group) => group.items.length > 0),
+    }
+  }
   const view = resolveSidebarView(pathname)
 
   if (view) {

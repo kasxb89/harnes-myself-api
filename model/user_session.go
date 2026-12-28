@@ -132,7 +132,7 @@ func userSessionCacheDeadline() time.Time {
 
 func CreateUserSession(session *UserSession) error {
 	cacheDeadline := userSessionCacheDeadline()
-	if err := createUserSessionWithTx(DB, session); err != nil {
+	if err := DB.Transaction(func(tx *gorm.DB) error { return createUserSessionWithTx(tx, session) }); err != nil {
 		return err
 	}
 	return publishCreatedUserSession(session, cacheDeadline)
@@ -158,7 +158,47 @@ func createUserSessionWithTx(tx *gorm.DB, session *UserSession) error {
 	if session.CreatedAt == 0 {
 		session.CreatedAt = now
 	}
+	if common.WorkbenchProductOnly() {
+		var user User
+		if err := lockForUpdate(tx).First(&user, session.UserID).Error; err != nil {
+			return err
+		}
+		if err := WorkbenchPhoneAccountAllowed(tx, &user); err != nil {
+			return err
+		}
+		if user.Role == common.RoleCommonUser && user.PhoneE164 != nil && *user.PhoneE164 != "" {
+			if user.Status != common.UserStatusEnabled || user.AuthVersion != session.UserAuthVersion {
+				return ErrUserSessionInactive
+			}
+			if err := tx.Model(&UserSession{}).Where("user_id = ? AND sid <> ? AND status = ?", user.Id, session.SID, UserSessionStatusActive).
+				Updates(map[string]any{"status": UserSessionStatusRevoked, "revoked_at": now, "revoked_reason": "workbench_new_login",
+					"version": gorm.Expr("version + 1"), "previous_refresh_hash": "", "previous_valid_until": 0}).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&WorkbenchSession{}).Where("user_id = ? AND revoked_at = 0", user.Id).Update("revoked_at", now).Error; err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Create(session).Error
+}
+
+// A fully authenticated product login replaces the existing phone-account
+// session atomically; administrators and other deployments keep their limits.
+func CheckUserSessionActiveLimit(tx *gorm.DB, userID int, active int64) error {
+	if active < int64(common.UserSessionActiveLimit) {
+		return nil
+	}
+	if common.WorkbenchProductOnly() {
+		var user User
+		if err := tx.First(&user, userID).Error; err != nil {
+			return err
+		}
+		if user.Role == common.RoleCommonUser && user.PhoneE164 != nil && *user.PhoneE164 != "" {
+			return nil
+		}
+	}
+	return ErrUserSessionLimit
 }
 
 func publishCreatedUserSession(session *UserSession, cacheDeadline time.Time) error {
@@ -219,6 +259,28 @@ func GetUserSessionBySID(sid string) (*UserSession, error) {
 func GetUserSessionCached(sid string) (*UserSession, error) {
 	if sid == "" {
 		return nil, ErrUserSessionInvalid
+	}
+	if common.WorkbenchProductOnly() {
+		if common.RedisEnabled {
+			if _, err := getUserSessionCache(sid); errors.Is(err, ErrUserSessionInactive) {
+				return nil, err
+			}
+		}
+		session, err := GetUserSessionBySID(sid)
+		if err != nil {
+			return nil, err
+		}
+		if session.Status != UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
+			return nil, ErrUserSessionInactive
+		}
+		var user User
+		if err := DB.First(&user, session.UserID).Error; err != nil {
+			return nil, err
+		}
+		if err := WorkbenchPhoneAccountAllowed(DB, &user); err != nil {
+			return nil, err
+		}
+		return session, nil
 	}
 	if common.RedisEnabled {
 		entry, err := getUserSessionCache(sid)

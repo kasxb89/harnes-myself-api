@@ -41,7 +41,12 @@ import {
   clearAuthentication,
 } from '@/lib/auth-session'
 import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
+import {
+  CUSTOMER_SERVICE_NAME,
+  customerServiceRedirect,
+} from '@/lib/customer-service-console'
 import { resolveLegacyRoute } from '@/lib/legacy-route'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 function RootComponent() {
@@ -49,7 +54,18 @@ function RootComponent() {
   const queryClient = useQueryClient()
 
   // Load system configuration (logo, system name, etc.) from backend
-  useSystemConfig({ autoLoad: true })
+  const { systemName, workbenchProductOnly } = useSystemConfig({
+    autoLoad: true,
+  })
+
+  useEffect(() => {
+    if (!workbenchProductOnly) return
+    const previousTitle = document.title
+    document.title = `${CUSTOMER_SERVICE_NAME} · ${systemName}`
+    return () => {
+      document.title = previousTitle
+    }
+  }, [systemName, workbenchProductOnly])
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -114,7 +130,7 @@ export const Route = createRootRouteWithContext<{
   queryClient: QueryClient
 }>()({
   // 应用初始化与路由解析前统一校验会话
-  beforeLoad: async ({ location }) => {
+  beforeLoad: async ({ location, context }) => {
     const legacyTarget = resolveLegacyRoute(location.href)
     if (legacyTarget) {
       throw redirect({ href: legacyTarget, replace: true })
@@ -146,6 +162,11 @@ export const Route = createRootRouteWithContext<{
       }
     } else {
       await authBootstrap
+    }
+    const status = await context.queryClient.fetchQuery(statusQueryOptions)
+    if (status?.workbench_product_only === true) {
+      const destination = customerServiceRedirect(pathname)
+      if (destination) throw redirect({ href: destination, replace: true })
     }
   },
   component: RootComponent,

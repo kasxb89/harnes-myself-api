@@ -1,6 +1,12 @@
 package model
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"time"
@@ -11,20 +17,22 @@ import (
 )
 
 // PhoneLoginGrant is an operator-approved, exact-number alternative to SMS.
-// Only a purpose-bound, peppered bcrypt digest is persisted. Issuing a new
-// grant invalidates the previous code for this phone, not its sessions.
+// Verification uses a purpose-bound bcrypt digest. Product fixed codes also
+// have an authenticated encrypted copy for the root dashboard's visible list.
+// Issuing a replacement invalidates the previous code and product sessions.
 type PhoneLoginGrant struct {
-	PhoneE164   string `json:"phone_e164" gorm:"primaryKey;type:varchar(32)"`
-	GrantID     string `json:"-" gorm:"type:varchar(64);not null"`
-	CodeHash    string `json:"-" gorm:"type:varchar(128);not null"`
-	IssuedBy    int    `json:"issued_by"`
-	IssuedAt    int64  `json:"issued_at"`
-	ExpiresAt   int64  `json:"expires_at"`
-	UsedAt      int64  `json:"used_at"`
-	RevokedAt   int64  `json:"revoked_at"`
-	Attempts    int    `json:"attempts"`
-	CodeKind    string `json:"code_kind" gorm:"type:varchar(32)"`
-	LockedUntil int64  `json:"locked_until"`
+	PhoneE164      string `json:"phone_e164" gorm:"primaryKey;type:varchar(32)"`
+	GrantID        string `json:"-" gorm:"type:varchar(64);not null"`
+	CodeHash       string `json:"-" gorm:"type:varchar(128);not null"`
+	CodeCiphertext string `json:"-" gorm:"type:varchar(256)"`
+	IssuedBy       int    `json:"issued_by"`
+	IssuedAt       int64  `json:"issued_at"`
+	ExpiresAt      int64  `json:"expires_at"`
+	UsedAt         int64  `json:"used_at"`
+	RevokedAt      int64  `json:"revoked_at"`
+	Attempts       int    `json:"attempts"`
+	CodeKind       string `json:"code_kind" gorm:"type:varchar(32)"`
+	LockedUntil    int64  `json:"locked_until"`
 }
 
 const PhoneLoginGrantTTL = 10 * time.Minute
@@ -47,7 +55,7 @@ func IssueFixedPhoneLoginGrant(phone string, identity AuthSessionIdentity) (*Pho
 }
 
 func issuePhoneLoginGrant(phone string, identity AuthSessionIdentity, fixed bool) (*PhoneLoginGrant, string, error) {
-	if !common.IsManualLoginPhone(phone) {
+	if !common.IsManualLoginPhone(phone) || common.WorkbenchProductOnly() && !fixed {
 		return nil, "", ErrPhoneGrantNotAllowed
 	}
 	length := 6
@@ -71,7 +79,13 @@ func issuePhoneLoginGrant(phone string, identity AuthSessionIdentity, fixed bool
 	if fixed {
 		grant.CodeKind = PhoneLoginFixedCodeKind
 		grant.ExpiresAt = 0
+		if common.WorkbenchProductOnly() {
+			if err := grant.SealFixedCode(code); err != nil {
+				return nil, "", err
+			}
+		}
 	}
+	var versions map[int]int64
 	err = WithPhoneAuthTransaction(phone, func(tx *gorm.DB) error {
 		if err := validatePhoneGrantOperator(tx, identity); err != nil {
 			return err
@@ -80,21 +94,109 @@ func issuePhoneLoginGrant(phone string, identity AuthSessionIdentity, fixed bool
 			return err
 		}
 
+		var err error
+		versions, err = revokeWorkbenchPhoneSessions(tx, phone)
+		if err != nil {
+			return err
+		}
 		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "phone_e164"}}, UpdateAll: true}).Create(&grant).Error
 	})
 	if err != nil {
 		return nil, "", err
 	}
+	for userID, version := range versions {
+		if err := publishCommittedUserAuthVersion(userID, version); err != nil {
+			return nil, "", err
+		}
+		if err := invalidateUserCache(userID); err != nil {
+			return nil, "", err
+		}
+	}
 	return &grant, code, nil
 }
 
 func RevokePhoneLoginGrant(phone string, identity AuthSessionIdentity) error {
-	return WithPhoneAuthTransaction(phone, func(tx *gorm.DB) error {
+	var versions map[int]int64
+	err := WithPhoneAuthTransaction(phone, func(tx *gorm.DB) error {
 		if err := validatePhoneGrantOperator(tx, identity); err != nil {
 			return err
 		}
-		return tx.Model(&PhoneLoginGrant{}).Where("phone_e164 = ?", phone).Updates(map[string]any{"revoked_at": time.Now().Unix(), "code_hash": ""}).Error
+		var err error
+		versions, err = revokeWorkbenchPhoneSessions(tx, phone)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&PhoneLoginGrant{}).Where("phone_e164 = ?", phone).Updates(map[string]any{"revoked_at": time.Now().Unix(), "code_hash": "", "code_ciphertext": ""}).Error
 	})
+	if err != nil {
+		return err
+	}
+	for userID, version := range versions {
+		if err := publishCommittedUserAuthVersion(userID, version); err != nil {
+			return err
+		}
+		if err := invalidateUserCache(userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func phoneGrantDisplayCipher() (cipher.AEAD, error) {
+	if common.CryptoSecret == "" {
+		return nil, errors.New("fixed code display key unavailable")
+	}
+	mac := hmac.New(sha256.New, []byte(common.CryptoSecret))
+	mac.Write([]byte("phone-grant-display/v1"))
+	block, err := aes.NewCipher(mac.Sum(nil))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// SealFixedCode can also retain a known legacy code without replacing it.
+// The supplied value must match the existing verifier before it is encrypted.
+func (grant *PhoneLoginGrant) SealFixedCode(code string) error {
+	if !common.WorkbenchProductOnly() || grant.CodeKind != PhoneLoginFixedCodeKind || grant.RevokedAt != 0 ||
+		len(code) != PhoneLoginFixedCodeLength || strings.Trim(code, "0123456789") != "" ||
+		!common.ValidatePasswordAndHash(phoneAuthHash("manual-code", grant.PhoneE164+":"+grant.GrantID+":"+code), grant.CodeHash) {
+		return ErrPhoneCodeInvalid
+	}
+	aead, err := phoneGrantDisplayCipher()
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	associated := []byte(grant.PhoneE164 + "\x00" + grant.GrantID + "\x00" + grant.CodeHash)
+	grant.CodeCiphertext = "v1." + base64.RawURLEncoding.EncodeToString(aead.Seal(nonce, nonce, []byte(code), associated))
+	return nil
+}
+
+// FixedCodeForDisplay is only for authenticated root dashboard responses.
+// Generic model JSON excludes both the verifier and encrypted display copy.
+func (grant *PhoneLoginGrant) FixedCodeForDisplay() (string, error) {
+	if !common.WorkbenchProductOnly() || grant.CodeKind != PhoneLoginFixedCodeKind || grant.RevokedAt != 0 || grant.CodeCiphertext == "" {
+		return "", nil
+	}
+	aead, err := phoneGrantDisplayCipher()
+	if err != nil {
+		return "", err
+	}
+	encoded, versioned := strings.CutPrefix(grant.CodeCiphertext, "v1.")
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if !versioned || err != nil || len(sealed) != aead.NonceSize()+PhoneLoginFixedCodeLength+aead.Overhead() {
+		return "", errors.New("fixed code display unavailable")
+	}
+	associated := []byte(grant.PhoneE164 + "\x00" + grant.GrantID + "\x00" + grant.CodeHash)
+	plaintext, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], associated)
+	if err != nil || len(plaintext) != PhoneLoginFixedCodeLength || strings.Trim(string(plaintext), "0123456789") != "" {
+		return "", errors.New("fixed code display unavailable")
+	}
+	return string(plaintext), nil
 }
 
 // verifyPhoneLoginGrant runs under the same per-phone database guard as the
@@ -145,6 +247,54 @@ func verifyPhoneLoginGrant(tx *gorm.DB, phone, code string) (bool, error) {
 		updates["attempts"] = 0
 	}
 	return true, tx.Model(&grant).Updates(updates).Error
+}
+
+// Applies to every product authentication path, including a bound password.
+// Temporary attempt locks restrict fresh code guesses, not an existing login.
+func WorkbenchPhoneAccountAllowed(tx *gorm.DB, user *User) error {
+	if !common.WorkbenchProductOnly() || user.Role != common.RoleCommonUser {
+		return nil
+	}
+	if user.PhoneE164 == nil || *user.PhoneE164 == "" {
+		return ErrUserSessionInactive
+	}
+	if !common.WorkbenchPhoneWhitelist() {
+		return nil
+	}
+	var grant PhoneLoginGrant
+	err := lockForUpdate(tx).Where("phone_e164 = ? AND code_kind = ? AND revoked_at = 0 AND code_hash <> ?", *user.PhoneE164, PhoneLoginFixedCodeKind, "").Take(&grant).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrUserSessionInactive
+	}
+	return err
+}
+
+func revokeWorkbenchPhoneSessions(tx *gorm.DB, phone string) (map[int]int64, error) {
+	if !common.WorkbenchProductOnly() {
+		return nil, nil
+	}
+	var users []User
+	if err := lockForUpdate(tx).Where("phone_e164 IN ? AND role = ?", []string{phone, strings.TrimPrefix(phone, "+")}, common.RoleCommonUser).Order("id").Find(&users).Error; err != nil {
+		return nil, err
+	}
+	versions := make(map[int]int64)
+	for _, user := range users {
+		version, err := IncrementUserAuthVersionWithTx(tx, user.Id)
+		if err != nil {
+			return nil, err
+		}
+		versions[user.Id] = version
+		now := time.Now().Unix()
+		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ?", user.Id, UserSessionStatusActive).
+			Updates(map[string]any{"status": UserSessionStatusRevoked, "revoked_at": now, "revoked_reason": "workbench_phone_whitelist_changed",
+				"version": gorm.Expr("version + 1"), "previous_refresh_hash": "", "previous_valid_until": 0}).Error; err != nil {
+			return nil, err
+		}
+		if err := tx.Model(&WorkbenchSession{}).Where("user_id = ? AND revoked_at = 0", user.Id).Update("revoked_at", now).Error; err != nil {
+			return nil, err
+		}
+	}
+	return versions, nil
 }
 
 func validatePhoneGrantOperator(tx *gorm.DB, identity AuthSessionIdentity) error {

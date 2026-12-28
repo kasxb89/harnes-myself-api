@@ -489,6 +489,10 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
+		if common.WorkbenchProductOnly() && topUp.PaymentProvider == PaymentProviderWechat {
+			return common.NewMessage("WeChat orders are credited after payment is verified")
+		}
+
 		// 计算应充值额度。amount 的单位按渠道而异，必须逐渠道区分：
 		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
 		// - Creem 与微信：下单时就把额度写进了 Amount（见各自的下单处与 Recharge* 入账），

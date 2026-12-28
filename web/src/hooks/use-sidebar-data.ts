@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Box,
   ClipboardList,
   CreditCard,
@@ -43,10 +44,117 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarData } from '@/components/layout/types'
+import { CUSTOMER_SERVICE_NAME } from '@/lib/customer-service-console'
 import { ROLE } from '@/lib/roles'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 export function useSidebarData(): SidebarData {
   const { t } = useTranslation()
+  const product = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly === true
+  )
+  if (product) {
+    return {
+      navGroups: [
+        {
+          id: 'customer-service',
+          title: CUSTOMER_SERVICE_NAME,
+          items: [
+            {
+              title: t('Customer accounts'),
+              url: '/users',
+              icon: Users,
+              requiredRole: ROLE.ADMIN,
+            },
+            {
+              title: t('Channel usage'),
+              url: '/customer-service/channel-stats',
+              icon: BarChart3,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('Phone whitelist'),
+              url: '/customer-service/phone-whitelist',
+              icon: Key,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('Enterprise scenes and materials'),
+              url: '/customer-service/scenes',
+              icon: FileText,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('Customer recharge records'),
+              url: '/balance-ledger',
+              icon: Wallet,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+          ],
+        },
+        {
+          id: 'customer-service-models',
+          title: t('Model relay'),
+          items: [
+            {
+              title: t('Channels'),
+              url: '/channels',
+              icon: Radio,
+              requiredRole: ROLE.ADMIN,
+            },
+            {
+              title: t('Client model configuration'),
+              url: '/client-model-config',
+              icon: Box,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('Call logs'),
+              url: '/usage-logs/common',
+              icon: FileText,
+              requiredRole: ROLE.ADMIN,
+            },
+            {
+              title: t('API Error Logs'),
+              url: '/usage-logs/errors',
+              icon: AlertTriangle,
+              requiredRole: ROLE.ADMIN,
+            },
+          ],
+        },
+        {
+          id: 'customer-service-settings',
+          title: t('System Settings'),
+          items: [
+            {
+              title: t('Payment Gateway'),
+              url: '/system-settings/billing/payment',
+              icon: CreditCard,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('Basic Authentication'),
+              url: '/system-settings/auth/basic-auth',
+              icon: Key,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('System Information'),
+              url: '/system-settings/site/system-info',
+              icon: Settings,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+            {
+              title: t('Audit Logs'),
+              url: '/usage-logs/audit',
+              icon: ClipboardList,
+              requiredRole: ROLE.SUPER_ADMIN,
+            },
+          ],
+        },
+      ],
+    }
+  }
   return {
     navGroups: [
       {

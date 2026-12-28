@@ -20,6 +20,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
+import { CUSTOMER_SERVICE_NAME } from '@/lib/customer-service-console'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -61,6 +62,14 @@ export function useTopNavLinks(): TopNavLink[] {
   const isAuthed = !!auth?.user
 
   const links: TopNavLink[] = []
+  if (status?.workbench_product_only === true) {
+    return [
+      {
+        title: CUSTOMER_SERVICE_NAME,
+        href: '/users',
+      },
+    ]
+  }
 
   // Home
   if (modules?.home !== false) {

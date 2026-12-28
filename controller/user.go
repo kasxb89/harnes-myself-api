@@ -210,10 +210,10 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 	}
 	// Phone sign-in additionally returns a relay credential owned by this
 	// account; other login methods leave it absent.
-	if relayKey := c.GetString("relay_key"); relayKey != "" {
+	if relayKey := c.GetString("relay_key"); relayKey != "" && !common.WorkbenchProductOnly() {
 		data["relay_key"] = relayKey
 		data["relay_key_id"] = c.GetInt("relay_key_id")
-	} else if bundle.RelayKey != "" {
+	} else if bundle.RelayKey != "" && !common.WorkbenchProductOnly() {
 		data["relay_key"] = bundle.RelayKey
 		data["relay_key_id"] = bundle.RelayKeyID
 	}

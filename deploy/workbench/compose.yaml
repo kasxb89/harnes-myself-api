@@ -1,0 +1,49 @@
+name: yunshu-wechat-service
+services:
+  gateway:
+    image: ${WORKBENCH_IMAGE:?Build and set the customer service image tag}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3033:3000"
+    env_file: .env
+    environment:
+      WORKBENCH_PRODUCT_ONLY: "true"
+      SESSION_SECRET: ${SESSION_SECRET:?Set an independent session secret}
+      CRYPTO_SECRET: ${CRYPTO_SECRET:?Set an independent encryption secret}
+      WORKBENCH_LICENSE_PEPPER: ${WORKBENCH_LICENSE_PEPPER:?Set an independent activation pepper}
+      WORKBENCH_LICENSE_SIGNING_KEY: ${WORKBENCH_LICENSE_SIGNING_KEY:?Set an Ed25519 signing seed}
+      WORKBENCH_PUBLIC_ORIGIN: ${WORKBENCH_PUBLIC_ORIGIN:?Set the product HTTPS address}
+      SQL_DSN: "postgres://workbench:${POSTGRES_PASSWORD:?Set a dedicated database password}@database:5432/workbench?sslmode=disable"
+      SESSION_COOKIE_SECURE: "true"
+      ACCOUNT_PASSWORD_HASH_ALGORITHM: argon2id
+      PHONE_SMS_DEV_BYPASS: "false"
+      PHONE_REGISTRATION_BONUS_YUAN: "0"
+      WECHAT_MERCHANT_PRIVATE_KEY_PATH: /run/workbench-keys/merchant-private.pem
+      WECHAT_PLATFORM_PUBLIC_KEY_PATH: /run/workbench-keys/platform-public.pem
+    volumes:
+      - gateway-data:/data
+      - ./keys:/run/workbench-keys:ro
+    depends_on:
+      database:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+  database:
+    image: postgres:17.11
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: workbench
+      POSTGRES_DB: workbench
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a dedicated database password}
+    volumes:
+      - database-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U workbench -d workbench']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  gateway-data:
+  database-data:

@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -38,15 +39,18 @@ const (
 	VerificationScopeAccountDelete       = "account.delete"
 	// Administrative step-up scopes bind the managed user into the proof so a
 	// proof issued for one account cannot be replayed against another.
-	VerificationScopeAdminPhoneGrant       = "admin.user.phone_grant"
-	VerificationScopeAdminUserCreate       = "admin.user.create"
-	VerificationScopeAdminUserUpdate       = "admin.user.update"
-	VerificationScopeAdminUserDelete       = "admin.user.delete"
-	VerificationScopeAdminUserManage       = "admin.user.manage"
-	VerificationScopeAdminUserPasskeyReset = "admin.user.passkey.reset"
-	VerificationScopeAdminUserTwoFADisable = "admin.user.2fa.disable"
-	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
-	verificationScopeAdminUserPrefix       = "admin.user."
+	VerificationScopeAdminPhoneGrant         = "admin.user.phone_grant"
+	VerificationScopeWorkbenchLicenseIssue   = "admin.workbench_license.issue"
+	VerificationScopeWorkbenchLicenseManage  = "admin.workbench_license.manage"
+	VerificationScopeWorkbenchPackagePublish = "admin.workbench_package.publish"
+	VerificationScopeAdminUserCreate         = "admin.user.create"
+	VerificationScopeAdminUserUpdate         = "admin.user.update"
+	VerificationScopeAdminUserDelete         = "admin.user.delete"
+	VerificationScopeAdminUserManage         = "admin.user.manage"
+	VerificationScopeAdminUserPasskeyReset   = "admin.user.passkey.reset"
+	VerificationScopeAdminUserTwoFADisable   = "admin.user.2fa.disable"
+	VerificationScopeAdminUserBindingClear   = "admin.user.binding.clear"
+	verificationScopeAdminUserPrefix         = "admin.user."
 )
 
 // adminUserManageActions are the ManageUser actions that change a user's
@@ -102,6 +106,26 @@ type AdminUserBindingContext struct {
 
 type AdminUserCreateContext struct {
 	Role int `json:"role"`
+}
+
+type WorkbenchLicenseIssueContext struct {
+	Name         string `json:"name"`
+	TokenID      int    `json:"token_id"`
+	ExpiresAt    int64  `json:"expires_at"`
+	UserID       int    `json:"user_id,omitempty"`
+	DurationDays int    `json:"duration_days,omitempty"`
+}
+
+type WorkbenchLicenseManageContext struct {
+	ID     int    `json:"id"`
+	Action string `json:"action"`
+}
+
+type WorkbenchPackagePublishContext struct {
+	ContextID        int    `json:"context_id"`
+	SeriesID         string `json:"series_id"`
+	ExpectedRevision int    `json:"expected_revision"`
+	ContentHash      string `json:"content_hash"`
 }
 
 // AccessTokenGenerateContext binds a creation proof to the exact grant. Scopes
@@ -202,6 +226,34 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	case VerificationScopeAdminPhoneGrant:
 		var context PhoneLoginGrantContext
 		if len(fields) != 2 || common.Unmarshal(operation.Context, &context) != nil || !common.IsManualLoginPhone(context.PhoneE164) || !slices.Contains([]string{"issue", "issue_fixed", "revoke"}, context.Action) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeWorkbenchPackagePublish:
+		var context WorkbenchPackagePublishContext
+		if len(fields) != 4 || common.Unmarshal(operation.Context, &context) != nil || context.ContextID <= 0 || context.ExpectedRevision < 0 || context.ExpectedRevision > 1000000 ||
+			len(context.ContentHash) != 64 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(context.ContentHash) ||
+			context.SeriesID != "" && !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(context.SeriesID) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeWorkbenchLicenseIssue:
+		var context WorkbenchLicenseIssueContext
+		if common.Unmarshal(operation.Context, &context) != nil {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		if context.UserID != 0 || context.DurationDays != 0 {
+			if len(fields) != 5 || !common.WorkbenchProductOnly() || context.UserID <= 0 || context.DurationDays < 1 || context.DurationDays > 3650 || context.Name != "" || context.TokenID != 0 || context.ExpiresAt != 0 {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		} else if len(fields) != 3 || context.TokenID < 0 || context.TokenID == 0 && !common.WorkbenchProductOnly() || context.Name != strings.TrimSpace(context.Name) || context.Name == "" || len([]rune(context.Name)) > 120 || context.ExpiresAt < 0 {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = context
+	case VerificationScopeWorkbenchLicenseManage:
+		var context WorkbenchLicenseManageContext
+		if len(fields) != 2 || common.Unmarshal(operation.Context, &context) != nil || context.ID <= 0 ||
+			!slices.Contains([]string{"revoke", "unbind"}, context.Action) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
@@ -318,6 +370,11 @@ type VerificationRequirements struct {
 // securityVerificationPolicy is the only operation-to-method policy. Device
 // support and disabled providers never turn an enrolled factor into an absent one.
 func securityVerificationPolicy(scope string, state model.UserVerificationState) ([]VerificationMethodOption, error) {
+	// Product code issuance reuses the completed root login. The operation-bound,
+	// single-use proof remains, without a second password or factor prompt.
+	if common.WorkbenchProductOnly() && scope == VerificationScopeWorkbenchLicenseIssue {
+		return []VerificationMethodOption{{Method: VerificationMethodSession, Available: true}}, nil
+	}
 	var methods []string
 	if state.HasTwoFA {
 		methods = append(methods, VerificationMethodTwoFA)
@@ -337,7 +394,8 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminPhoneGrant:
+		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminPhoneGrant,
+		VerificationScopeWorkbenchLicenseIssue, VerificationScopeWorkbenchLicenseManage, VerificationScopeWorkbenchPackagePublish:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -382,7 +440,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	if state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return nil, ErrAuthTokenInvalid
 	}
-	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeAdminPhoneGrant) && state.Role != common.RoleRootUser {
+	if (scope == VerificationScopeChannelKeyRead || scope == VerificationScopeAdminPhoneGrant ||
+		scope == VerificationScopeWorkbenchLicenseIssue || scope == VerificationScopeWorkbenchLicenseManage || scope == VerificationScopeWorkbenchPackagePublish) && state.Role != common.RoleRootUser {
 		return nil, ErrVerificationForbidden
 	}
 	if strings.HasPrefix(scope, verificationScopeAdminUserPrefix) && state.Role < common.RoleAdminUser {
@@ -402,7 +461,8 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
-				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminPhoneGrant:
+				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear, VerificationScopeAdminPhoneGrant,
+				VerificationScopeWorkbenchLicenseIssue, VerificationScopeWorkbenchLicenseManage, VerificationScopeWorkbenchPackagePublish:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}
@@ -586,6 +646,10 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 		return nil, err
 	}
 	switch input.Method {
+	case VerificationMethodSession:
+		if !common.WorkbenchProductOnly() || input.Scope != VerificationScopeWorkbenchLicenseIssue {
+			return nil, ErrProofMethod
+		}
 	case VerificationMethodPassword:
 		password := input.Password
 		if common.PasswordLoginEncryptionEnabled {

@@ -11,7 +11,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -175,6 +174,9 @@ func WechatNotificationSerialMatches(serial string) bool {
 
 // DecryptWechatResource decrypts an AEAD_AES_256_GCM notification resource.
 func DecryptWechatResource(ciphertext string, nonce string, associatedData string) ([]byte, error) {
+	if len(nonce) != 12 {
+		return nil, errors.New("wechat_resource_nonce_invalid")
+	}
 	key := []byte(WechatApiV3Key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -196,11 +198,14 @@ type wechatNativeOrderReply struct {
 }
 
 type wechatOrderQueryReply struct {
+	AppID         string `json:"appid"`
+	MchID         string `json:"mchid"`
 	OutTradeNo    string `json:"out_trade_no"`
 	TransactionId string `json:"transaction_id"`
 	TradeState    string `json:"trade_state"`
 	Amount        struct {
-		Total int64 `json:"total"`
+		Total    int64  `json:"total"`
+		Currency string `json:"currency"`
 	} `json:"amount"`
 }
 
@@ -218,21 +223,24 @@ func QueryWechatOrder(outTradeNo string) (*wechatOrderQueryReply, error) {
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Authorization", authorization)
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(response.Body)
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	if err != nil {
 		return nil, err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("wechat_order_query_failed:%d:%s", response.StatusCode, string(raw))
 	}
+	if err := VerifyWechatAPIResponse(response, raw); err != nil {
+		return nil, err
+	}
 	var reply wechatOrderQueryReply
-	if err := json.Unmarshal(raw, &reply); err != nil {
+	if err := Unmarshal(raw, &reply); err != nil {
 		return nil, err
 	}
 	return &reply, nil
@@ -251,7 +259,7 @@ func CreateWechatNativeOrder(outTradeNo string, description string, totalFen int
 	if !expireAt.IsZero() {
 		payload["time_expire"] = expireAt.Format(time.RFC3339)
 	}
-	body, err := json.Marshal(payload)
+	body, err := Marshal(payload)
 	if err != nil {
 		return "", err
 	}
@@ -267,25 +275,44 @@ func CreateWechatNativeOrder(outTradeNo string, description string, totalFen int
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Authorization", authorization)
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
 		return "", err
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(response.Body)
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	if err != nil {
 		return "", err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return "", fmt.Errorf("wechat_native_order_failed:%d:%s", response.StatusCode, string(raw))
 	}
+	if err := VerifyWechatAPIResponse(response, raw); err != nil {
+		return "", err
+	}
 	var reply wechatNativeOrderReply
-	if err := json.Unmarshal(raw, &reply); err != nil {
+	if err := Unmarshal(raw, &reply); err != nil {
 		return "", err
 	}
 	if reply.CodeUrl == "" {
 		return "", errors.New("wechat_native_order_missing_code_url")
 	}
 	return reply.CodeUrl, nil
+}
+
+// The independent product never trusts unsigned checkout/query responses.
+// Existing non-product deployments retain their prior provider contract.
+func VerifyWechatAPIResponse(response *http.Response, body []byte) error {
+	if len(body) > 1<<20 {
+		return errors.New("wechat_response_too_large")
+	}
+	if !WorkbenchProductOnly() {
+		return nil
+	}
+	if WechatPlatformKeyId == "" || !WechatNotificationSerialMatches(response.Header.Get("Wechatpay-Serial")) ||
+		!WechatNotificationTimestampFresh(response.Header.Get("Wechatpay-Timestamp")) || response.Header.Get("Wechatpay-Nonce") == "" {
+		return errors.New("wechat_response_verification_failed")
+	}
+	return VerifyWechatNotification(response.Header.Get("Wechatpay-Timestamp"), response.Header.Get("Wechatpay-Nonce"), string(body), response.Header.Get("Wechatpay-Signature"))
 }

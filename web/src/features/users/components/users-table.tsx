@@ -36,7 +36,9 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { getUserActivations, userActivationsQueryKey } from '../activation'
 import { getGroups, getUsers, searchUsers } from '../api'
 import {
   USER_STATUS,
@@ -44,6 +46,7 @@ import {
   getUserRoleOptions,
   isUserDeleted,
 } from '../constants'
+import { getUserModules, userModulesQueryKey } from '../modules'
 import type { User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
@@ -66,17 +69,13 @@ function isDisabledUserRow(user: User) {
 
 export function UsersTable() {
   const { t } = useTranslation()
-  const userColumns = useUsersColumns()
   const canViewClientVersion = useAuthStore((state) =>
     hasPermission(state.auth.user, 'user_activity', 'read')
   )
-  const columns = useMemo(
-    () =>
-      canViewClientVersion
-        ? userColumns
-        : userColumns.filter((column) => column.id !== 'client_version'),
-    [userColumns, canViewClientVersion]
+  const product = useSystemConfigStore(
+    (state) => state.config.workbenchProductOnly === true
   )
+  const isRoot = useAuthStore((state) => state.auth.user?.role === 100)
   const { refreshTrigger } = useUsers()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [sorting, setSorting] = useState<SortingState>([])
@@ -193,6 +192,69 @@ export function UsersTable() {
   })
 
   const users = data?.items || []
+  const customerIds = users
+    .filter((user) => user.role === 1 && user.phone_e164)
+    .map((user) => user.id)
+  const {
+    data: activationData,
+    isPending: activationPending,
+    isError: activationError,
+    refetch: refetchActivations,
+  } = useQuery({
+    queryKey: [...userActivationsQueryKey, customerIds, refreshTrigger],
+    queryFn: () => getUserActivations(customerIds),
+    enabled: product && isRoot && customerIds.length > 0,
+    gcTime: 0,
+    retry: false,
+  })
+  const activationState = useMemo(
+    () => ({
+      items: Object.fromEntries(
+        (activationData?.items ?? []).map((item) => [item.user_id, item])
+      ),
+      isPending: activationPending,
+      isError: activationError,
+      refetch: () => {
+        void refetchActivations()
+      },
+    }),
+    [activationData, activationPending, activationError, refetchActivations]
+  )
+  const {
+    data: moduleData,
+    isPending: modulePending,
+    isError: moduleError,
+    refetch: refetchModules,
+  } = useQuery({
+    queryKey: [...userModulesQueryKey, customerIds, refreshTrigger],
+    queryFn: () => getUserModules(customerIds),
+    enabled: product && isRoot && customerIds.length > 0,
+    gcTime: 0,
+    retry: false,
+  })
+  const moduleState = useMemo(
+    () => ({
+      items: Object.fromEntries(
+        (moduleData?.items ?? []).map((item) => [item.user_id, item])
+      ),
+      isPending: modulePending,
+      isError: moduleError,
+      refetch: () => {
+        void refetchModules()
+      },
+    }),
+    [moduleData, modulePending, moduleError, refetchModules]
+  )
+  const userColumns = useUsersColumns(activationState, moduleState)
+  const columns = useMemo(
+    () =>
+      userColumns.filter(
+        (column) =>
+          (canViewClientVersion || column.id !== 'client_version') &&
+          (!product || column.id !== 'invite_info')
+      ),
+    [userColumns, canViewClientVersion, product]
+  )
 
   const { table } = useDataTable({
     data: users,

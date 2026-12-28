@@ -27,6 +27,7 @@ import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
+import { Route as AuthenticatedCustomerServiceRouteRouteImport } from './routes/_authenticated/customer-service/route'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
@@ -39,6 +40,10 @@ import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authenticated/chat/$chatId'
 import { Route as AuthenticatedClientModelConfigIndexRouteImport } from './routes/_authenticated/client-model-config/index'
 import { Route as AuthenticatedCreationContentIndexRouteImport } from './routes/_authenticated/creation-content/index'
+import { Route as AuthenticatedCustomerServiceActivationCodesRouteImport } from './routes/_authenticated/customer-service/activation-codes'
+import { Route as AuthenticatedCustomerServiceChannelStatsRouteImport } from './routes/_authenticated/customer-service/channel-stats'
+import { Route as AuthenticatedCustomerServicePhoneWhitelistRouteImport } from './routes/_authenticated/customer-service/phone-whitelist'
+import { Route as AuthenticatedCustomerServiceScenesRouteImport } from './routes/_authenticated/customer-service/scenes'
 import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authenticated/dashboard/index'
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard/$section'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
@@ -175,6 +180,12 @@ const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
   path: '/chat2link',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedCustomerServiceRouteRoute =
+  AuthenticatedCustomerServiceRouteRouteImport.update({
+    id: '/customer-service',
+    path: '/customer-service',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSystemSettingsRouteRoute =
   AuthenticatedSystemSettingsRouteRouteImport.update({
     id: '/system-settings',
@@ -239,6 +250,30 @@ const AuthenticatedCreationContentIndexRoute =
     id: '/creation-content/',
     path: '/creation-content/',
     getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedCustomerServiceActivationCodesRoute =
+  AuthenticatedCustomerServiceActivationCodesRouteImport.update({
+    id: '/activation-codes',
+    path: '/activation-codes',
+    getParentRoute: () => AuthenticatedCustomerServiceRouteRoute,
+  } as any)
+const AuthenticatedCustomerServiceChannelStatsRoute =
+  AuthenticatedCustomerServiceChannelStatsRouteImport.update({
+    id: '/channel-stats',
+    path: '/channel-stats',
+    getParentRoute: () => AuthenticatedCustomerServiceRouteRoute,
+  } as any)
+const AuthenticatedCustomerServicePhoneWhitelistRoute =
+  AuthenticatedCustomerServicePhoneWhitelistRouteImport.update({
+    id: '/phone-whitelist',
+    path: '/phone-whitelist',
+    getParentRoute: () => AuthenticatedCustomerServiceRouteRoute,
+  } as any)
+const AuthenticatedCustomerServiceScenesRoute =
+  AuthenticatedCustomerServiceScenesRouteImport.update({
+    id: '/scenes',
+    path: '/scenes',
+    getParentRoute: () => AuthenticatedCustomerServiceRouteRoute,
   } as any)
 const AuthenticatedDashboardIndexRoute =
   AuthenticatedDashboardIndexRouteImport.update({
@@ -524,6 +559,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/customer-service': typeof AuthenticatedCustomerServiceRouteRouteWithChildren
   '/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/oauth': typeof authOauthRoute
@@ -545,6 +581,10 @@ export interface FileRoutesByFullPath {
   '/setup/': typeof SetupIndexRoute
   '/user/reset': typeof authUserResetRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
+  '/customer-service/activation-codes': typeof AuthenticatedCustomerServiceActivationCodesRoute
+  '/customer-service/channel-stats': typeof AuthenticatedCustomerServiceChannelStatsRoute
+  '/customer-service/phone-whitelist': typeof AuthenticatedCustomerServicePhoneWhitelistRoute
+  '/customer-service/scenes': typeof AuthenticatedCustomerServiceScenesRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
@@ -601,6 +641,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/customer-service': typeof AuthenticatedCustomerServiceRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/oauth': typeof authOauthRoute
   '/otp': typeof authOtpRoute
@@ -621,6 +662,10 @@ export interface FileRoutesByTo {
   '/setup': typeof SetupIndexRoute
   '/user/reset': typeof authUserResetRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
+  '/customer-service/activation-codes': typeof AuthenticatedCustomerServiceActivationCodesRoute
+  '/customer-service/channel-stats': typeof AuthenticatedCustomerServiceChannelStatsRoute
+  '/customer-service/phone-whitelist': typeof AuthenticatedCustomerServicePhoneWhitelistRoute
+  '/customer-service/scenes': typeof AuthenticatedCustomerServiceScenesRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
@@ -680,6 +725,7 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/_authenticated/customer-service': typeof AuthenticatedCustomerServiceRouteRouteWithChildren
   '/_authenticated/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
   '/(auth)/oauth': typeof authOauthRoute
@@ -701,6 +747,10 @@ export interface FileRoutesById {
   '/setup/': typeof SetupIndexRoute
   '/(auth)/user/reset': typeof authUserResetRoute
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
+  '/_authenticated/customer-service/activation-codes': typeof AuthenticatedCustomerServiceActivationCodesRoute
+  '/_authenticated/customer-service/channel-stats': typeof AuthenticatedCustomerServiceChannelStatsRoute
+  '/_authenticated/customer-service/phone-whitelist': typeof AuthenticatedCustomerServicePhoneWhitelistRoute
+  '/_authenticated/customer-service/scenes': typeof AuthenticatedCustomerServiceScenesRoute
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
@@ -759,6 +809,7 @@ export interface FileRouteTypes {
     | '/'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/customer-service'
     | '/system-settings'
     | '/forgot-password'
     | '/oauth'
@@ -780,6 +831,10 @@ export interface FileRouteTypes {
     | '/setup/'
     | '/user/reset'
     | '/chat/$chatId'
+    | '/customer-service/activation-codes'
+    | '/customer-service/channel-stats'
+    | '/customer-service/phone-whitelist'
+    | '/customer-service/scenes'
     | '/dashboard/$section'
     | '/errors/$error'
     | '/models/$section'
@@ -836,6 +891,7 @@ export interface FileRouteTypes {
     | '/'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/customer-service'
     | '/forgot-password'
     | '/oauth'
     | '/otp'
@@ -856,6 +912,10 @@ export interface FileRouteTypes {
     | '/setup'
     | '/user/reset'
     | '/chat/$chatId'
+    | '/customer-service/activation-codes'
+    | '/customer-service/channel-stats'
+    | '/customer-service/phone-whitelist'
+    | '/customer-service/scenes'
     | '/dashboard/$section'
     | '/errors/$error'
     | '/models/$section'
@@ -914,6 +974,7 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/_authenticated/customer-service'
     | '/_authenticated/system-settings'
     | '/(auth)/forgot-password'
     | '/(auth)/oauth'
@@ -935,6 +996,10 @@ export interface FileRouteTypes {
     | '/setup/'
     | '/(auth)/user/reset'
     | '/_authenticated/chat/$chatId'
+    | '/_authenticated/customer-service/activation-codes'
+    | '/_authenticated/customer-service/channel-stats'
+    | '/_authenticated/customer-service/phone-whitelist'
+    | '/_authenticated/customer-service/scenes'
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/errors/$error'
     | '/_authenticated/models/$section'
@@ -1135,6 +1200,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedChat2linkRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/customer-service': {
+      id: '/_authenticated/customer-service'
+      path: '/customer-service'
+      fullPath: '/customer-service'
+      preLoaderRoute: typeof AuthenticatedCustomerServiceRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/system-settings': {
       id: '/_authenticated/system-settings'
       path: '/system-settings'
@@ -1218,6 +1290,34 @@ declare module '@tanstack/react-router' {
       fullPath: '/creation-content/'
       preLoaderRoute: typeof AuthenticatedCreationContentIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/customer-service/activation-codes': {
+      id: '/_authenticated/customer-service/activation-codes'
+      path: '/activation-codes'
+      fullPath: '/customer-service/activation-codes'
+      preLoaderRoute: typeof AuthenticatedCustomerServiceActivationCodesRouteImport
+      parentRoute: typeof AuthenticatedCustomerServiceRouteRoute
+    }
+    '/_authenticated/customer-service/channel-stats': {
+      id: '/_authenticated/customer-service/channel-stats'
+      path: '/channel-stats'
+      fullPath: '/customer-service/channel-stats'
+      preLoaderRoute: typeof AuthenticatedCustomerServiceChannelStatsRouteImport
+      parentRoute: typeof AuthenticatedCustomerServiceRouteRoute
+    }
+    '/_authenticated/customer-service/phone-whitelist': {
+      id: '/_authenticated/customer-service/phone-whitelist'
+      path: '/phone-whitelist'
+      fullPath: '/customer-service/phone-whitelist'
+      preLoaderRoute: typeof AuthenticatedCustomerServicePhoneWhitelistRouteImport
+      parentRoute: typeof AuthenticatedCustomerServiceRouteRoute
+    }
+    '/_authenticated/customer-service/scenes': {
+      id: '/_authenticated/customer-service/scenes'
+      path: '/scenes'
+      fullPath: '/customer-service/scenes'
+      preLoaderRoute: typeof AuthenticatedCustomerServiceScenesRouteImport
+      parentRoute: typeof AuthenticatedCustomerServiceRouteRoute
     }
     '/_authenticated/dashboard/': {
       id: '/_authenticated/dashboard/'
@@ -1577,6 +1677,30 @@ const authRouteRouteWithChildren = authRouteRoute._addFileChildren(
   authRouteRouteChildren,
 )
 
+interface AuthenticatedCustomerServiceRouteRouteChildren {
+  AuthenticatedCustomerServiceActivationCodesRoute: typeof AuthenticatedCustomerServiceActivationCodesRoute
+  AuthenticatedCustomerServiceChannelStatsRoute: typeof AuthenticatedCustomerServiceChannelStatsRoute
+  AuthenticatedCustomerServicePhoneWhitelistRoute: typeof AuthenticatedCustomerServicePhoneWhitelistRoute
+  AuthenticatedCustomerServiceScenesRoute: typeof AuthenticatedCustomerServiceScenesRoute
+}
+
+const AuthenticatedCustomerServiceRouteRouteChildren: AuthenticatedCustomerServiceRouteRouteChildren =
+  {
+    AuthenticatedCustomerServiceActivationCodesRoute:
+      AuthenticatedCustomerServiceActivationCodesRoute,
+    AuthenticatedCustomerServiceChannelStatsRoute:
+      AuthenticatedCustomerServiceChannelStatsRoute,
+    AuthenticatedCustomerServicePhoneWhitelistRoute:
+      AuthenticatedCustomerServicePhoneWhitelistRoute,
+    AuthenticatedCustomerServiceScenesRoute:
+      AuthenticatedCustomerServiceScenesRoute,
+  }
+
+const AuthenticatedCustomerServiceRouteRouteWithChildren =
+  AuthenticatedCustomerServiceRouteRoute._addFileChildren(
+    AuthenticatedCustomerServiceRouteRouteChildren,
+  )
+
 interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsIndexRoute: typeof AuthenticatedSystemSettingsIndexRoute
   AuthenticatedSystemSettingsAuthSectionRoute: typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -1641,6 +1765,7 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
   )
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedCustomerServiceRouteRoute: typeof AuthenticatedCustomerServiceRouteRouteWithChildren
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
@@ -1680,6 +1805,8 @@ interface AuthenticatedRouteRouteChildren {
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedCustomerServiceRouteRoute:
+    AuthenticatedCustomerServiceRouteRouteWithChildren,
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,

@@ -113,6 +113,9 @@ func ValidateAuthSessionWithTx(tx *gorm.DB, identity AuthSessionIdentity) error 
 	if user.Status != common.UserStatusEnabled || user.AuthVersion != identity.UserAuthVersion {
 		return ErrUserSessionInactive
 	}
+	if err := WorkbenchPhoneAccountAllowed(tx, &user); err != nil {
+		return err
+	}
 	var session UserSession
 	if err := lockForUpdate(tx).Where("sid = ? AND user_id = ?", identity.SessionID, identity.UserID).First(&session).Error; err != nil {
 		return err

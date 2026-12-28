@@ -352,6 +352,17 @@ func migrateDB() error {
 		&WalletFundingEvent{},
 		&ModelProfitBillingRecord{},
 		&UserSession{},
+		&WorkbenchLicense{},
+		&WorkbenchModuleAccess{},
+		&WorkbenchContext{},
+		&WorkbenchPackage{},
+		&WorkbenchKnowledgeSpace{},
+		&WorkbenchKnowledgeVersion{},
+		&WorkbenchKnowledgeChunk{},
+		&WorkbenchKnowledgeJob{},
+		&WorkbenchChallenge{},
+		&WorkbenchSession{},
+		&WorkbenchNonce{},
 		&ClientActivitySession{},
 		&ClientWorkloadBudget{},
 		&ClientWorkloadRuntime{},
@@ -360,6 +371,12 @@ func migrateDB() error {
 		&ClientWorkloadShot{},
 		&AuthFlow{},
 		&PhoneLoginGrant{},
+		&XiaoshuSession{},
+		&XiaoshuCredential{},
+		&XiaoshuDocument{},
+		&XiaoshuUpload{},
+		&XiaoshuBlacklist{},
+		&XiaoshuTicket{},
 		&ExternalIdentityClaim{},
 		&PasskeyCredential{},
 		&Option{},
@@ -403,6 +420,9 @@ func migrateDB() error {
 		return err
 	}
 	if err := InitializeSurveyConfiguration(); err != nil {
+		return err
+	}
+	if err := MigrateWorkbenchModules(DB); err != nil {
 		return err
 	}
 	if err := MigrateMediaAdmission(DB); err != nil {

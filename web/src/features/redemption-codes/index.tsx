@@ -16,9 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { WorkbenchLicenses } from '@/features/workbench-licenses'
+import { WorkbenchPackages } from '@/features/workbench-packages'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { RedemptionsDialogs } from './components/redemptions-dialogs'
 import { RedemptionsPrimaryButtons } from './components/redemptions-primary-buttons'
@@ -27,6 +33,10 @@ import { RedemptionsTable } from './components/redemptions-table'
 
 export function Redemptions() {
   const { t } = useTranslation()
+  const root = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
+  const [tab, setTab] = useState('credits')
   return (
     <RedemptionsProvider>
       <SectionPageLayout fixedContent>
@@ -34,10 +44,39 @@ export function Redemptions() {
           {t('Redemption Codes')}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <RedemptionsPrimaryButtons />
+          {tab === 'credits' && <RedemptionsPrimaryButtons />}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <RedemptionsTable />
+          {root ? (
+            <Tabs
+              value={tab}
+              onValueChange={(value) => setTab(String(value))}
+              className='min-h-0 flex-1'
+            >
+              <TabsList>
+                <TabsTrigger value='credits'>
+                  {t('Redemption Codes')}
+                </TabsTrigger>
+                <TabsTrigger value='licenses'>
+                  {t('Customer service activation codes')}
+                </TabsTrigger>
+                <TabsTrigger value='packages'>
+                  {t('Enterprise scenes and materials')}
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value='credits' className='min-h-0'>
+                <RedemptionsTable />
+              </TabsContent>
+              <TabsContent value='licenses' className='min-h-0 overflow-y-auto'>
+                <WorkbenchLicenses />
+              </TabsContent>
+              <TabsContent value='packages' className='min-h-0 overflow-y-auto'>
+                <WorkbenchPackages />
+              </TabsContent>
+            </Tabs>
+          ) : (
+            <RedemptionsTable />
+          )}
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

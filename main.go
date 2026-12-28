@@ -377,6 +377,10 @@ func InitResources() error {
 	}
 
 	service.StartAuthArtifactCleanup()
+	service.StartWorkbenchLicenseCleanup()
+	if err := model.InterruptWorkbenchKnowledgeJobs(); err != nil {
+		return fmt.Errorf("recover interrupted knowledge jobs: %w", err)
+	}
 
 	return nil
 }

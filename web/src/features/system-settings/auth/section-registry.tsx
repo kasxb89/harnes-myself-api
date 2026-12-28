@@ -28,7 +28,7 @@ import { PhoneLoginGrantsSection } from './phone-login-grants-section'
 const AUTH_SECTIONS = [
   {
     id: 'phone-whitelist',
-    titleKey: 'Overseas phone whitelist',
+    titleKey: 'Phone whitelist',
     build: () => <PhoneLoginGrantsSection />,
   },
   {

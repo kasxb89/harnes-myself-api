@@ -101,6 +101,8 @@ func GetStatus(c *gin.Context) {
 		"telegram_bot_name":           common.TelegramBotName,
 		"theme":                       "default",
 		"system_name":                 common.SystemName,
+		"workbench_product_only":      common.WorkbenchProductOnly(),
+		"wechat_pay_ready":            common.WorkbenchProductOnly() && isWechatTopUpEnabled(),
 		"logo":                        common.Logo,
 		"footer_html":                 common.Footer,
 		"wechat_qrcode":               common.WeChatAccountQRCodeImageURL,
@@ -127,7 +129,7 @@ func GetStatus(c *gin.Context) {
 		"self_use_mode_enabled":         operation_setting.SelfUseModeEnabled,
 		"register_enabled":              common.RegisterEnabled,
 		"password_login_enabled":        common.PasswordLoginEnabled,
-		"phone_login_enabled":           common.PhoneLoginEnabled,
+		"phone_login_enabled":           common.PhoneLoginEnabled || common.WorkbenchPhoneWhitelist() && !common.PhoneSmsDevBypass,
 		"password_register_enabled":     common.PasswordRegisterEnabled,
 		"default_use_auto_group":        setting.DefaultUseAutoGroup,
 

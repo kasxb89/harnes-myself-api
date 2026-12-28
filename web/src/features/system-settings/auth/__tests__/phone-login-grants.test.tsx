@@ -36,9 +36,10 @@ const grant = {
   used_at: 0,
   revoked_at: 0,
   attempts: 0,
+  code: undefined as string | undefined,
 }
 
-async function fixture(items = [grant]) {
+async function fixture(items = [grant], product = false) {
   const i18n = createInstance()
   await i18n.init({
     lng: 'en',
@@ -59,7 +60,12 @@ async function fixture(items = [grant]) {
         },
       }
     }
-    return { data: { success: true, data: { items, total: items.length } } }
+    return {
+      data: {
+        success: true,
+        data: { items, total: items.length, workbench_product_only: product },
+      },
+    }
   })
   const post = vi.spyOn(api, 'post').mockImplementation(async (url, data) => {
     if (url === '/api/verify') {
@@ -75,13 +81,16 @@ async function fixture(items = [grant]) {
         },
       }
     }
-    const request = data as { action: string }
+    const request = data as { action: string; phone_e164: string }
     return {
       data: {
         success: true,
         data:
           request.action === 'issue_fixed'
-            ? { grant, code: '4829617350248106' }
+            ? {
+                grant: { ...grant, phone_e164: request.phone_e164 },
+                code: '4829617350248106',
+              }
             : null,
       },
     }
@@ -113,6 +122,52 @@ async function verify(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('Overseas phone whitelist', () => {
+  it('shows the product fixed code directly in the saved whitelist with a copy action', async () => {
+    await fixture(
+      [{ ...grant, phone_e164: '+8613800000051', code: '4829617350248106' }],
+      true
+    )
+    const row = await screen.findByRole('row', { name: /\+8613800000051/ })
+    expect(within(row).getByText('4829617350248106')).toBeVisible()
+    expect(
+      within(row).getByRole('button', { name: 'Copy login code' })
+    ).toBeVisible()
+    expect(screen.queryByText('Shown once.')).not.toBeInTheDocument()
+  })
+
+  it('allows an exact mainland phone in product mode and binds its fixed-code proof', async () => {
+    const { user, post } = await fixture([], true)
+    expect(
+      await screen.findByText('No phone numbers approved yet.')
+    ).toBeVisible()
+    await user.type(screen.getByLabelText('Phone number'), '+8613800000051')
+    await user.click(
+      screen.getByRole('button', { name: 'Add phone and generate fixed code' })
+    )
+    await verify(user)
+    expect(await screen.findByText('4829617350248106')).toBeVisible()
+    expect(post).toHaveBeenCalledWith(
+      '/api/option/phone_login_grants',
+      { phone_e164: '+8613800000051', action: 'issue_fixed' },
+      expect.anything()
+    )
+  })
+
+  it('explains that product whitelist changes end sessions and retain the wallet', async () => {
+    const { user, post } = await fixture(
+      [{ ...grant, phone_e164: '+8613800000051' }],
+      true
+    )
+    await user.click(
+      await screen.findByRole('button', { name: 'Reset fixed code' })
+    )
+    expect(
+      within(await screen.findByRole('alertdialog')).getByText(
+        /ends its current sessions/
+      )
+    ).toBeVisible()
+    expect(post).not.toHaveBeenCalled()
+  })
   it('keeps a used fixed code enabled without an expiry or another operator request', async () => {
     await fixture([{ ...grant, used_at: 123 }])
     expect(await screen.findByText('Fixed code enabled')).toBeVisible()
@@ -123,7 +178,7 @@ describe('Overseas phone whitelist', () => {
 
   it('rejects domestic and wildcard numbers before issuance', async () => {
     const { user, post } = await fixture([])
-    const input = screen.getByLabelText('International phone number')
+    const input = screen.getByLabelText('Phone number')
     for (const value of ['+8613800138080', '+60*']) {
       await user.clear(input)
       await user.type(input, value)
@@ -144,10 +199,7 @@ describe('Overseas phone whitelist', () => {
   it('binds step-up to the number, shows code once and never writes browser storage', async () => {
     const { user, post } = await fixture([])
     const storage = vi.spyOn(Storage.prototype, 'setItem')
-    await user.type(
-      screen.getByLabelText('International phone number'),
-      grant.phone_e164
-    )
+    await user.type(screen.getByLabelText('Phone number'), grant.phone_e164)
     await user.click(
       screen.getByRole('button', { name: 'Add phone and generate fixed code' })
     )

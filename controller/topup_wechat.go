@@ -1,10 +1,10 @@
 package controller
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 // WeChat Pay Native top-up. The client asks for a QR payload, the payer scans
@@ -31,10 +32,14 @@ type wechatNativeRequest struct {
 // conversion the console displays with (quota = yuan * QuotaPerUnit / rate).
 func quotaFromYuan(yuan int) int {
 	rate := operation_setting.USDExchangeRate
-	if rate <= 0 {
-		rate = 1
+	if yuan < 1 || yuan > 100000 || rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) || common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		return 0
 	}
-	return int(math.Round(float64(yuan) * common.QuotaPerUnit / rate))
+	quota, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(int64(yuan)).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Div(decimal.NewFromFloat(rate)).Round(0))
+	if err != nil {
+		return 0
+	}
+	return quota
 }
 
 func wechatTradeNo(userId int) string {
@@ -60,8 +65,7 @@ func RequestWechatNativePay(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if !operation_setting.IsPaymentComplianceConfirmed() {
-		common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
+	if !common.WorkbenchProductOnly() && !requirePaymentCompliance(c) {
 		return
 	}
 	userId := c.GetInt("id")
@@ -72,6 +76,10 @@ func RequestWechatNativePay(c *gin.Context) {
 	}
 
 	tradeNo := wechatTradeNo(userId)
+	if err := model.ValidateTopUpQuotaCapacity(userId, quota); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	topUp := &model.TopUp{
 		UserId:          userId,
 		Amount:          int64(quota),
@@ -88,9 +96,13 @@ func RequestWechatNativePay(c *gin.Context) {
 	}
 
 	expireAt := time.Now().Add(wechatOrderTTL)
+	description := fmt.Sprintf("Yunshu top-up %d CNY", request.Amount)
+	if common.WorkbenchProductOnly() {
+		description = fmt.Sprintf("客服余额充值 %d 元", request.Amount)
+	}
 	codeUrl, err := common.CreateWechatNativeOrder(
 		tradeNo,
-		fmt.Sprintf("Yunshu top-up %d CNY", request.Amount),
+		description,
 		int64(request.Amount)*100,
 		expireAt,
 	)
@@ -140,11 +152,14 @@ type wechatNotification struct {
 }
 
 type wechatTransaction struct {
+	AppID         string `json:"appid"`
+	MchID         string `json:"mchid"`
 	OutTradeNo    string `json:"out_trade_no"`
 	TransactionId string `json:"transaction_id"`
 	TradeState    string `json:"trade_state"`
 	Amount        struct {
-		Total int64 `json:"total"`
+		Total    int64  `json:"total"`
+		Currency string `json:"currency"`
 	} `json:"amount"`
 }
 
@@ -155,7 +170,7 @@ func WechatPayNotify(c *gin.Context) {
 		c.JSON(200, gin.H{"code": "FAIL", "message": "wechat pay not enabled"})
 		return
 	}
-	raw, err := io.ReadAll(c.Request.Body)
+	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
 	if err != nil {
 		c.JSON(400, gin.H{"code": "FAIL", "message": "invalid body"})
 		return
@@ -185,13 +200,17 @@ func WechatPayNotify(c *gin.Context) {
 	}
 
 	var notification wechatNotification
-	if err := json.Unmarshal(raw, &notification); err != nil {
+	if err := common.Unmarshal(raw, &notification); err != nil {
 		c.JSON(400, gin.H{"code": "FAIL", "message": "invalid body"})
 		return
 	}
 	if notification.EventType != "TRANSACTION.SUCCESS" {
 		// Not a success event: acknowledge so WeChat stops retrying.
 		c.JSON(200, gin.H{"code": "SUCCESS", "message": ""})
+		return
+	}
+	if notification.Resource.Algorithm != "AEAD_AES_256_GCM" {
+		c.JSON(400, gin.H{"code": "FAIL", "message": "invalid algorithm"})
 		return
 	}
 	plaintext, err := common.DecryptWechatResource(
@@ -205,7 +224,7 @@ func WechatPayNotify(c *gin.Context) {
 		return
 	}
 	var transaction wechatTransaction
-	if err := json.Unmarshal(plaintext, &transaction); err != nil {
+	if err := common.Unmarshal(plaintext, &transaction); err != nil {
 		c.JSON(400, gin.H{"code": "FAIL", "message": "invalid resource"})
 		return
 	}
@@ -220,7 +239,9 @@ func WechatPayNotify(c *gin.Context) {
 		return
 	}
 	// The paid amount must match the order before any quota is released.
-	if transaction.Amount.Total != int64(topUp.Money)*100 {
+	if transaction.Amount.Total != int64(topUp.Money)*100 || common.WorkbenchProductOnly() &&
+		(transaction.AppID != common.WechatAppId || transaction.MchID != common.WechatMchId || transaction.Amount.Currency != "CNY" ||
+			transaction.TransactionId == "" || topUp.PaymentProvider != model.PaymentProviderWechat || topUp.PaymentMethod != model.PaymentMethodWechat) {
 		common.SysError(common.LogText(
 			"wechat notify amount mismatch for %s: paid %d, expected %s",
 			transaction.OutTradeNo, transaction.Amount.Total, strconv.FormatFloat(topUp.Money, 'f', 2, 64),
@@ -261,7 +282,8 @@ func RunWechatReconcileOnce() (settled int, closed int) {
 		}
 		switch reply.TradeState {
 		case "SUCCESS":
-			if reply.Amount.Total != int64(order.Money)*100 {
+			if reply.Amount.Total != int64(order.Money)*100 || common.WorkbenchProductOnly() &&
+				(reply.OutTradeNo != order.TradeNo || reply.AppID != common.WechatAppId || reply.MchID != common.WechatMchId || reply.Amount.Currency != "CNY" || reply.TransactionId == "") {
 				common.SysError(common.LogText(
 					"wechat reconcile: amount mismatch for %s, refusing to settle", order.TradeNo))
 				continue

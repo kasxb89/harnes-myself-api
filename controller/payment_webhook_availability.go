@@ -110,12 +110,8 @@ func isEpayWebhookEnabled() bool {
 	return isEpayTopUpEnabled()
 }
 
-// WeChat Native top-up shows on the wallet once compliance is confirmed and the
-// merchant credentials are complete. The order endpoint enforces both again, so
-// this only decides whether the method is offered at all.
+// The standalone customer service product uses its configured merchant directly.
 func isWechatTopUpEnabled() bool {
-	if !isPaymentComplianceConfirmed() {
-		return false
-	}
-	return common.WechatPayEnabled && common.WechatPayConfigured()
+	return common.WechatPayEnabled && common.WechatPayConfigured() &&
+		(common.WorkbenchProductOnly() || isPaymentComplianceConfirmed())
 }

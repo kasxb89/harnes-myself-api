@@ -23,7 +23,11 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import { formatTopUpAmount } from '../billing'
+import {
+  formatCnyPayment,
+  formatTopUpAmount,
+  formatTopUpPayment,
+} from '../billing'
 
 /** 200 CNY converts to this much quota at 500000 quota/USD and a 7.3 rate. */
 const TWO_HUNDRED_YUAN_AS_QUOTA = 13_698_630
@@ -64,4 +68,11 @@ test('the same top-up reads the same through a provider that records USD', () =>
       payment_provider: 'epay',
     })
   ).toBe('¥200')
+})
+
+test('keeps the exact WeChat payment in yuan regardless of the balance display', () => {
+  expect(formatCnyPayment(123.45)).toBe('¥123.45')
+  expect(
+    formatTopUpPayment({ money: 123.45, payment_provider: 'wechat' })
+  ).toBe('¥123.45')
 })

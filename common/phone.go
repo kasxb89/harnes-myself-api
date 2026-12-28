@@ -49,9 +49,20 @@ func PhoneSmsBypassAllows(phoneE164 string) bool {
 	return false
 }
 
-// IsManualLoginPhone accepts exact international numbers, never country wildcards.
+// SMS is the product default; an explicit legacy setting retains older clients.
+func WorkbenchPhoneWhitelist() bool {
+	return WorkbenchProductOnly() && os.Getenv("WORKBENCH_PHONE_LOGIN_MODE") == "whitelist_fixed"
+}
+
+func PhoneLoginReady() bool {
+	if WorkbenchProductOnly() && PhoneSmsDevBypass {
+		return false
+	}
+	return WorkbenchPhoneWhitelist() || PhoneLoginEnabled && SmsAliyunConfigured()
+}
+
 func IsManualLoginPhone(phone string) bool {
-	return manualLoginPhonePattern.MatchString(phone) && !strings.HasPrefix(phone, "+86")
+	return manualLoginPhonePattern.MatchString(phone) && (WorkbenchProductOnly() || !strings.HasPrefix(phone, "+86"))
 }
 
 var manualLoginPhonePattern = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
